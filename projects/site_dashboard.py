@@ -165,6 +165,54 @@ def human_activity_between(start, end, *, end_inclusive=False, prefix=''):
 
 
 # ---------------------------------------------------------------------------
+# Gone quiet (E5) — the ONE rule, shared by the dashboard and the Reports (RPT-B2b D3)
+# ---------------------------------------------------------------------------
+
+#: A site with no human update for this many days counts as "Gone quiet" (E5). Lived in
+#: views_site_dashboard until RPT-B2b; moved here so the Reports read the same number
+#: from the data layer. views_site_dashboard and tenders_gantt import it from here.
+QUIET_DAYS = 7
+
+
+def latest_activity_feeds(site_pks, money_q, limit=FEED_LEN):
+    """{site pk: [ActivityRow, ...]}: the newest `limit` human activity rows per site,
+    newest first, in ONE Window query whatever the number of sites. `site_pks` is a
+    queryset of pks (a subquery, never a Python list); `money_q` is which money rows the
+    viewer may see (_money_rows_q(user); Q() for a reader who sees them all).
+
+    Row 1 is the site's latest activity, the start of Gone quiet. Filtering before
+    numbering means older human rows are still found when the newest ones are all
+    scheduler rows (edge case 3). Any actor counts, including none (a Zoho or system row)
+    and a deactivated one, and BULK ROWS COUNT: the dashboard has no bulk rule, and
+    RPT-B2b D3 asks the Reports for this rule exactly (Zuber, 28 Nov 2026), so a site
+    touched only by a bulk action is neither a report's active site nor gone quiet.
+
+    Extracted from build_site_cards() query 8 verbatim (RPT-B2b D3); the dashboard reads
+    it with FEED_LEN, the Reports with limit=1."""
+    rows = (ActivityLog.objects.filter(project_id__in=site_pks)
+            .filter(human_activity_q() & money_q)
+            .annotate(rn=Window(RowNumber(), partition_by=[F('project_id')],
+                                order_by=[F('timestamp').desc(), F('id').desc()]))
+            .filter(rn__lte=limit)
+            .select_related('actor__user')
+            .order_by('project_id', 'rn'))
+    feeds = {}
+    for row in rows:
+        feeds.setdefault(row.project_id, []).append(
+            ActivityRow(at=row.timestamp, who=_person_name(row.actor), what=row.action))
+    return feeds
+
+
+def quiet_days(latest_at, activated_at, created_at, today):
+    """Whole IST days since the site's latest activity, else since it was activated, else
+    since it was created: the card's `quiet_days`. A site is gone quiet at
+    QUIET_DAYS or more; the dashboard and the Reports apply that only to non-Draft sites
+    (a Draft carries no health stripe and is not in the Gone quiet tile)."""
+    moment = latest_at if latest_at is not None else (activated_at or created_at)
+    return (today - timezone.localdate(moment)).days
+
+
+# ---------------------------------------------------------------------------
 # The card
 # ---------------------------------------------------------------------------
 
@@ -421,19 +469,8 @@ def build_site_cards(user, today=None):
             .values_list('project_id', 'total'))
 
     # 8. The activity feed: the newest FEED_LEN human rows per site in one Window query
-    #    (row 1 is "latest activity"). Filtering before numbering means older human rows
-    #    are still found when the newest ones are all scheduler rows (edge case 3).
-    feed_rows = (ActivityLog.objects.filter(project_id__in=visible_pks)
-                 .filter(human_activity_q() & _money_rows_q(user))
-                 .annotate(rn=Window(RowNumber(), partition_by=[F('project_id')],
-                                     order_by=[F('timestamp').desc(), F('id').desc()]))
-                 .filter(rn__lte=FEED_LEN)
-                 .select_related('actor__user')
-                 .order_by('project_id', 'rn'))
-    feeds = {}
-    for row in feed_rows:
-        feeds.setdefault(row.project_id, []).append(
-            ActivityRow(at=row.timestamp, who=_person_name(row.actor), what=row.action))
+    #    (row 1 is "latest activity", the start of Gone quiet).
+    feeds = latest_activity_feeds(visible_pks, _money_rows_q(user))
 
     # 9. The next NEXT_LEN dated, open, human-owned, applicable tasks per site, soonest
     #    due first, in one Window query. Same tasks the export's "next" list takes.
@@ -663,10 +700,6 @@ def _card(site, today, phases, by_phase, open_issues, dc_counts, attendance, pay
     )
 
     latest = feed[0] if feed else None
-    if latest is not None:
-        quiet_from = timezone.localdate(latest.at)
-    else:
-        quiet_from = timezone.localdate(site.activated_at or site.created_at)
     program = site.program
     pm = site.assigned_pm
     return SiteCard(
@@ -689,7 +722,8 @@ def _card(site, today, phases, by_phase, open_issues, dc_counts, attendance, pay
         attendance_today=attendance.get(site.pk),
         payment_open=(payments.get(site.pk) if sees_payments else None),
         latest=latest, feed=tuple(feed), next_tasks=tuple(next_tasks), schedule=schedule,
-        quiet_days=(today - quiet_from).days,
+        quiet_days=quiet_days(latest.at if latest else None, site.activated_at,
+                              site.created_at, today),
         urgency=(behind or 0, overdue + blocked + issues, latest.at if latest else None),
         execution_segment=segment,
     )

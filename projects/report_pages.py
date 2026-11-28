@@ -35,7 +35,12 @@ from django.views.decorators.http import require_safe
 
 from .decorators import _forbidden, login_required
 from .permissions import user_can_view_reports
-from .report_activity import accounts_by_role, action_kind_label, activity_report
+from .report_activity import (CATEGORY_OTHER, REPORT_TYPES, STAGE_DESIGN, STAGE_EXECUTION,
+                              SYSTEM_NAME, TYPE_LABELS, accounts_by_role,
+                              action_kind_label, activity_by_type, activity_report,
+                              resco_phases, site_roster, tender_of, tender_rows,
+                              tenders_with_active_site)
+from .site_dashboard import QUIET_DAYS
 from .report_periods import (PERIOD_DATE, PERIOD_MONTH, PERIOD_RANGE, PERIOD_TODAY,
                              PERIOD_WEEK, PERIOD_YESTERDAY, REPORTS_START, parse_period)
 
@@ -191,6 +196,152 @@ def build_active_users(period):
             'actions_without_site': users.actions_without_site}
 
 
+# ---------------------------------------------------------------------------
+# Shaping shared by reports 2 and 3 (RPT-B2b)
+# ---------------------------------------------------------------------------
+
+#: Rows a long table shows before the rest go inside a <details> (spec, tables 2 and 3).
+MOST_ACTIVE_SHOWN = 25
+GONE_QUIET_SHOWN = 30
+TOP_KINDS_SHOWN = 15
+
+#: How a site's stage reads in a table. Cancelled sites never reach these reports' rows.
+STAGE_LABELS = {STAGE_EXECUTION: 'Execution', STAGE_DESIGN: 'Design'}
+
+
+def _type_label(project_type):
+    """'OPEX' -> 'RESCO': the label Project.PROJECT_TYPE_CHOICES gives the stored value."""
+    return TYPE_LABELS.get(project_type, project_type)
+
+
+def _parts(rows, shown):
+    """A long list as the parts its template draws: the first `shown` rows open, the rest
+    (if any) inside one <details>. Each part carries `more` so the template wraps only the
+    second; the same row markup draws both, and a closed <details> prints collapsed."""
+    parts = [{'rows': rows[:shown], 'more': False}]
+    if len(rows) > shown:
+        parts.append({'rows': rows[shown:], 'more': True})
+    return parts
+
+
+def _site_cell(site):
+    return {'label': site.label, 'name': site.name, 'tender': tender_of(site)[1]}
+
+
+# ---------------------------------------------------------------------------
+# Report 2: Active projects, tenders & sites
+# ---------------------------------------------------------------------------
+
+def build_active_sites(period):
+    """The Active projects, tenders & sites report's context for `period`: 4 tiles and 3
+    tables. Three helper calls: activity_report() (10 queries, both periods),
+    site_roster() (2: the live sites as of now and their latest activity) and nothing
+    else; tender rows are pure Python over those two."""
+    report = activity_report(period)
+    cur, prev = report.current, report.previous
+    prev_label = period.previous.label if period.previous else ''
+    roster = site_roster()
+
+    tenders = tender_rows(cur, roster)
+    with_active, with_execution = tenders_with_active_site(tenders)
+    # The previous period's x counts against the SAME y: sites in execution are as of now.
+    prev_with_active = tenders_with_active_site(tender_rows(prev, roster))[0] if prev else None
+    quiet = sorted((r for r in roster if r.gone_quiet),
+                   key=lambda r: (-r.quiet_days, r.site.label))
+    sites, prev_sites = cur.active_sites, prev.active_sites if prev else None
+
+    tiles = [
+        tile('Active sites in execution', sites.in_execution,
+             compare(sites.in_execution, prev_sites.in_execution if prev else None,
+                     prev_label), tone=TONE_GOOD),
+        tile('Active sites in design (Draft)', sites.in_design,
+             compare(sites.in_design, prev_sites.in_design if prev else None, prev_label)),
+        tile('Tenders with an active site', f'{with_active} of {with_execution}',
+             compare(with_active, prev_with_active, prev_label),
+             note='Tenders with sites in execution'),
+        tile(f'Gone quiet {QUIET_DAYS}+ days', len(quiet), as_of_now=True,
+             note='Sites in execution with no update', tone=TONE_BAD),
+    ]
+
+    by_tender = [{'label': t.label, 'type': ' / '.join(_type_label(x) for x in t.project_types),
+                  'in_execution': t.in_execution, 'active': t.active, 'pct': t.active_pct,
+                  'design_active': t.design_active, 'gone_quiet': t.gone_quiet}
+                 for t in tenders]
+
+    # B1 already sorts the active sites: most actions first, then label.
+    most_active = [{'site': _site_cell(s.site), 'stage': STAGE_LABELS.get(s.site.stage, ''),
+                    'actions': s.actions, 'people': s.people,
+                    'last': _local(s.last_activity_at)}
+                   for s in sites.rows]
+
+    gone_quiet = [{'site': _site_cell(r.site), 'pm': r.pm_name, 'days': r.quiet_days,
+                   'when': _local(r.latest.at) if r.latest else None,
+                   'who': r.latest.who if r.latest else '',
+                   'what': r.latest.what if r.latest else ''}
+                  for r in quiet]
+
+    return {'tiles': tiles, 'by_tender': by_tender,
+            'most_active': _parts(most_active, MOST_ACTIVE_SHOWN),
+            'most_active_count': len(most_active),
+            'gone_quiet': _parts(gone_quiet, GONE_QUIET_SHOWN),
+            'gone_quiet_count': len(gone_quiet),
+            'system_name': SYSTEM_NAME, 'quiet_days': QUIET_DAYS}
+
+
+# ---------------------------------------------------------------------------
+# Report 3: Site activities by type
+# ---------------------------------------------------------------------------
+
+def build_site_activity(period):
+    """The Site activities by type report's context for `period`: 4 tiles and 4 tables.
+    Two helper calls: activity_report() (10 queries, both periods) and resco_phases()
+    (1); activity_by_type() is pure Python over them."""
+    report = activity_report(period)
+    cur, prev = report.current, report.previous
+    prev_label = period.previous.label if period.previous else ''
+    phases = resco_phases()
+    now = activity_by_type(cur, phases)
+    before = activity_by_type(prev, phases) if prev else None
+
+    tiles = [tile(f'{_type_label(t)} actions', now.totals[t],
+                  compare(now.totals[t], before.totals[t] if before else None, prev_label))
+             for t in REPORT_TYPES]
+    # A crew on site with nothing recorded is work going unlogged: more of it is not
+    # welcome, so "up" reads red.
+    tiles.append(tile('Sites with attendance only', len(cur.attendance_only),
+                      compare(len(cur.attendance_only),
+                              len(prev.attendance_only) if prev else None, prev_label,
+                              up_is_good=False),
+                      note='Crew logged, nothing else recorded'))
+
+    types = [{'key': t, 'label': _type_label(t)} for t in REPORT_TYPES]
+
+    def row(counts):
+        # (type label, n) per column, so each stacked mobile cell names its own column.
+        return {'cells': [(_type_label(t), counts[t]) for t in REPORT_TYPES],
+                'total': sum(counts[t] for t in REPORT_TYPES)}
+
+    categories = [dict(row(cells), name=name, other=name == CATEGORY_OTHER)
+                  for name, cells in now.categories]
+    totals = row(now.totals)
+    attendance = row(now.attendance_entries)
+
+    phase_rows = [{'name': label, 'sites': n_sites, 'events': n_events}
+                  for label, n_sites, n_events in now.phases]
+    kinds = [{'kind': kind, 'type': _type_label(t), 'count': n}
+             for kind, t, n in now.top_kinds[:TOP_KINDS_SHOWN]]
+    attendance_only = [{'site': _site_cell(a.site), 'contractors': a.contractors,
+                        'man_days': a.man_days}
+                       for a in sorted(cur.attendance_only,
+                                       key=lambda a: (-a.man_days, a.site.label))]
+
+    return {'tiles': tiles, 'types': types, 'categories': categories, 'totals': totals,
+            'attendance': attendance, 'phases': phase_rows, 'kinds': kinds,
+            'attendance_only': attendance_only,
+            # ((code, n), ...) behind the Other row (ruling 3); a blank code reads '(blank)'.
+            'other_codes': [(code or '(blank)', n) for code, n in now.other_codes]}
+
+
 @dataclass(frozen=True)
 class ReportSpec:
     slug: str
@@ -214,6 +365,26 @@ REPORTS = {spec.slug: spec for spec in (
         template='projects/reports/report_active_users.html',
         builder=build_active_users,
         icon='people'),
+    ReportSpec(
+        slug='active-sites',
+        title='Active projects, tenders & sites',
+        description='Which tenders and sites had work recorded in the period, the busiest '
+                    'sites, and the sites that have gone quiet.',
+        definition="Active = any recorded action on the site in the period. Attendance and "
+                   "page opens don't count. Gone quiet uses the Site Dashboard's 7-day rule.",
+        template='projects/reports/report_active_sites.html',
+        builder=build_active_sites,
+        icon='geo-alt'),
+    ReportSpec(
+        slug='site-activity',
+        title='Site activities by type',
+        description='What kind of work was recorded on Residential, RESCO and CAPEX sites, '
+                    'by category, and on RESCO sites by phase.',
+        definition="Types: RESCO is stored as OPEX. Categories come from each action's code; "
+                   "uncoded actions fall under Other.",
+        template='projects/reports/report_site_activity.html',
+        builder=build_site_activity,
+        icon='bar-chart'),
 )}
 
 

@@ -81,12 +81,12 @@ from .scheduling import (BAND_LABELS, ELIGIBLE_PROJECT_TYPE, REASON_EXCLUDED,
 # TB-2: the tender page's activated-site breakdown, drawn here over the tile's own sites.
 from .site_breakdown import site_breakdown
 from .site_dashboard import (EXECUTION_LANE_NAME, LANE_DONE, LANE_EMPTY, LANE_IN_PROGRESS,
-                             ORDER_LATEST, ORDER_URGENT, ORDERS, REASON_SCHEDULED,
-                             build_site_cards, capacity_totals, programs_on_cards,
-                             sort_cards)
-
-#: A site with no human update for this many days counts as "Gone quiet" (E5).
-QUIET_DAYS = 7
+                             ORDER_LATEST, ORDER_URGENT, ORDERS, QUIET_DAYS,
+                             REASON_SCHEDULED, build_site_cards, capacity_totals,
+                             programs_on_cards, sort_cards)
+# QUIET_DAYS ("Gone quiet", E5) now lives in site_dashboard beside the rule that uses it
+# (RPT-B2b D3), so the Reports read it from the data layer. Imported here unchanged, so
+# views_tenders_gantt and the tests keep reading views_site_dashboard.QUIET_DAYS.
 
 #: (hour, minute) IST the Railway `schedule-sites` cron runs (`0 1 * * *` UTC). A
 #: "Dates as of" stamp older than the most recent slot at least DAILY_RUN_GRACE in the

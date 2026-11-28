@@ -46,11 +46,10 @@ from django.utils import timezone
 from .models import StatusTransition, Task
 from .permissions import sites_visible_on_dashboard
 from .scheduling import ANCHOR_TASK_CODE, ELIGIBLE_PROJECT_TYPE, REASON_NEEDS_ANCHOR
-from .site_dashboard import (EXECUTION_LANE_NAME, LANE_DONE, LANE_EMPTY, REASON_SCHEDULED,
-                             block_copy_q, build_site_cards, capacity_totals, in_block_q,
-                             lane_work_q)
-from .views_site_dashboard import (QUIET_DAYS, REASON_LINES, RESCO_SEGMENTS,
-                                   segments_for_card)
+from .site_dashboard import (EXECUTION_LANE_NAME, LANE_DONE, LANE_EMPTY, QUIET_DAYS,
+                             REASON_SCHEDULED, block_copy_q, build_site_cards,
+                             capacity_totals, in_block_q, lane_work_q)
+from .views_site_dashboard import REASON_LINES, RESCO_SEGMENTS, segments_for_card
 
 #: The three zooms (G10, DASH-B3b Z1) in button order, and the width of one day in each,
 #: in pixels (R2). Zoom only widens the track: every bar is a % of the range.

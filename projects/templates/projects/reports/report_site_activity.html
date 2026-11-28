@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}{{ report.title }} — Reports — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}RPT-B2b, report 3. Every figure comes from report_pages.build_site_activity(),
+   which reads report_activity (activity_report, resco_phases, activity_by_type); this
+   template computes nothing and triggers no query. Same shell, chips, tiles and print
+   layout as report_active_users.html.{% endcomment %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+{% include "projects/reports/_print_css.html" %}
+<style>
+  .rpt .rt tr.sum td { font-weight: 700; border-top: 1px solid var(--rpt-line); }
+  .rpt .rt tr.apart td { color: var(--rpt-muted); font-style: italic; }
+  .rpt .sub { display: block; font-size: 12px; color: var(--rpt-muted); }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="rpt">
+  <a href="{% url 'reports_home' %}" class="btn btn-outline-secondary btn-sm mb-3 no-print"><i class="bi bi-arrow-left me-1" aria-hidden="true"></i>All reports</a>
+
+  <div class="box mb-3">
+    <div class="d-flex flex-wrap justify-content-between gap-2 align-items-start">
+      <h1>{{ report.title }}</h1>
+      <button type="button" class="btn btn-outline-secondary no-print" onclick="window.print()"><i class="bi bi-printer me-1" aria-hidden="true"></i>Print / Save as PDF</button>
+    </div>
+    <p class="small mt-1 mb-0"><b>{{ period.label }}</b> · Generated {{ generated_at|date:"j M Y, H:i" }} by {{ generated_by }}</p>
+    <p class="def mt-1 mb-0">{{ report.definition }}</p>
+    <div class="mt-3 no-print">
+      {% include "projects/reports/_period_chips.html" with action=request.path prefix="rp" %}
+    </div>
+  </div>
+
+  {% if period_error %}
+    <p class="err" role="alert">{{ period_error }}. Showing today's figures instead.</p>
+  {% endif %}
+
+  <div class="tiles">
+    {% for t in tiles %}{% include "projects/reports/_tile.html" %}{% endfor %}
+  </div>
+
+  {# 1. Activity by category. The Total row equals the type tiles; attendance is apart. #}
+  <section class="tcard" aria-labelledby="t-cat">
+    <div class="thead"><h2 id="t-cat">Activity by category</h2><span class="def">Actions recorded on sites, by what they were</span></div>
+    <div class="scroll">
+      <table class="rt stack">
+        <thead><tr><th>Category</th>{% for t in types %}<th class="num">{{ t.label }}</th>{% endfor %}<th class="num">Total</th></tr></thead>
+        <tbody>
+          {% for c in categories %}
+            <tr>
+              <td data-l="Category">{{ c.name }}{% if c.other and other_codes %}<span class="sub">{% for code, n in other_codes %}{{ code }} {{ n }}{% if not forloop.last %} · {% endif %}{% endfor %}</span>{% endif %}</td>
+              {% for label, n in c.cells %}<td data-l="{{ label }}" class="num">{{ n }}</td>{% endfor %}
+              <td data-l="Total" class="num">{{ c.total }}</td>
+            </tr>
+          {% endfor %}
+          <tr class="sum">
+            <td data-l="Category">All actions</td>
+            {% for label, n in totals.cells %}<td data-l="{{ label }}" class="num">{{ n }}</td>{% endfor %}
+            <td data-l="Total" class="num">{{ totals.total }}</td>
+          </tr>
+          <tr class="apart">
+            <td data-l="Category">Attendance entries (not counted above)</td>
+            {% for label, n in attendance.cells %}<td data-l="{{ label }}" class="num">{{ n }}</td>{% endfor %}
+            <td data-l="Total" class="num">{{ attendance.total }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {# 2. RESCO by phase, in template order. Task events only. #}
+  <section class="tcard" aria-labelledby="t-phase">
+    <div class="thead"><h2 id="t-phase">RESCO by phase</h2><span class="def">Task events only</span></div>
+    <div class="scroll">
+      <table class="rt stack">
+        <thead><tr><th>Phase</th><th class="num">Sites with activity</th><th class="num">Task events</th></tr></thead>
+        <tbody>
+          {% for p in phases %}
+            <tr>
+              <td data-l="Phase">{{ p.name }}</td>
+              <td data-l="Sites" class="num">{{ p.sites }}</td>
+              <td data-l="Task events" class="num">{{ p.events }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="3">No active RESCO task template.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {# 3. Top action kinds, by site type. #}
+  <section class="tcard" aria-labelledby="t-kind">
+    <div class="thead"><h2 id="t-kind">Top action kinds</h2><span class="def">The 15 most frequent</span></div>
+    {% if kinds %}
+      <div class="scroll">
+        <table class="rt stack">
+          <thead><tr><th>Kind</th><th>Type</th><th class="num">Count</th></tr></thead>
+          <tbody>
+            {% for k in kinds %}
+              <tr>
+                <td data-l="Kind">{{ k.kind }}</td>
+                <td data-l="Type">{{ k.type }}</td>
+                <td data-l="Count" class="num">{{ k.count }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="empty">No site had a recorded action in this period.</p>
+    {% endif %}
+  </section>
+
+  {# 4. Sites with attendance only: crew logged, nothing else recorded. #}
+  <section class="tcard" aria-labelledby="t-att">
+    <div class="thead"><h2 id="t-att">Sites with attendance only</h2><span class="def">Crew logged and nothing else recorded on the site</span></div>
+    {% if attendance_only %}
+      <div class="scroll">
+        <table class="rt stack">
+          <thead><tr><th>Site</th><th>Tender</th><th>Contractors</th><th class="num">Man-days</th></tr></thead>
+          <tbody>
+            {% for r in attendance_only %}
+              <tr>
+                <td data-l="Site"><b>{{ r.site.label }}</b>{% if r.site.name %}<span class="sub">{{ r.site.name }}</span>{% endif %}</td>
+                <td data-l="Tender">{{ r.site.tender }}</td>
+                <td data-l="Contractors">{{ r.contractors|join:", "|default:"–" }}</td>
+                <td data-l="Man-days" class="num">{{ r.man_days }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <p class="empty">Every site with attendance also had other work recorded.</p>
+    {% endif %}
+  </section>
+
+  <p class="foot">{{ report.definition }} Attendance never makes a site active; it is shown apart. Source: PMS activity log and contractor attendance.</p>
+</div>
+{% endblock %}

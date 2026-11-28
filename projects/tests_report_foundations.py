@@ -935,3 +935,462 @@ class ReportsStartTests(TestCase):
     def test_a_to_before_the_start_with_a_later_from_is_from_after_to(self):
         _, error = self._parse(period='range', **{'from': '2026-08-01', 'to': '2026-07-20'})
         self.assertEqual(error, ERROR_FROM_AFTER_TO)
+
+
+# ---------------------------------------------------------------------------
+# RPT-B2b — per-site counts, categories, Gone quiet, tenders, attendance only, phases
+# ---------------------------------------------------------------------------
+# Appended like the blocks above, so earlier sessions' lines stay untouched. Not circular.
+from .activity_codes import MONEY_ACTIVITY_CODES  # noqa: E402
+from .models import Program, TaskTemplate, TaskTemplatePhase  # noqa: E402
+from .permissions import (DASHBOARD_PORTFOLIO_ROLES, MONEY_PORTFOLIO_ROLES,  # noqa: E402
+                          REPORTS_ROLES as _REPORTS_ROLES)
+from .report_activity import (ACTION_CATEGORIES, CATEGORY_ORDER, CATEGORY_OTHER,  # noqa: E402
+                              OTHER_PHASE, SYSTEM_NAME, TENDER_CAPEX_STANDALONE,
+                              TENDER_RESIDENTIAL, action_category, activity_by_type,
+                              resco_phases, site_roster, tender_rows,
+                              tenders_with_active_site)
+from .site_dashboard import QUIET_DAYS, build_site_cards, quiet_days  # noqa: E402
+
+#: Every action_code seen ON A LIVE SITE in the 92 days to 28 Nov 2026 on the production
+#: restore (RPT-B2b ruling 3: each must have a category other than Other). Site-less
+#: codes are left out on purpose: a row with no site never reaches a site figure, so its
+#: category is never shown (12 such codes, all user, program or notification settings).
+RESTORE_SITE_CODES_92_DAYS = (
+    'boq_accb_added', 'boq_cleared', 'boq_copied', 'boq_formula_override_set',
+    'checklist_item_answered', 'dc_created', 'dc_edited', 'design_allocated',
+    'design_allocation_reverted', 'design_arka_head_approved', 'design_arka_qc_approved',
+    'design_arka_qc_rejected', 'design_arka_reviewer_revised', 'design_arka_submitted',
+    'design_artifact_uploaded', 'design_artifacts_uploaded',
+    'design_attempt_opened_qc_failed', 'design_blocked', 'design_boq_submitted',
+    'design_bulk_assigned', 'design_cad_reviewer_revised', 'design_head_qc_passed',
+    'design_pm_approved', 'design_qc_assigned', 'design_qc_failed', 'design_qc_passed',
+    'design_qc_reassigned', 'design_qc_started', 'design_qc_unassigned',
+    'design_reallocated', 'design_survey_link_added', 'design_survey_link_updated',
+    'due_date_changed', 'file_deleted', 'grn_confirmed', 'issue_assigned',
+    'issue_commented', 'issue_created', 'issue_unassigned', 'milestone_amount_received',
+    'milestone_updated', 'opex_site_created', 'phase_rule_override',
+    'phase_rule_override_explained', 'phase_tasks_reordered', 'pm_assigned',
+    'project_activated', 'project_coordinators_updated', 'project_created_from_zoho',
+    'project_fields_edited', 'project_file_uploaded', 'qaqc_visit_started',
+    'site_qaqc_assigned', 'site_qaqc_ended', 'task_approved', 'task_assigned',
+    'task_commented', 'task_duplicated_for_location', 'task_file_uploaded',
+    'task_location_label_set', 'task_marked_not_applicable', 'task_payment_flag_corrected',
+    'task_reassigned', 'task_renamed', 'task_self_certified', 'task_status_done',
+    'task_status_in_progress', 'task_submitted_for_approval', 'task_template_linked',
+    'task_unassigned',
+)
+
+
+class CategoryMapTests(TestCase):
+
+    def test_every_code_seen_on_a_site_in_92_days_has_a_category(self):
+        unplaced = [c for c in RESTORE_SITE_CODES_92_DAYS if action_category(c) == CATEGORY_OTHER]
+        self.assertEqual(unplaced, [])
+        self.assertEqual(len(RESTORE_SITE_CODES_92_DAYS), 70)
+
+    def test_the_rulings_categories(self):
+        expected = {
+            'due_date_changed': 'Due date changes', 'task_assigned': 'Task updates',
+            'checklist_item_answered': 'Task updates', 'phase_rule_override': 'Task updates',
+            'task_status_done': 'Tasks completed', 'task_approved': 'Tasks completed',
+            'task_self_certified': 'Tasks completed', 'design_qc_passed': 'Design',
+            'boq_cleared': 'Design', 'change_request_raised': 'Design',
+            'dc_created': 'Deliveries', 'grn_confirmed': 'Deliveries',
+            'issue_created': 'Issues', 'opex_site_created': 'Site setup',
+            'pm_assigned': 'Site setup', 'site_qaqc_assigned': 'Site setup',
+            'qaqc_visit_started': 'Site setup', 'project_fields_edited': 'Site setup',
+            'project_file_uploaded': 'Documents', 'file_deleted': 'Documents',
+            'milestone_updated': 'Finance', 'milestone_amount_received': 'Finance',
+        }
+        self.assertEqual({c: action_category(c) for c in expected}, expected)
+
+    def test_an_exact_code_wins_over_a_prefix(self):
+        # task_status_done starts with task_ but is a completion; due_date_changed has no prefix.
+        self.assertEqual(action_category('task_status_done'), 'Tasks completed')
+        self.assertEqual(action_category('task_comment_replied'), 'Task updates')
+
+    def test_every_explicitly_mapped_code_lands_in_its_own_category(self):
+        # Precedence (Zuber, 28 Nov 2026): an exact mapping always wins over a prefix.
+        # Every listed code, including each task_ / phase_ one listed outside "Task
+        # updates", must land in the category that lists it.
+        for name, codes, _ in ACTION_CATEGORIES:
+            for code in codes:
+                self.assertEqual(action_category(code), name, code)
+        for code in ('task_status_done', 'task_approved', 'task_self_certified'):
+            self.assertEqual(action_category(code), 'Tasks completed', code)
+            self.assertTrue(code.startswith('task_'))
+        # And the prefixes do catch what no category lists.
+        self.assertEqual(action_category('phase_something_new'), 'Task updates')
+
+    def test_blank_and_unknown_codes_are_other(self):
+        self.assertEqual(action_category(''), CATEGORY_OTHER)
+        self.assertEqual(action_category('user_profile_updated'), CATEGORY_OTHER)
+
+    def test_no_code_is_in_two_categories_and_there_is_no_approvals_row(self):
+        listed = [code for _, codes, _ in ACTION_CATEGORIES for code in codes]
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(CATEGORY_ORDER, (
+            'Due date changes', 'Task updates', 'Tasks completed', 'Design', 'Deliveries',
+            'Issues', 'Site setup', 'Documents', 'Finance', 'Other'))
+
+
+class B2bFixture(ActivityFixture):
+    """ActivityFixture plus a coded event, a task in a phase, a program, and a site
+    activated on a chosen day (_site() stamps activated_at itself)."""
+
+    def _activated(self, moment, **fields):
+        site = self._site(**fields)
+        Project.objects.filter(pk=site.pk).update(activated_at=moment)
+        site.refresh_from_db()
+        return site
+
+    def _event(self, site, actor, when, code, entity_type='', entity_id=None):
+        row = ActivityLog.objects.create(project=site, actor=actor, action=f'did {code}',
+                                         action_code=code, entity_type=entity_type,
+                                         entity_id=entity_id)
+        ActivityLog.objects.filter(pk=row.pk).update(timestamp=when)
+        return row
+
+    def _phase_task(self, site, order, name='Installation'):
+        phase, _ = ProjectPhase.objects.get_or_create(project=site, phase_order=order,
+                                                      defaults={'phase_name': name})
+        return Task.objects.create(phase=phase, task_name=f'Work {order}', task_order=1)
+
+    _programs = 0
+
+    def _program(self, name, code=''):
+        B2bFixture._programs += 1
+        return Program.objects.create(name=name, program_type='OPEX', client_name='Client',
+                                      status='Active',
+                                      short_tender_code=code or f'P{B2bFixture._programs}')
+
+
+class PerSiteCountTests(B2bFixture):
+
+    def test_who_was_active_names_people_and_system_with_counts(self):
+        site = self._site()
+        self._log(site, self.pm, ist(DAY, 9))
+        self._log(site, self.pm, ist(DAY, 10))
+        self._log(site, self.designer, ist(DAY, 11))
+        self._log(site, None, ist(DAY, 12), code='')
+        [row] = self._report().active_sites.rows
+        self.assertEqual(row.people, (('Rpt_Pm Test', 2), ('Rpt_Designer Test', 1),
+                                      (SYSTEM_NAME, 1)))
+        self.assertEqual(sum(n for _, n in row.people), row.actions)
+
+    def test_a_deactivated_users_rows_count_for_the_site_but_are_named_nowhere(self):
+        site = self._site()
+        self._log(site, self.pm, ist(DAY, 9))
+        UserProfile.objects.filter(pk=self.pm.pk).update(is_active=False)
+        [row] = self._report().active_sites.rows
+        self.assertEqual((row.actions, row.people), (1, ()))
+
+    def test_kinds_and_categories_add_up_to_the_sites_actions(self):
+        site = self._site()
+        for i, code in enumerate(('due_date_changed', 'due_date_changed', 'task_status_done',
+                                  'design_qc_passed', 'dc_created', '', 'mystery_code')):
+            self._log(site, self.pm, ist(DAY, 9, i), code=code)
+        [row] = self._report().active_sites.rows
+        self.assertEqual(sum(n for _, n in row.kinds), row.actions)
+        self.assertEqual(sum(n for _, n in row.categories), row.actions)
+        self.assertEqual(dict(row.categories), {'Due date changes': 2, 'Tasks completed': 1,
+                                                'Design': 1, 'Deliveries': 1, 'Other': 2})
+        self.assertEqual(dict(row.other_codes), {'': 1, 'mystery_code': 1})
+
+    def test_a_task_event_carries_its_phase_order(self):
+        site = self._site()
+        task = self._phase_task(site, 3)
+        gone = self._phase_task(site, 4)
+        gone_pk = gone.pk
+        gone.delete()
+        self._event(site, self.pm, ist(DAY, 9), 'task_assigned', 'Task', task.pk)
+        self._event(site, self.pm, ist(DAY, 10), 'task_assigned', 'Task', gone_pk)
+        # Another model's pk that happens to equal the task's: never read as the task.
+        self._event(site, self.pm, ist(DAY, 11), 'issue_created', 'Issue', task.pk)
+        [row] = self._report().active_sites.rows
+        self.assertEqual(row.task_phases, ((3, 1),))
+        self.assertEqual(row.actions, 3)
+
+    def test_bulk_rows_are_in_no_site_count(self):
+        self._batch(self.designer, ist(DAY, 10), 12)
+        report = self._report()
+        self.assertEqual(report.active_sites.rows, ())
+        self.assertEqual(report.active_sites.bulk_only, 12)
+        self.assertEqual(sum(activity_by_type(report, ()).totals.values()), 0)
+
+    def test_still_ten_queries_with_task_events_for_3_or_30_sites(self):
+        def spread(n):
+            for _ in range(n):
+                site = self._site()
+                task = self._phase_task(site, 2)
+                self._event(site, self.pm, ist(DAY, 10), 'task_assigned', 'Task', task.pk)
+                self._attend(site, self.se, DAY, ist(DAY, 9))
+                self._task(site, self.se)   # queries 8-10 run only for task holders
+
+        def count():
+            with CaptureQueriesContext(connection) as ctx:
+                activity_report(day_period(DAY))
+            return len(ctx.captured_queries)
+        spread(3)
+        self.assertEqual(count(), 10)
+        spread(27)
+        self.assertEqual(count(), 10)
+
+
+class AttendanceOnlyTests(B2bFixture):
+
+    def test_attendance_alone_is_attendance_only_and_never_an_active_site(self):
+        site = self._site()
+        self._attend(site, self.se, DAY, ist(DAY, 9))
+        report = self._report()
+        self.assertEqual(self._site_ids(report), set())
+        [only] = report.attendance_only
+        self.assertEqual((only.site.id, only.entries, only.man_days, only.contractors),
+                         (site.pk, 1, 5, ('Crew',)))
+
+    def test_attendance_with_an_action_is_not_attendance_only(self):
+        site = self._site()
+        self._attend(site, self.se, DAY, ist(DAY, 9))
+        self._log(site, self.pm, ist(DAY, 10))
+        report = self._report()
+        self.assertEqual(report.attendance_only, ())
+        self.assertEqual(len(report.site_attendance), 1)
+
+    def test_attendance_with_only_a_bulk_row_is_not_attendance_only(self):
+        sites = self._batch(self.designer, ist(DAY, 10), 10,
+                            sites=[self._site() for _ in range(10)])
+        self._attend(sites[0], self.se, DAY, ist(DAY, 9))
+        self.assertEqual(self._report().attendance_only, ())
+
+    def test_man_days_and_contractors_add_up(self):
+        site = self._site()
+        self._attend(site, self.se, DAY, ist(DAY, 9))
+        second = self._attend(site, self.se, DAY, ist(DAY, 10), trade='ELECTRICAL')
+        ContractorAttendance.objects.filter(pk=second.pk).update(
+            unlisted_contractor_name='Alpha Electric', headcount=3)
+        [only] = self._report().attendance_only
+        self.assertEqual((only.entries, only.man_days, only.contractors),
+                         (2, 8, ('Alpha Electric', 'Crew')))
+
+    def test_a_deactivated_recorder_still_counts_for_the_site(self):
+        site = self._site()
+        self._attend(site, self.se, DAY, ist(DAY, 9))
+        UserProfile.objects.filter(pk=self.se.pk).update(is_active=False)
+        self.assertEqual(len(self._report().attendance_only), 1)
+
+    def test_voided_entries_and_cancelled_sites_are_left_out(self):
+        self._attend(self._site(), self.se, DAY, ist(DAY, 9), voided=True)
+        self._attend(self._site(status='Cancelled'), self.se, DAY, ist(DAY, 9))
+        report = self._report()
+        self.assertEqual((report.site_attendance, report.attendance_only), ((), ()))
+
+
+class GoneQuietTests(B2bFixture):
+
+    def _cards(self, today):
+        return {c.id: c for c in build_site_cards(self.ceo.user, today=today)}
+
+    def test_the_quiet_days_rule(self):
+        today = date(2026, 11, 28)
+        self.assertEqual(quiet_days(ist(date(2026, 11, 20), 23, 59), None, None, today), 8)
+        self.assertEqual(quiet_days(None, ist(date(2026, 11, 1), 1), ist(date(2026, 10, 1), 1),
+                                    today), 27)
+        self.assertEqual(quiet_days(None, None, ist(date(2026, 10, 29), 1), today), 30)
+
+    def test_every_reports_reader_sees_every_site_and_money_row_on_the_dashboard(self):
+        # site_roster() passes Q() for money rows and reads dashboard_live_sites(): exact
+        # only while these hold.
+        self.assertLessEqual(_REPORTS_ROLES, MONEY_PORTFOLIO_ROLES)
+        self.assertLessEqual(_REPORTS_ROLES, DASHBOARD_PORTFOLIO_ROLES)
+
+    def test_the_roster_equals_the_site_dashboard_for_every_site(self):
+        today = SAT
+        recent = self._site()
+        self._log(recent, self.pm, ist(SAT, 9))
+        old = self._site()
+        self._log(old, self.pm, ist(date(2026, 11, 2), 9))
+        never = self._activated(ist(date(2026, 11, 10), 9))   # edge case 4
+        draft = self._site(status='Draft')
+        Project.objects.filter(pk=draft.pk).update(created_at=ist(date(2026, 10, 1), 9))
+        zoho = self._site()
+        self._log(zoho, None, ist(date(2026, 11, 26), 9), code='')
+        money = self._site()
+        self._log(money, self.pm, ist(date(2026, 11, 27), 9), code=sorted(MONEY_ACTIVITY_CODES)[0])
+        bulk = self._batch(self.designer, ist(date(2026, 11, 27), 10), 10,
+                           sites=[self._activated(ist(date(2026, 10, 1), 9))
+                                  for _ in range(10)])
+        cards = self._cards(today)
+        roster = {r.site.id: r for r in site_roster(today)}
+        self.assertEqual(set(roster), set(cards))
+        for pk, card in cards.items():
+            r = roster[pk]
+            self.assertEqual(r.quiet_days, card.quiet_days, pk)
+            self.assertEqual(r.latest.at if r.latest else None,
+                             card.latest.at if card.latest else None, pk)
+            self.assertEqual(r.gone_quiet, not card.is_draft and card.quiet_days >= QUIET_DAYS)
+        self.assertEqual(roster[never.pk].quiet_days, 18)
+        self.assertIsNone(roster[never.pk].latest)
+        self.assertTrue(roster[old.pk].gone_quiet)
+        self.assertFalse(roster[recent.pk].gone_quiet)
+        # A Draft can be long quiet but is never "gone quiet" (the dashboard leaves it out).
+        self.assertGreaterEqual(roster[draft.pk].quiet_days, QUIET_DAYS)
+        self.assertFalse(roster[draft.pk].gone_quiet)
+        # Bulk rows count for Gone quiet (the dashboard's rule), so a bulk-only site is
+        # neither an active site nor gone quiet (edge case 2).
+        self.assertFalse(any(roster[s.pk].gone_quiet for s in bulk))
+        self.assertEqual(roster[money.pk].quiet_days, 1)
+        self.assertEqual(roster[zoho.pk].latest.who, SYSTEM_NAME)
+
+    def test_test_deleted_and_cancelled_sites_are_not_in_the_roster(self):
+        kept = self._site()
+        self._site(is_test=True)
+        self._site(is_deleted=True)
+        self._site(status='Cancelled')
+        self.assertEqual([r.site.id for r in site_roster(SAT)], [kept.pk])
+
+    def test_the_roster_costs_two_queries_for_3_or_30_sites(self):
+        def count():
+            with CaptureQueriesContext(connection) as ctx:
+                site_roster(SAT)
+            return len(ctx.captured_queries)
+        for _ in range(3):
+            self._log(self._site(), self.pm, ist(DAY, 9))
+        self.assertEqual(count(), 2)
+        for _ in range(27):
+            self._log(self._site(), self.pm, ist(DAY, 9))
+        self.assertEqual(count(), 2)
+
+    def test_the_roster_names_the_pm(self):
+        self._site()
+        [r] = site_roster(SAT)
+        self.assertEqual(r.pm_name, 'Rpt_Pm Test')
+
+
+class TenderRowTests(B2bFixture):
+
+    def _rows(self, d=DAY):
+        return {r.label: r for r in tender_rows(self._report(d), site_roster(SAT))}
+
+    def test_one_row_per_program_by_name_plus_residential_and_standalone_capex(self):
+        program = self._program('IPGCL Green', 'IPGCLG')
+        self._site(program=program)
+        self._site(program=program, status='Draft')
+        self._site(project_type='Residential', code=None)
+        self._site(project_type='CAPEX')
+        rows = self._rows()
+        self.assertEqual(set(rows), {'IPGCL Green', TENDER_RESIDENTIAL, TENDER_CAPEX_STANDALONE})
+        self.assertEqual((rows['IPGCL Green'].in_execution, rows['IPGCL Green'].drafts), (1, 1))
+        self.assertEqual(rows[TENDER_RESIDENTIAL].project_types, ('Residential',))
+
+    def test_a_tender_with_no_active_site_reads_0_and_0_pct_and_sorts_first(self):
+        idle = self._program('Idle tender')
+        busy = self._program('Busy tender')
+        self._site(program=idle)
+        site = self._site(program=busy)
+        self._log(site, self.pm, ist(DAY, 9))
+        rows = tender_rows(self._report(), site_roster(SAT))
+        self.assertEqual([r.label for r in rows], ['Idle tender', 'Busy tender'])
+        self.assertEqual((rows[0].active, rows[0].active_pct), (0, 0))
+        self.assertEqual(rows[1].active_pct, 100)
+
+    def test_a_tender_with_only_drafts_reads_a_dash_and_sorts_last(self):
+        design = self._program('AAA design only')
+        draft = self._site(program=design, status='Draft')
+        self._log(draft, self.designer, ist(DAY, 9))
+        self._site(program=self._program('ZZZ idle'))
+        rows = tender_rows(self._report(), site_roster(SAT))
+        self.assertEqual([r.label for r in rows], ['ZZZ idle', 'AAA design only'])
+        self.assertIsNone(rows[1].active_pct)
+        # Edge case 3: an active Draft is "design active", never in execution figures.
+        self.assertEqual((rows[1].in_execution, rows[1].active, rows[1].design_active),
+                         (0, 0, 1))
+
+    def test_x_of_y_counts_tenders_with_a_site_in_execution(self):
+        a, b = self._program('A'), self._program('B')
+        self._log(self._site(program=a), self.pm, ist(DAY, 9))
+        self._site(program=b)
+        self._log(self._site(program=self._program('C'), status='Draft'), self.pm, ist(DAY, 9))
+        self._log(self._site(project_type='Residential', code=None), self.pm, ist(DAY, 10))
+        rows = tender_rows(self._report(), site_roster(SAT))
+        self.assertEqual(tenders_with_active_site(rows), (2, 3))
+
+    def test_gone_quiet_per_tender_is_the_rosters(self):
+        program = self._program('Quiet tender')
+        self._activated(ist(date(2026, 11, 1), 9), program=program)
+        self._site(program=program, status='Draft')
+        [row] = tender_rows(self._report(), site_roster(SAT))
+        self.assertEqual(row.gone_quiet, 1)
+
+
+class RescoPhaseTests(B2bFixture):
+
+    def _template(self, status=TaskTemplate.ACTIVE, project_type='OPEX', labels=('Design', 'Installation')):
+        template = TaskTemplate.objects.create(code=f'T-{project_type}-{status}', label='T',
+                                               project_type=project_type)
+        for i, label in enumerate(labels, 1):
+            TaskTemplatePhase.objects.create(template=template, code=f'p{i}', label=label,
+                                             sort_order=i)
+        # Phases may only be added while a version is a draft (R-7); then it goes live.
+        TaskTemplate.objects.filter(pk=template.pk).update(status=status)
+        return template
+
+    def test_the_active_resco_template_in_order(self):
+        self._template()
+        self._template(status=TaskTemplate.DRAFT, labels=('Nope',))
+        self._template(project_type='CAPEX', labels=('Capex',))
+        self.assertEqual(resco_phases(), ((1, 'Design'), (2, 'Installation')))
+
+    def test_task_events_by_phase_resco_only_with_a_stray_phase_last(self):
+        self._template()
+        resco = self._site()
+        for order in (1, 2, 2, 9):
+            task = self._phase_task(resco, order)
+            self._event(resco, self.pm, ist(DAY, 9, order), 'task_assigned', 'Task', task.pk)
+        other = self._site()
+        self._event(other, self.pm, ist(DAY, 11), 'task_assigned', 'Task',
+                    self._phase_task(other, 1).pk)
+        capex = self._site(project_type='CAPEX')
+        self._event(capex, self.pm, ist(DAY, 12), 'task_assigned', 'Task',
+                    self._phase_task(capex, 1).pk)
+        phases = activity_by_type(self._report(), resco_phases()).phases
+        self.assertEqual(phases, (('Design', 2, 2), ('Installation', 1, 2), (OTHER_PHASE, 1, 1)))
+
+
+class ActivityByTypeTests(B2bFixture):
+
+    def test_categories_add_up_to_type_totals_and_totals_to_site_actions(self):
+        for project_type, codes in (('Residential', ('task_status_done', 'due_date_changed')),
+                                    ('OPEX', ('design_qc_passed', 'dc_created', 'x_unmapped')),
+                                    ('CAPEX', ('pm_assigned',))):
+            site = self._site(project_type=project_type)
+            for i, code in enumerate(codes):
+                self._log(site, self.pm, ist(DAY, 9, i), code=code)
+        self._site(status='Draft')
+        report = self._report()
+        result = activity_by_type(report, ())
+        self.assertEqual(result.totals, {'Residential': 2, 'OPEX': 3, 'CAPEX': 1})
+        self.assertEqual(sum(result.totals.values()),
+                         sum(s.actions for s in report.active_sites.rows))
+        for t in result.totals:
+            self.assertEqual(sum(cells[t] for _, cells in result.categories), result.totals[t])
+        self.assertEqual(result.other_codes, (('x_unmapped', 1),))
+        self.assertEqual(result.top_kinds[0][2], 1)
+
+    def test_a_draft_sites_actions_count_for_its_type(self):
+        self._log(self._site(status='Draft'), self.designer, ist(DAY, 9), code='design_qc_passed')
+        self.assertEqual(activity_by_type(self._report(), ()).totals['OPEX'], 1)
+
+    def test_attendance_is_counted_apart_by_type(self):
+        self._attend(self._site(), self.se, DAY, ist(DAY, 9))
+        result = activity_by_type(self._report(), ())
+        self.assertEqual(result.attendance_entries, {'Residential': 0, 'OPEX': 1, 'CAPEX': 0})
+        self.assertEqual(sum(result.totals.values()), 0)
+
+    def test_an_action_with_no_site_is_in_no_site_figure(self):
+        # Edge case 5: it is in Active users, not in either site report.
+        self._log(None, self.pm, ist(DAY, 9), code='design_boq_item_created')
+        report = self._report()
+        self.assertEqual(self._user(report, self.pm).actions_without_site, 1)
+        self.assertEqual(sum(activity_by_type(report, ()).totals.values()), 0)
+        self.assertEqual(tender_rows(report, site_roster(SAT)), ())

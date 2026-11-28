@@ -78,6 +78,23 @@ ACTION KINDS (RPT-B2a, Zuber's Q2/Q3 answers, 28 Nov 2026)
       - an unpaired ledger row: "Task → Done"
       - attendance: ATTENDANCE_KIND
       - a bulk action: "Bulk: " and the labels of every code it merged
+
+PER SITE (RPT-B2b, decision D2 and Zuber's rulings of 28 Nov 2026)
+    The same pass that makes a site active also counts, for that site, who did it (named
+    active users, "System" for rows with no actor), each action's kind, its CATEGORY
+    (ACTION_CATEGORIES, from the code) and, for a task event, the task's phase. So a site's
+    categories always add up to its actions, and the three type totals of "Site activities
+    by type" add up to the actions of "Active projects, tenders & sites": one counting path.
+    The counted rows are a site's non-bulk ActivityLog rows on a live site, Draft and
+    execution alike, rows with no actor included; attendance is shown apart (ruling 4:
+    attendance makes the user active, never the site).
+    attendance only a live site with a non-voided attendance entry dated in the period and
+                    NO ActivityLog row of any kind (bulk included) in the period.
+    gone quiet      site_dashboard's rule exactly, AS OF NOW (site_roster()): QUIET_DAYS or
+                    more since the latest human row, else since activation, else creation;
+                    non-Draft sites only, as on the dashboard. Bulk rows count there.
+    tender          the site's Program; with none, Residential, "CAPEX (standalone)", or
+                    for a RESCO site "RESCO (no tender)" (none on the 28 Nov restore).
 """
 
 import re
@@ -86,16 +103,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 
-from django.db.models import Count, Exists, F, Max, OuterRef, Q, Value
+from django.db.models import (Case, Count, Exists, F, IntegerField, Max, OuterRef, Q,
+                              Subquery, Value, When)
 from django.db.models.functions import Coalesce, NullIf
 from django.utils import timezone
 
 from .activity_codes import BULK_BATCH_GAP_SECONDS, BULK_MERGE_SECONDS, BULK_MIN_SITES
 from .models import (ActivityLog, ContractorAttendance, Project, StatusTransition, Task,
-                     UserProfile)
+                     TaskTemplate, TaskTemplatePhase, UserProfile)
 from .permissions import dashboard_live_sites
 from .site_breakdown import DRAFT_STATUS
-from .site_dashboard import card_overdue_q, human_activity_between, human_activity_q
+from .site_dashboard import (QUIET_DAYS, card_overdue_q, human_activity_between,
+                             human_activity_q, latest_activity_feeds, quiet_days)
 from .task_health import OPEN_STATUSES
 from .utils import applicable_tasks_q, human_owned_tasks_q
 
@@ -332,6 +351,99 @@ def bulk_kind_label(codes):
 
 
 # ---------------------------------------------------------------------------
+# Action categories (RPT-B2b, Zuber's ruling 3, 28 Nov 2026)
+# ---------------------------------------------------------------------------
+
+#: THE category map, in the order "Activity by category" lists it: (category, exact
+#: codes, code prefixes).
+#: PRECEDENCE: an exact code ALWAYS wins over any prefix. Every category's exact codes
+#: are tried first (_EXACT_CATEGORY), and only a code listed in none of them is matched
+#: against the prefixes, in this order. So task_status_done is "Tasks completed" and
+#: due_date_changed "Due date changes", whatever prefix they share with another
+#: category (tests_report_foundations.CategoryMapTests pins every exact code). A code
+#: nothing matches, and a blank code, is CATEGORY_OTHER; the report lists any Other
+#: code it meets. No "Approvals" row for now: the approval workflow
+#: writes no ActivityLog row, and its own report is held back (ruling 3).
+#: "boq_" is meant for the Design BOQ codes on a site; the catalogue's boq_catalogue_*
+#: codes match it too but never carry a site, so they never reach a site figure.
+#: The "task_" and "phase_" prefixes (beyond the listed codes) catch task codes the
+#: 92-day restore did not show, such as task_comment_replied, instead of leaving them Other.
+ACTION_CATEGORIES = (
+    ('Due date changes', frozenset({'due_date_changed'}), ()),
+    ('Task updates', frozenset({
+        'task_assigned', 'task_status_in_progress', 'task_reassigned',
+        'checklist_item_answered', 'task_file_uploaded', 'task_payment_flag_corrected',
+        'phase_tasks_reordered', 'phase_rule_override', 'task_submitted_for_approval',
+        'task_location_label_set', 'task_template_linked', 'task_renamed',
+        'task_marked_not_applicable', 'task_duplicated_for_location', 'task_commented',
+        'task_unassigned', 'phase_rule_override_explained'}), ('task_', 'phase_')),
+    ('Tasks completed', frozenset({'task_status_done', 'task_approved',
+                                   'task_self_certified'}), ()),
+    ('Design', frozenset(), ('design_', 'boq_', 'change_request_')),
+    ('Deliveries', frozenset(), ('dc_', 'grn_')),
+    ('Issues', frozenset(), ('issue_',)),
+    ('Site setup', frozenset({
+        'opex_site_created', 'project_activated', 'project_created_from_zoho',
+        'pm_assigned', 'project_coordinators_updated', 'project_fields_edited'}),
+        ('site_qaqc_', 'qaqc_visit_')),
+    ('Documents', frozenset({'project_file_uploaded', 'file_deleted'}), ()),
+    ('Finance', frozenset(), ('milestone_',)),
+)
+CATEGORY_OTHER = 'Other'
+#: Every category in display order, Other last.
+CATEGORY_ORDER = tuple(name for name, _, _ in ACTION_CATEGORIES) + (CATEGORY_OTHER,)
+
+_EXACT_CATEGORY = {code: name for name, codes, _ in ACTION_CATEGORIES for code in codes}
+
+
+def action_category(code):
+    """The category of an ActivityLog action_code under ACTION_CATEGORIES."""
+    if not code:
+        return CATEGORY_OTHER
+    if code in _EXACT_CATEGORY:
+        return _EXACT_CATEGORY[code]
+    for name, _, prefixes in ACTION_CATEGORIES:
+        if prefixes and code.startswith(prefixes):
+            return name
+    return CATEGORY_OTHER
+
+
+# ---------------------------------------------------------------------------
+# Site types and tenders (RPT-B2b D5)
+# ---------------------------------------------------------------------------
+
+#: Project.project_type as stored, in the order the Reports show the types. RESCO is
+#: stored as 'OPEX'; the page reads its label from Project.PROJECT_TYPE_CHOICES.
+TYPE_RESIDENTIAL, TYPE_RESCO, TYPE_CAPEX = 'Residential', 'OPEX', 'CAPEX'
+REPORT_TYPES = (TYPE_RESIDENTIAL, TYPE_RESCO, TYPE_CAPEX)
+TYPE_LABELS = dict(Project.PROJECT_TYPE_CHOICES)
+
+#: The tender rows for sites with no Program (D5).
+TENDER_RESIDENTIAL = 'Residential'
+TENDER_CAPEX_STANDALONE = 'CAPEX (standalone)'
+TENDER_RESCO_NO_PROGRAM = 'RESCO (no tender)'
+
+#: ActivityLog.entity_type of a task event: its entity_id is the Task's pk, which is how
+#: a task event finds its phase (RPT-B2b pre-flight 3).
+TASK_ENTITY = 'Task'
+
+#: The label "Who was active" gives rows with no actor (Zoho, system), as the dashboard does.
+SYSTEM_NAME = 'System'
+
+
+def tender_of(site):
+    """(key, label) of the tender row a SiteInfo belongs to (D5): its Program, named by the
+    Program's name; with no Program, one row per type."""
+    if site.program_id is not None:
+        return ('program', site.program_id), site.program_name
+    if site.project_type == TYPE_RESIDENTIAL:
+        return ('type', TYPE_RESIDENTIAL), TENDER_RESIDENTIAL
+    if site.project_type == TYPE_CAPEX:
+        return ('type', TYPE_CAPEX), TENDER_CAPEX_STANDALONE
+    return ('type', site.project_type), TENDER_RESCO_NO_PROGRAM
+
+
+# ---------------------------------------------------------------------------
 # Result types
 # ---------------------------------------------------------------------------
 
@@ -344,6 +456,7 @@ class SiteInfo:
     program_id: Optional[int]
     program_label: Optional[str]
     stage: str                 # STAGE_EXECUTION / STAGE_DESIGN / STAGE_CANCELLED, from the status NOW
+    program_name: Optional[str] = None   # the tender's label on a report (D5); defaulted, last, so B1's field order holds
 
 
 @dataclass(frozen=True)
@@ -417,6 +530,57 @@ class SiteActivity:
     actions: int
     user_names: tuple          # active users with a non-bulk row here, by name
     last_activity_at: datetime
+    # RPT-B2b, counted in the same pass as `actions` (D2). Each is ((key, count), ...),
+    # most first then by key. `people` names active users and SYSTEM_NAME for rows with
+    # no actor; a deactivated user's rows are in `actions` but named nowhere (D11), so
+    # `people` can add up to less than `actions`. `kinds` and `categories` add up to it.
+    # `task_phases` keys are ProjectPhase.phase_order, for task events whose task exists.
+    people: tuple = ()
+    kinds: tuple = ()
+    categories: tuple = ()
+    task_phases: tuple = ()
+    other_codes: tuple = ()    # ((code, n), ...) of rows whose category is Other; '' = blank code
+
+
+@dataclass(frozen=True)
+class SiteAttendance:
+    """A live site's attendance in a period (RPT-B2b): shown apart, never site activity."""
+    site: SiteInfo
+    entries: int
+    man_days: int              # headcount summed: each person in a crew is one man-day
+    contractors: tuple         # vendor names, else the typed name, by name
+
+
+@dataclass(frozen=True)
+class RosterSite:
+    """One live site AS OF NOW, with Gone quiet as the Site Dashboard computes it."""
+    site: SiteInfo
+    pm_name: Optional[str]
+    quiet_days: int            # site_dashboard.quiet_days()
+    latest: object             # site_dashboard.ActivityRow, or None when the site has none
+
+    @property
+    def gone_quiet(self):
+        """The dashboard's Gone quiet: a non-Draft site QUIET_DAYS or more quiet."""
+        return self.site.stage == STAGE_EXECUTION and self.quiet_days >= QUIET_DAYS
+
+
+@dataclass(frozen=True)
+class TenderRow:
+    """One row of "By tender" (D5): sites in execution AS OF NOW against the period."""
+    key: tuple
+    label: str
+    project_types: tuple       # stored types of its live sites, in REPORT_TYPES order
+    in_execution: int          # live non-Draft sites, as of now
+    drafts: int                # live Draft sites, as of now
+    active: int                # of the in-execution sites, active in the period
+    design_active: int         # Draft sites active in the period (never in `active`)
+    gone_quiet: int            # as of now
+
+    @property
+    def active_pct(self):
+        """Active % of the sites in execution; None (shown "—") when there are none."""
+        return round(self.active / self.in_execution * 100) if self.in_execution else None
 
 
 @dataclass(frozen=True)
@@ -444,6 +608,10 @@ class PeriodActivity:
     active_sites: ActiveSites
     bulk_actions: tuple
     sites: dict                # {site id: SiteInfo} for every live site any row touched
+    # RPT-B2b. SiteAttendance per live site with attendance in the period, by label, and
+    # those of them with no ActivityLog row at all in the period ("attendance only").
+    site_attendance: tuple = ()
+    attendance_only: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -478,6 +646,27 @@ def _credited_or_no_site_q(prefix=''):
             | Q(**{f'{prefix}project__in': _credited_sites()}))
 
 
+#: The Project columns _site_info() reads, for .only() alongside select_related('program').
+SITE_INFO_FIELDS = ('id', 'site_code', 'project_id', 'site_name', 'customer_name',
+                    'project_type', 'status', 'program__id', 'program__name',
+                    'program__short_tender_code')
+
+
+def _site_info(p):
+    """The SiteInfo of a Project fetched with select_related('program'). One builder, so
+    the activity fetch and site_roster() describe a site identically."""
+    program = p.program
+    return SiteInfo(
+        id=p.pk, label=site_label(p), name=site_name(p), project_type=p.project_type,
+        program_id=program.pk if program else None,
+        program_label=(program.short_tender_code or program.name) if program else None,
+        # Edge case 5: the status NOW decides, so a site activated between the two
+        # periods is "in execution" in both. Its status on a past day is not stored.
+        stage=(STAGE_CANCELLED if p.status == CANCELLED_STATUS
+               else STAGE_DESIGN if p.status == DRAFT_STATUS else STAGE_EXECUTION),
+        program_name=program.name if program else None)
+
+
 def _fetch(lo, hi, lo_date, hi_date, today):
     """Every row both periods need, in ten queries. `lo`/`hi` bound the timestamps (already
     widened by BATCH_LOOKAROUND), `lo_date`/`hi_date` the attendance days."""
@@ -486,12 +675,21 @@ def _fetch(lo, hi, lo_date, hi_date, today):
     #    entity_type rides along as a SIXTH column (RPT-B2a Q3): a blank-code row's kind is
     #    read from it, so labelling those rows costs no extra query. It is last so every
     #    r[0]..r[4] index _batches() and _merged() read is where it was.
+    #    RPT-B2b adds a SEVENTH: a task event's phase_order (ruling 7), so "RESCO by phase"
+    #    costs no extra query. A correlated subquery on the Task pk, inside a CASE so it is
+    #    evaluated only for rows whose entity is a Task (entity_id means another model's pk
+    #    on every other row). None when the task no longer exists.
+    task_phase_order = (Task.objects.filter(pk=OuterRef('entity_id'))
+                        .values('phase__phase_order')[:1])
     log_rows = list(ActivityLog.objects
                     .filter(human_activity_between(lo, hi))
                     .filter(_credited_or_no_site_q())
+                    .annotate(task_phase_order=Case(
+                        When(entity_type=TASK_ENTITY, then=Subquery(task_phase_order)),
+                        default=Value(None), output_field=IntegerField()))
                     .order_by()
                     .values_list('pk', 'actor_id', 'action_code', 'timestamp', 'project_id',
-                                 'entity_type'))
+                                 'entity_type', 'task_phase_order'))
 
     # 2. UNPAIRED ledger rows only (pre-flight ruling 3). A row is paired when the same
     #    actor wrote any ActivityLog row on the same site within PAIR_WINDOW. Two EXISTS in
@@ -514,11 +712,15 @@ def _fetch(lo, hi, lo_date, hi_date, today):
 
     # 3. Attendance entries by their IST `date` (edge case 4: a late entry counts on the
     #    day it is for, not the day it was typed), voided ones out, as summary_queryset().
+    #    RPT-B2b adds the crew size and the contractor (the vendor's name through a LEFT
+    #    JOIN, else the typed name) for "Sites with attendance only": same query, no new one.
     attendance_rows = list(ContractorAttendance.objects
                            .filter(is_voided=False, date__gte=lo_date, date__lte=hi_date,
                                    project__in=_credited_sites())
                            .order_by()
-                           .values_list('recorded_by_id', 'project_id', 'date', 'recorded_at'))
+                           .values_list('recorded_by_id', 'project_id', 'date', 'recorded_at',
+                                        'headcount', 'contractor__name',
+                                        'unlisted_contractor_name'))
 
     # 4. Sign-ins, for "signed in, no action".
     login_rows = list(ActivityLog.objects
@@ -551,20 +753,9 @@ def _fetch(lo, hi, lo_date, hi_date, today):
     #    on a report shows. The rows were already limited to them, so this only labels them.
     site_ids = ({r[4] for r in log_rows} | {r[5] for r in ledger_rows}
                 | {r[1] for r in attendance_rows}) - {None}
-    sites = {}
-    for p in (_credited_sites().filter(pk__in=site_ids).select_related('program')
-              .only('id', 'site_code', 'project_id', 'site_name', 'customer_name',
-                    'project_type', 'status', 'program__id', 'program__name',
-                    'program__short_tender_code')):
-        program = p.program
-        sites[p.pk] = SiteInfo(
-            id=p.pk, label=site_label(p), name=site_name(p), project_type=p.project_type,
-            program_id=program.pk if program else None,
-            program_label=(program.short_tender_code or program.name) if program else None,
-            # Edge case 5: the status NOW decides, so a site activated between the two
-            # periods is "in execution" in both. Its status on a past day is not stored.
-            stage=(STAGE_CANCELLED if p.status == CANCELLED_STATUS
-                   else STAGE_DESIGN if p.status == DRAFT_STATUS else STAGE_EXECUTION))
+    sites = {p.pk: _site_info(p)
+             for p in (_credited_sites().filter(pk__in=site_ids).select_related('program')
+                       .only(*SITE_INFO_FIELDS))}
 
     # 8-10. Each open-task holder's latest action at any time, one grouped Max per source.
     #       All ledger rows, paired or not: a paired row's log twin is within 5 s of it.
@@ -721,16 +912,39 @@ def _period_activity(period, log_rows, ledger_rows, merged_batches,
     site_actions = defaultdict(int)
     site_people = defaultdict(set)
     site_latest = {}
-    for pk, actor, code, moment, site_id, entity_type in log_rows:
-        if (SOURCE_LOG, pk) in bulk_pks or not inside(moment):
+    # RPT-B2b: per site, counted beside site_actions (D2: one counting path).
+    site_named = defaultdict(Counter)       # person name (or SYSTEM_NAME) -> rows
+    site_kinds = defaultdict(Counter)
+    site_categories = defaultdict(Counter)
+    site_phases = defaultdict(Counter)      # task event phase_order -> rows
+    site_other = defaultdict(Counter)       # codes landing in CATEGORY_OTHER -> rows
+    # Every site with ANY ActivityLog row in the period, bulk included: what "attendance
+    # only" must not have (pre-flight 5, approved).
+    logged_sites = set()
+    for pk, actor, code, moment, site_id, entity_type, phase_order in log_rows:
+        if not inside(moment):
             continue
-        act(actor if actor in profiles else None, site_id, moment,
-            action_kind_label(code, entity_type))
+        if site_id is not None:
+            logged_sites.add(site_id)
+        if (SOURCE_LOG, pk) in bulk_pks:
+            continue
+        kind = action_kind_label(code, entity_type)
+        act(actor if actor in profiles else None, site_id, moment, kind)
         # A Cancelled site credits the user (act() above) but is never an active site.
         if site_id is not None and sites[site_id].stage != STAGE_CANCELLED:
             site_actions[site_id] += 1
             if actor in profiles:
                 site_people[site_id].add(actor)
+                site_named[site_id][_person_name(profiles[actor])] += 1
+            elif actor is None:
+                site_named[site_id][SYSTEM_NAME] += 1
+            site_kinds[site_id][kind] += 1
+            category = action_category(code)
+            site_categories[site_id][category] += 1
+            if category == CATEGORY_OTHER:
+                site_other[site_id][code] += 1
+            if entity_type == TASK_ENTITY and phase_order is not None:
+                site_phases[site_id][phase_order] += 1
             if site_id not in site_latest or moment > site_latest[site_id]:
                 site_latest[site_id] = moment
 
@@ -742,9 +956,21 @@ def _period_activity(period, log_rows, ledger_rows, merged_batches,
         act(actor if actor in profiles else None, site_id, moment, ledger_kind_label(code))
 
     # Attendance: an action for whoever recorded it, on its date, timed by recorded_at.
-    for actor, site_id, day, recorded_at in attendance_rows:
-        if period.start_date <= day <= period.end_date and actor in profiles:
+    # For the SITE it is counted apart (ruling 4), whoever recorded it: a crew was there
+    # even if the recorder's account has since been closed. Cancelled sites are left out.
+    site_entries = defaultdict(int)
+    site_man_days = defaultdict(int)
+    site_contractors = defaultdict(set)
+    for actor, site_id, day, recorded_at, headcount, vendor, typed in attendance_rows:
+        if not period.start_date <= day <= period.end_date:
+            continue
+        if actor in profiles:
             act(actor, site_id, recorded_at, ATTENDANCE_KIND)
+        if sites[site_id].stage != STAGE_CANCELLED:
+            site_entries[site_id] += 1
+            site_man_days[site_id] += headcount
+            if vendor or typed:
+                site_contractors[site_id].add(vendor or typed)
 
     def by_label(ids):
         return tuple(sorted(ids, key=lambda pk: (sites[pk].label if pk in sites else '', pk)))
@@ -791,9 +1017,17 @@ def _period_activity(period, log_rows, ledger_rows, merged_batches,
     site_rows = sorted(
         (SiteActivity(site=sites[pk], actions=n,
                       user_names=tuple(sorted(_person_name(profiles[a]) for a in site_people[pk])),
-                      last_activity_at=site_latest[pk])
+                      last_activity_at=site_latest[pk],
+                      people=_most_first(site_named[pk]), kinds=_most_first(site_kinds[pk]),
+                      categories=_most_first(site_categories[pk]),
+                      task_phases=_most_first(site_phases[pk]),
+                      other_codes=_most_first(site_other[pk]))
          for pk, n in site_actions.items() if pk in sites),
         key=lambda r: (-r.actions, r.site.label))
+    attendance = tuple(
+        SiteAttendance(site=sites[pk], entries=n, man_days=site_man_days[pk],
+                       contractors=tuple(sorted(site_contractors[pk], key=str.lower)))
+        for pk, n in sorted(site_entries.items(), key=lambda kv: (sites[kv[0]].label, kv[0])))
     active_sites = ActiveSites(
         rows=tuple(site_rows),
         in_execution=sum(1 for r in site_rows if r.site.stage == STAGE_EXECUTION),
@@ -806,7 +1040,15 @@ def _period_activity(period, log_rows, ledger_rows, merged_batches,
     return PeriodActivity(period=period, active_users=active_users,
                           signed_in_no_action=tuple(signed_in),
                           open_tasks_no_activity=tuple(idle), active_sites=active_sites,
-                          bulk_actions=tuple(bulk), sites=sites)
+                          bulk_actions=tuple(bulk), sites=sites,
+                          site_attendance=attendance,
+                          attendance_only=tuple(a for a in attendance
+                                                if a.site.id not in logged_sites))
+
+
+def _most_first(counter):
+    """((key, count), ...) most first, then by key: the order every per-site count uses."""
+    return tuple(sorted(counter.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
 # ---------------------------------------------------------------------------
@@ -891,3 +1133,158 @@ def accounts_by_role():
         # Blank and NULL both read as NO_ROLE; summed, not overwritten, in case both occur.
         counts[role or NO_ROLE] += n
     return dict(counts)
+
+
+# ---------------------------------------------------------------------------
+# RPT-B2b — the live sites as of now, tenders, and activity by type
+# ---------------------------------------------------------------------------
+
+def site_roster(today=None):
+    """Every live site AS OF NOW (permissions.dashboard_live_sites(): not deleted, not
+    test, not Cancelled; Drafts included), by label, each with its PM and its Gone quiet
+    figure computed exactly as the Site Dashboard computes it (D3). Two queries, whatever
+    the number of sites: the sites, and site_dashboard.latest_activity_feeds(limit=1).
+
+    The dashboard filters its feed by the viewer's money rule (_money_rows_q). Q() here is
+    that rule's answer for every Reports reader: REPORTS_ROLES is a subset of both
+    MONEY_PORTFOLIO_ROLES (every money row) and DASHBOARD_PORTFOLIO_ROLES (every live
+    site), which tests_report_foundations pins, so a report's Gone quiet always equals
+    the dashboard's for the person reading it. Gone quiet is never rebuilt for a past
+    period (ruling 8): `today` is the real IST day unless a test passes one."""
+    today = today or timezone.localdate()
+    live = dashboard_live_sites()
+    # Q(): every human row, as the dashboard shows a portfolio money role (see above).
+    feeds = latest_activity_feeds(live.values('pk'), Q(), limit=1)
+    roster = []
+    for p in (live.select_related('program', 'assigned_pm__user')
+              .only(*SITE_INFO_FIELDS, 'activated_at', 'created_at', 'assigned_pm__id',
+                    'assigned_pm__user__first_name', 'assigned_pm__user__last_name',
+                    'assigned_pm__user__username')):
+        feed = feeds.get(p.pk)
+        latest = feed[0] if feed else None
+        roster.append(RosterSite(
+            site=_site_info(p),
+            pm_name=_person_name(p.assigned_pm) if p.assigned_pm_id else None,
+            quiet_days=quiet_days(latest.at if latest else None, p.activated_at,
+                                  p.created_at, today),
+            latest=latest))
+    roster.sort(key=lambda r: (r.site.label, r.site.id))
+    return tuple(roster)
+
+
+def tender_rows(activity, roster):
+    """The "By tender" rows (D5) for one PeriodActivity: one per tender_of() group of the
+    live sites in `roster`. Sites in execution, Drafts and Gone quiet are AS OF NOW; Active
+    and Design active are the period's active sites, split by stage, never mixed (ruling
+    6). Pure Python over the two results.
+
+    Order (ruling 4): tenders with sites in execution by Active % ascending (idle first),
+    then by label; tenders with none (in design, not idle) LAST, by label."""
+    groups = {}
+
+    def group(site):
+        key, label = tender_of(site)
+        return groups.setdefault(key, {'label': label, 'types': set(), 'exec': 0,
+                                       'drafts': 0, 'active': 0, 'design': 0, 'quiet': 0})
+
+    for r in roster:
+        g = group(r.site)
+        g['types'].add(r.site.project_type)
+        if r.site.stage == STAGE_EXECUTION:
+            g['exec'] += 1
+        else:
+            g['drafts'] += 1
+        g['quiet'] += r.gone_quiet
+    for s in activity.active_sites.rows:
+        g = group(s.site)
+        if s.site.stage == STAGE_EXECUTION:
+            g['active'] += 1
+        elif s.site.stage == STAGE_DESIGN:
+            g['design'] += 1
+    rows = [TenderRow(key=key, label=g['label'] or '',
+                      project_types=tuple(t for t in REPORT_TYPES if t in g['types'])
+                      + tuple(sorted(g['types'] - set(REPORT_TYPES))),
+                      in_execution=g['exec'], drafts=g['drafts'], active=g['active'],
+                      design_active=g['design'], gone_quiet=g['quiet'])
+            for key, g in groups.items()]
+    rows.sort(key=lambda r: (r.in_execution == 0,
+                             r.active_pct if r.active_pct is not None else 0,
+                             r.label.lower(), r.key))
+    return tuple(rows)
+
+
+def tenders_with_active_site(rows):
+    """(x, y) for the "Tenders with an active site" tile (ruling 4): y = tenders with at
+    least one site in execution (Residential and CAPEX rows included), x = those of them
+    with an execution site active in the period."""
+    counted = [r for r in rows if r.in_execution]
+    return sum(1 for r in counted if r.active), len(counted)
+
+
+#: The row for a RESCO task event whose phase_order the template does not have: last.
+OTHER_PHASE = 'Other phase'
+
+
+def resco_phases():
+    """((sort_order, label), ...) of the ACTIVE RESCO task template, in template order:
+    the rows of "RESCO by phase" (ruling 7). One query. TaskTemplatePhase.sort_order is
+    what becomes ProjectPhase.phase_order on a site, so a task event's phase_order finds
+    its label here. The lowest-pk active template, should two ever be active at once."""
+    active = (TaskTemplate.objects.filter(project_type=TYPE_RESCO, status=TaskTemplate.ACTIVE)
+              .order_by('pk').values('pk')[:1])
+    return tuple(TaskTemplatePhase.objects.filter(template_id=Subquery(active))
+                 .order_by('sort_order').values_list('sort_order', 'label'))
+
+
+@dataclass(frozen=True)
+class ActivityByType:
+    """'Site activities by type' for one PeriodActivity. Every figure is summed from the
+    per-site counts of active_sites.rows, so `totals` equals that period's site actions
+    and each type's categories add up to its total (D2)."""
+    totals: dict               # {stored type: actions}, every REPORT_TYPES key present
+    categories: tuple          # ((category, {type: n}), ...) in CATEGORY_ORDER
+    top_kinds: tuple           # ((kind, stored type, n), ...), most first
+    attendance_entries: dict   # {stored type: entries}, shown apart, never in `totals`
+    phases: tuple              # ((label, sites with activity, task events), ...) RESCO only
+    other_codes: tuple = ()    # ((code, n), ...) behind the Other row, listed on the page (ruling 3)
+
+
+def activity_by_type(activity, phases):
+    """ActivityByType for `activity` (a PeriodActivity) and `phases` (resco_phases()).
+    Pure Python: every count was made in activity_report's single pass."""
+    totals = dict.fromkeys(REPORT_TYPES, 0)
+    by_category = {name: dict.fromkeys(REPORT_TYPES, 0) for name in CATEGORY_ORDER}
+    kinds = Counter()
+    other = Counter()
+    phase_sites, phase_events = Counter(), Counter()
+    for row in activity.active_sites.rows:
+        site_type = row.site.project_type
+        other.update(dict(row.other_codes))
+        totals[site_type] = totals.get(site_type, 0) + row.actions
+        for name, n in row.categories:
+            by_category[name][site_type] = by_category[name].get(site_type, 0) + n
+        for kind, n in row.kinds:
+            kinds[(kind, site_type)] += n
+        if site_type == TYPE_RESCO:
+            for order, n in row.task_phases:
+                phase_sites[order] += 1
+                phase_events[order] += n
+    entries = dict.fromkeys(REPORT_TYPES, 0)
+    for a in activity.site_attendance:
+        entries[a.site.project_type] = entries.get(a.site.project_type, 0) + a.entries
+    known = {order for order, _ in phases}
+    phase_rows = [(label, phase_sites[order], phase_events[order]) for order, label in phases]
+    # A phase_order the template does not have (a site whose phases were changed by
+    # hand): one row, last, so its events are not lost from the table.
+    stray = [o for o in phase_events if o not in known]
+    if stray:
+        phase_rows.append((OTHER_PHASE, sum(phase_sites[o] for o in stray),
+                           sum(phase_events[o] for o in stray)))
+    return ActivityByType(
+        totals=totals,
+        categories=tuple(by_category.items()),
+        top_kinds=tuple((kind, t, n) for (kind, t), n in
+                        sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))),
+        attendance_entries=entries,
+        phases=tuple(phase_rows),
+        other_codes=_most_first(other))

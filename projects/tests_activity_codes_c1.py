@@ -525,10 +525,16 @@ def _figures(report):
     """A PeriodActivity with the kind labels and bulk codes taken out: everything else
     is a figure that must not move."""
     users = report.active_users
+    # RPT-B2b: a site's kinds, categories and Other codes are read from the code too, so
+    # they move when a blank row gets one (Other -> Site setup); its counts must not.
+    sites = report.active_sites
     return dataclasses.replace(
         report,
         active_users=dataclasses.replace(
             users, rows=tuple(dataclasses.replace(r, kinds=()) for r in users.rows)),
+        active_sites=dataclasses.replace(
+            sites, rows=tuple(dataclasses.replace(r, kinds=(), categories=(), other_codes=())
+                              for r in sites.rows)),
         bulk_actions=tuple(dataclasses.replace(b, action_code='') for b in report.bulk_actions))
 
 

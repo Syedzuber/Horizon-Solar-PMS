@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}{{ report.title }} — Reports — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}RPT-B2b, report 2. Every figure comes from report_pages.build_active_sites(),
+   which reads report_activity (activity_report and site_roster); this template computes
+   nothing and triggers no query: every value it touches is a plain string, number, date
+   or tuple. Same shell, chips, tiles and print layout as report_active_users.html.{% endcomment %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+{% include "projects/reports/_print_css.html" %}
+<style>
+  /* A long list's rest, inside a <details> (spec tables 2 and 3). Closed, it prints
+     collapsed; opened, it prints in full: the browser's own behaviour (edge case 6). */
+  .rpt details.more > summary { padding: 10px 16px; font-size: 13px; font-weight: 600; color: var(--rpt-brand-dark); }
+  .rpt details.more { border-top: 1px solid var(--rpt-line-2); }
+  .rpt .sub { display: block; font-size: 12px; color: var(--rpt-muted); }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="rpt">
+  <a href="{% url 'reports_home' %}" class="btn btn-outline-secondary btn-sm mb-3 no-print"><i class="bi bi-arrow-left me-1" aria-hidden="true"></i>All reports</a>
+
+  <div class="box mb-3">
+    <div class="d-flex flex-wrap justify-content-between gap-2 align-items-start">
+      <h1>{{ report.title }}</h1>
+      <button type="button" class="btn btn-outline-secondary no-print" onclick="window.print()"><i class="bi bi-printer me-1" aria-hidden="true"></i>Print / Save as PDF</button>
+    </div>
+    <p class="small mt-1 mb-0"><b>{{ period.label }}</b> · Generated {{ generated_at|date:"j M Y, H:i" }} by {{ generated_by }}</p>
+    <p class="def mt-1 mb-0">{{ report.definition }}</p>
+    <div class="mt-3 no-print">
+      {% include "projects/reports/_period_chips.html" with action=request.path prefix="rp" %}
+    </div>
+  </div>
+
+  {% if period_error %}
+    <p class="err" role="alert">{{ period_error }}. Showing today's figures instead.</p>
+  {% endif %}
+
+  <div class="tiles">
+    {% for t in tiles %}{% include "projects/reports/_tile.html" %}{% endfor %}
+  </div>
+
+  {# 1. By tender: idle tenders first, tenders with no site in execution last (ruling 4). #}
+  <section class="tcard" aria-labelledby="t-tender">
+    <div class="thead"><h2 id="t-tender">By tender</h2><span class="def">Sites in execution and Gone quiet are as of now</span></div>
+    <div class="scroll">
+      <table class="rt stack">
+        <thead><tr><th>Tender</th><th>Type</th><th class="num">Sites in execution (now)</th><th class="num">Active in period</th><th class="num">Active %</th><th class="num">Design (Draft) active</th><th class="num">Gone quiet (now)</th></tr></thead>
+        <tbody>
+          {% for r in by_tender %}
+            <tr>
+              <td data-l="Tender">{{ r.label }}</td>
+              <td data-l="Type">{{ r.type }}</td>
+              <td data-l="In execution" class="num">{{ r.in_execution }}</td>
+              <td data-l="Active" class="num">{{ r.active }}</td>
+              <td data-l="Active %" class="num">{% if r.pct is None %}—{% else %}{{ r.pct }}%{% endif %}</td>
+              <td data-l="Design active" class="num">{{ r.design_active }}</td>
+              <td data-l="Gone quiet" class="num{% if r.gone_quiet %} hot{% endif %}">{{ r.gone_quiet }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="7">No live sites.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {# 2. Most active sites: the first 25 open, the rest inside <details>. #}
+  <section class="tcard" aria-labelledby="t-most">
+    <div class="thead"><h2 id="t-most">Most active sites</h2><span class="def">{{ most_active_count }} active site{{ most_active_count|pluralize }}, most actions first</span></div>
+    {% if most_active_count %}
+      {% for part in most_active %}
+        {% if part.more %}<details class="more"><summary>Show {{ part.rows|length }} more site{{ part.rows|length|pluralize }}</summary>{% endif %}
+        <div class="scroll">
+          <table class="rt stack">
+            <thead><tr><th>Site</th><th>Tender</th><th>Stage</th><th class="num">Actions</th><th>Who was active</th><th>Last activity</th></tr></thead>
+            <tbody>
+              {% for r in part.rows %}
+                <tr>
+                  <td data-l="Site"><b>{{ r.site.label }}</b>{% if r.site.name %}<span class="sub">{{ r.site.name }}</span>{% endif %}</td>
+                  <td data-l="Tender">{{ r.site.tender }}</td>
+                  <td data-l="Stage">{{ r.stage }}</td>
+                  <td data-l="Actions" class="num">{{ r.actions }}</td>
+                  <td data-l="Who">{% for name, n in r.people %}{{ name }} ({{ n }}){% if not forloop.last %} · {% endif %}{% empty %}–{% endfor %}</td>
+                  <td data-l="Last activity">{{ r.last|date:"j M, H:i" }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if part.more %}</details>{% endif %}
+      {% endfor %}
+    {% else %}
+      <p class="empty">No site had a recorded action in this period.</p>
+    {% endif %}
+  </section>
+
+  {# 3. Gone quiet, as of now: most days first; the first 30 open, the rest in <details>. #}
+  <section class="tcard" aria-labelledby="t-quiet">
+    <div class="thead"><h2 id="t-quiet">Gone quiet (as of now)</h2><span class="def">Sites in execution with no update in {{ quiet_days }}+ days</span></div>
+    {% if gone_quiet_count %}
+      {% for part in gone_quiet %}
+        {% if part.more %}<details class="more"><summary>Show {{ part.rows|length }} more site{{ part.rows|length|pluralize }}</summary>{% endif %}
+        <div class="scroll">
+          <table class="rt stack">
+            <thead><tr><th>Site</th><th>Tender</th><th>PM</th><th class="num">Days quiet</th><th>Last activity</th></tr></thead>
+            <tbody>
+              {% for r in part.rows %}
+                <tr>
+                  <td data-l="Site"><b>{{ r.site.label }}</b>{% if r.site.name %}<span class="sub">{{ r.site.name }}</span>{% endif %}</td>
+                  <td data-l="Tender">{{ r.site.tender }}</td>
+                  <td data-l="PM">{{ r.pm|default:"–" }}</td>
+                  <td data-l="Days quiet" class="num hot">{{ r.days }}</td>
+                  <td data-l="Last activity">{% if r.when %}{{ r.when|date:"j M Y, H:i" }} · {{ r.who }}<span class="sub">{{ r.what }}</span>{% else %}No activity yet<span class="sub">counted from activation, else creation</span>{% endif %}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if part.more %}</details>{% endif %}
+      {% endfor %}
+    {% else %}
+      <p class="empty">No site in execution has gone quiet.</p>
+    {% endif %}
+  </section>
+
+  <p class="foot">{{ report.definition }} "{{ system_name }}" is a change PMS recorded with no person behind it, such as a Zoho update. Source: PMS activity log.</p>
+</div>
+{% endblock %}
