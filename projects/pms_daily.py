@@ -1,0 +1,849 @@
+"""
+PD-1 — the "PMS Daily" one-pager: who used the PMS on one IST day, which sites moved, and
+which crews were on site, per tender, drawn as ONE tall PNG. Pure reads and pure drawing.
+
+    payload = collect_pms_daily(day, excluded_ids)   # the kit's JSON: main / assign / mob
+    figures = sheet(payload)                         # what the image prints, per tender
+    png     = render_pms_daily(payload)              # PNG bytes
+
+THE KIT IS THE AUTHORITY (docs/pms_daily/: kit.md, daily_query.py, build_daily.py, the
+approved 29 Nov PDF). collect_pms_daily() returns daily_query.py's JSON shape and sheet()
+derives the figures exactly as build_daily.py does; the departures, each a ruling of
+Zuber's of 30 Nov, are:
+    team        task holders + project-level assignees + ANYONE WHO RECORDED WORK on the
+                tender's sites that day (answer 2; daily_query.py adds the actors of
+                `trows`). Design-role users stay out of the teams (shown under Design).
+    exclusion   SystemSettings.report_excluded_people, by profile, not a name list (R3,
+                answer 7). An excluded person's own activity still counts for a SITE
+                (answer 9): site figures are site_breakdown()'s.
+    boxes       DCs created, GRNs confirmed, design PM approvals and the Design/SCM actions
+                are company-wide, "all tenders" (answer 10): main['all_tenders'].
+    PMS updated the attendance table's Yes/No is site_breakdown()'s Active today, the same
+                set the "mobilised sites updated" tile counts (R2, answer 9), so the tile
+                and the table can never disagree.
+    sites       the attendance heading counts distinct sites (the kit counts entries).
+    sources     the five team sources are read directly (the kit scans every model whose
+                name holds "assign" and keeps only these five, VIA, at build time); fixed
+                query count, same people.
+    no-task     the "No task assigned" names are sorted by full name (the kit printed
+                them in the database's own row order, which a restore can change)
+    ids         people and assignment rows also carry `profile_id`, so two people with the
+                same name are never merged (the kit matches by name).
+
+DEFINITIONS (R2)
+    day         the IST calendar day reported (R4: yesterday, or --date)
+    now         23:59:59 IST of `day`, the moment site_breakdown() is asked about
+    used PMS    any ActivityLog row by the person on `day`, page opens and logins included
+    recorded    a row passing site_dashboard.human_activity_q() (login/logout already out)
+"""
+import dataclasses
+import io
+from collections import Counter, defaultdict
+from datetime import datetime, time, timedelta
+
+from django.db.models import BooleanField, ExpressionWrapper
+from django.utils import timezone
+
+from .models import (ActivityLog, ContractorAttendance, Project, SitePmAssignment,
+                     SiteQaqcAssignment, Task, UserProfile)
+from .permissions import dashboard_live_sites
+from .report_activity import site_label_expr
+from .site_breakdown import site_breakdown
+from .site_dashboard import human_activity_q
+
+# ---------------------------------------------------------------------------
+# Scope and the kit's vocabulary (build_daily.py)
+# ---------------------------------------------------------------------------
+
+#: The tenders drawn, in order, as (place shown, Program.name) — R1, build_daily `teams`.
+TENDERS = (('Delhi', 'IPGCL Green'), ('Bhopal', 'MPUVNL'))
+
+DESIGN_ROLE, SCM_ROLE = 'Design', 'SCM'
+ROLE_BOXES = (SCM_ROLE, DESIGN_ROLE)
+
+#: build_daily `L`: the "What" column's names. Any other code reads as its words.
+WHAT_LABELS = {
+    'grn_confirmed': 'GRN', 'project_file_uploaded': 'Site file',
+    'task_file_uploaded': 'Task file', 'checklist_item_answered': 'Checklist',
+    'task_status_in_progress': 'Task started', 'design_pm_approved': 'Design approved',
+    'due_date_changed': 'Date change', 'task_reassigned': 'Task reassigned',
+    'task_assigned': 'Task assigned', 'task_submitted_for_approval': 'Sent for approval',
+    'task_rejected': 'Task rejected', 'task_approved': 'Task approved',
+    'task_status_done': 'Task done', 'task_self_certified': 'Self-certified',
+    'dc_created': 'DC created', 'dc_edited': 'DC edited', 'issue_created': 'Issue raised',
+    'issue_commented': 'Issue comment', 'task_commented': 'Task comment',
+    'task_marked_not_applicable': 'Marked N/A',
+    'project_coordinators_updated': 'Coordinators updated', 'pm_assigned': 'PM assigned',
+}
+
+#: build_daily `TR`. ELECTRICAL is not in the kit (no electrical crew had been logged);
+#: it gets its own word rather than the raw code.
+TRADE_SHORT = {ContractorAttendance.CIVIL: 'Civil',
+               ContractorAttendance.STRUCTURE_MOUNTING: 'Structure',
+               ContractorAttendance.ELECTRICAL: 'Electrical',
+               ContractorAttendance.OTHER: 'Other'}
+
+#: build_daily `ab`. Roles not listed print as stored.
+ROLE_SHORT = {'Site Engineer': 'SE', 'PM': 'PM', 'SCM': 'SCM', 'Design': 'DES',
+              'Project Coordinator': 'PC'}
+
+#: build_daily `VIA`: the project-level sources that put someone on a team, as the kit
+#: names them (daily_query.py's "Model.field") and as the no-task line prints them.
+#: assigned_by / ended_by / created_by are never read, so they never make a member (R2).
+VIA = {'Project.assigned_pm': 'Site PM', 'Project.coordinators': 'Coordinator',
+       'Project.assigned_design': 'Designer', 'SitePmAssignment.pm': 'PM (handover record)',
+       'SiteQaqcAssignment.engineer': 'QA/QC'}
+
+#: Codes the "all tenders" figures count (answer 10), from the day's human rows.
+DC_CREATED_CODE, GRN_CONFIRMED_CODE, DESIGN_PM_APPROVED_CODE = (
+    'dc_created', 'grn_confirmed', 'design_pm_approved')
+
+#: daily_query.py summ(): at most this many kinds per person, most frequent first.
+KINDS_SHOWN = 4
+#: build_daily: site codes listed in a row before the rest become "+N".
+SITES_SHOWN = 4
+
+DRAFT_STATUS = 'Draft'
+
+STATUS_LABELS = ('Updated', 'Updated other tender', 'Opened only', 'No use')
+UPDATED, OTHER_TENDER, OPENED_ONLY, NO_USE = range(4)
+
+
+def day_bounds(day):
+    """(start, end, now) for an IST calendar day: [start, end) is the day, `now` is
+    23:59:59 on it, the moment site_breakdown() is asked about (R2)."""
+    start = timezone.make_aware(datetime.combine(day, time.min))
+    return start, start + timedelta(days=1), timezone.make_aware(
+        datetime.combine(day, time(23, 59, 59)))
+
+
+def default_report_day(today=None):
+    """R4: yesterday in IST."""
+    return (today or timezone.localdate()) - timedelta(days=1)
+
+
+def day_label(day):
+    """build_daily DL: 'Sun 29 Nov 2026'."""
+    return day.strftime('%a %d %b %Y')
+
+
+def _name(profile):
+    return profile.user.get_full_name() or profile.user.username
+
+
+def _plain(value):
+    """A site_breakdown() result as JSON-ready lists and dicts (daily_query.py plain()),
+    so the stored payload reads back exactly as it was written."""
+    if dataclasses.is_dataclass(value):
+        return {f.name: _plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_plain(v) for v in value]
+    return value
+
+
+# ---------------------------------------------------------------------------
+# Collection (T1) — daily_query.py's JSON, ten queries whatever the size
+# ---------------------------------------------------------------------------
+
+def collect_pms_daily(day, excluded_ids=()):
+    """daily_query.py's {'main', 'assign', 'mob'} for IST day `day`, with every person in
+    `excluded_ids` (UserProfile pks) left out of every list (R3). Pure read.
+
+    Queries: 1 live sites, 1 task holders, 1 coordinators, 1 QA/QC, 1 PM handover, 1 the
+    day's ActivityLog, 1 profiles, 1 attendance, and 1 site_breakdown() per tender:
+    10 for the two tenders, however many sites, people or rows."""
+    excluded = set(excluded_ids)
+    start, end, now = day_bounds(day)
+    tender_names = [name for _, name in TENDERS]
+
+    # Every live site (not deleted, not test, not Cancelled; Drafts in), with its tender:
+    # the Program's name, else its type (daily_query.py `tender`). All of them, not only
+    # the two tenders', because the SCM / Design rows say which tender each action was on.
+    live = list(dashboard_live_sites().annotate(label=site_label_expr())
+                .values('pk', 'label', 'status', 'program__name', 'project_type',
+                        'assigned_pm_id', 'assigned_design_id'))
+    label_of = {s['pk']: s['label'] for s in live}
+    status_of = {s['pk']: s['status'] for s in live}
+    tender_of = {s['pk']: s['program__name'] or s['project_type'] for s in live}
+    sites_of = {t: [s['pk'] for s in live if s['program__name'] == t] for t in tender_names}
+    all_tender_sites = [pk for t in tender_names for pk in sites_of[t]]
+
+    # Task holders per site: any task, any status, on the tenders' live sites (R2).
+    # distinct() so forty tasks on one site are one pair.
+    holders = set(Task.objects.filter(phase__project_id__in=all_tender_sites,
+                                      assigned_to__isnull=False)
+                  .values_list('phase__project_id', 'assigned_to_id').distinct())
+    # The project-level sources of VIA (R2). QA/QC and handover spans are read whole,
+    # ended ones included, as the kit does (the footer says so).
+    via_pairs = []   # (site pk, profile pk, VIA key)
+    for s in live:
+        if s['pk'] in all_tender_sites:
+            if s['assigned_pm_id']:
+                via_pairs.append((s['pk'], s['assigned_pm_id'], 'Project.assigned_pm'))
+            if s['assigned_design_id']:
+                via_pairs.append((s['pk'], s['assigned_design_id'], 'Project.assigned_design'))
+    for model_rows, key in (
+            (Project.coordinators.through.objects.filter(project_id__in=all_tender_sites)
+             .values_list('project_id', 'userprofile_id'), 'Project.coordinators'),
+            (SiteQaqcAssignment.objects.filter(project_id__in=all_tender_sites)
+             .values_list('project_id', 'engineer_id'), 'SiteQaqcAssignment.engineer'),
+            (SitePmAssignment.objects.filter(site_id__in=all_tender_sites)
+             .values_list('site_id', 'pm_id'), 'SitePmAssignment.pm')):
+        via_pairs += [(site, pid, key) for site, pid in model_rows]
+
+    # Every ActivityLog row of the day in the model's order (newest first, as the kit
+    # reads them), with human_activity_q() evaluated by the database as a column, so
+    # "recorded work" is the dashboard's own rule and never re-derived here.
+    rows = list(ActivityLog.objects.filter(timestamp__gte=start, timestamp__lt=end)
+                .annotate(is_human=ExpressionWrapper(human_activity_q(),
+                                                     output_field=BooleanField()))
+                .values('actor_id', 'project_id', 'action_code', 'entity_type',
+                        'timestamp', 'is_human'))
+    acts = [r for r in rows if r['is_human']]
+    used = {r['actor_id'] for r in rows if r['actor_id']}
+    acts_by = defaultdict(list)
+    for r in acts:
+        if r['actor_id']:
+            acts_by[r['actor_id']].append(r)
+
+    # Everyone the report may name, in ONE query: team candidates of both tenders (task
+    # holders, VIA sources, anyone who acted) and every SCM / Design holder. Unordered:
+    # every list the sheet prints is sorted in sheet(), so the database's row order never
+    # shows (the no-task line by full name, Zuber's PD-1 approval).
+    wanted = ({pid for _, pid in holders} | {pid for _, pid, _ in via_pairs}
+              | {r['actor_id'] for r in acts if r['actor_id']})
+    profiles = list((UserProfile.objects.filter(pk__in=wanted)
+                     | UserProfile.objects.filter(role__in=ROLE_BOXES))
+                    .filter(is_active=True, user__is_active=True)
+                    .exclude(pk__in=excluded).select_related('user'))
+
+    # Attendance on the tenders' sites in execution only (daily_query.py `exe`), in the
+    # model's own order (site, then time in), which is how the approved sheet lists it.
+    attendance = list(ContractorAttendance.objects
+                      .filter(date=day, is_voided=False, project_id__in=[
+                          pk for pk in all_tender_sites if status_of[pk] != DRAFT_STATUS])
+                      .values('project_id', 'contractor__name', 'unlisted_contractor_name',
+                              'trade', 'headcount', 'time_in', 'time_out'))
+
+    def summ(my_rows):
+        """daily_query.py summ(): actions, the top kinds, the sites, the last time."""
+        kinds = Counter(r['action_code'] or r['entity_type'] or 'other' for r in my_rows)
+        return {'actions': len(my_rows),
+                'kinds': [list(k) for k in kinds.most_common(KINDS_SHOWN)],
+                'sites': sorted({label_of[r['project_id']] for r in my_rows
+                                 if r['project_id'] in label_of}),
+                'last': (timezone.localtime(max(r['timestamp'] for r in my_rows))
+                         .strftime('%H:%M') if my_rows else None)}
+
+    main = {'date': day.isoformat(), 'teams': {}, 'attendance': {}, 'roles': {}}
+    assign, mob = {}, {}
+    for t in tender_names:
+        sites = set(sites_of[t])
+        exe = {pk for pk in sites if status_of[pk] != DRAFT_STATUS}
+        trows = [r for r in acts if r['project_id'] in sites]
+        # Team (answer 2): task holders, the assigned PM, and whoever recorded work here.
+        members = ({pid for site, pid in holders if site in sites}
+                   | {pid for site, pid, key in via_pairs
+                      if site in sites and key == 'Project.assigned_pm'}
+                   | {r['actor_id'] for r in trows if r['actor_id']})
+        people = []
+        for p in profiles:
+            if p.pk not in members:
+                continue
+            mine = [r for r in trows if r['actor_id'] == p.pk]
+            people.append({'name': _name(p), 'role': p.role, 'profile_id': p.pk,
+                           'used_pms': p.pk in used, 'here': summ(mine),
+                           'elsewhere': len(acts_by[p.pk]) - len(mine)})
+        main['teams'][t] = {
+            'sites_exec': len(exe), 'sites_draft': len(sites) - len(exe),
+            'sites_updated': len({r['project_id'] for r in trows if r['project_id'] in exe}),
+            'people': people,
+            'dc_created': sum(1 for r in trows if r['action_code'] == DC_CREATED_CODE),
+            'grn_confirmed': sum(1 for r in trows if r['action_code'] == GRN_CONFIRMED_CODE),
+        }
+        main['attendance'][t] = {'exec_sites': len(exe), 'entries': [
+            {'site': label_of[a['project_id']],
+             'contractor': a['contractor__name'] or a['unlisted_contractor_name'],
+             'trade': a['trade'], 'heads': a['headcount'],
+             'in': a['time_in'].strftime('%H:%M'),
+             'out': a['time_out'].strftime('%H:%M') if a['time_out'] else None}
+            for a in attendance if a['project_id'] in exe]}
+
+        # daily_query.py ASSIGN: who is assigned to the tender's sites, and how.
+        via = defaultdict(set)
+        for site, pid, key in via_pairs:
+            if site in sites:
+                via[pid].add(key)
+        tasked = {pid for site, pid in holders if site in sites}
+        acted = {r['actor_id'] for r in acts}
+        assign[t] = [{'name': _name(p), 'role': p.role, 'profile_id': p.pk,
+                      'via': sorted(via[p.pk]), 'has_tasks': p.pk in tasked,
+                      'used_pms': p.pk in used, 'acted': p.pk in acted}
+                     for p in profiles if p.pk in via]
+
+        breakdown = site_breakdown(sorted(sites), now)
+        mob[t] = {'result': _plain(breakdown),
+                  'codes': {str(pk): label_of[pk] for pk in sorted(sites)}}
+
+    for role in ROLE_BOXES:
+        main['roles'][role] = []
+        for p in profiles:
+            if p.role != role:
+                continue
+            mine = acts_by[p.pk]
+            by_tender = Counter(tender_of.get(r['project_id'], 'no site') for r in mine)
+            main['roles'][role].append({'name': _name(p), 'used_pms': p.pk in used,
+                                        'by_tender': [list(b) for b in by_tender.most_common()],
+                                        **summ(mine)})
+
+    # Answer 10: the boxes' counts over every site, every tender, every actor.
+    codes = Counter(r['action_code'] for r in acts)
+    main['all_tenders'] = {'dc_created': codes[DC_CREATED_CODE],
+                           'grn_confirmed': codes[GRN_CONFIRMED_CODE],
+                           'design_pm_approved': codes[DESIGN_PM_APPROVED_CODE]}
+    return {'main': main, 'assign': assign, 'mob': mob}
+
+
+# ---------------------------------------------------------------------------
+# The figures the sheet prints (build_daily.py's team_html / role_html)
+# ---------------------------------------------------------------------------
+
+def _person_status(p):
+    if p['here']['actions']:
+        return UPDATED
+    if p['elsewhere']:
+        return OTHER_TENDER
+    return OPENED_ONLY if p['used_pms'] else NO_USE
+
+
+def _what(kinds):
+    return [f"{WHAT_LABELS.get(k, k.replace('_', ' ').capitalize())} {c}" for k, c in kinds]
+
+
+def _role_short(role):
+    return ROLE_SHORT.get(role, role)
+
+
+def sheet(payload):
+    """What the image prints, derived from the stored payload exactly as build_daily.py
+    derives it (the departures are listed in the module docstring). Pure."""
+    main, assign, mob = payload['main'], payload['assign'], payload['mob']
+    day = datetime.strptime(main['date'], '%Y-%m-%d').date()
+    tenders = []
+    for place, t in TENDERS:
+        team = main['teams'][t]
+        entries = main['attendance'][t]['entries']
+        ppl = sorted([p for p in team['people'] if p['role'] != DESIGN_ROLE],
+                     key=lambda p: (_person_status(p), -p['here']['actions'], p['name']))
+        member_ids = {p['profile_id'] for p in ppl}
+        # Sorted by full name (Zuber's PD-1 approval): the kit printed them in the
+        # database's own row order, which a restore or VACUUM can change.
+        extra = sorted((a for a in assign[t]
+                        if a['role'] != DESIGN_ROLE and not a['has_tasks']
+                        and a['profile_id'] not in member_ids
+                        and any(v in VIA for v in a['via'])),
+                       key=lambda a: a['name'])
+        result, codes = mob[t]['result'], mob[t]['codes']
+        mobilised, active = result['mobilized_ids'], set(result['active_ids'])
+        touched, crewed = set(result['active_today_ids']), set(result['attendance_today_ids'])
+        touched_codes = {codes[str(pk)] for pk in touched}
+        rows = []
+        for p in ppl:
+            status = _person_status(p)
+            if status == NO_USE:
+                continue
+            here = p['here']
+            rows.append({
+                'name': p['name'], 'role': _role_short(p['role']),
+                'status': STATUS_LABELS[status],
+                'actions': here['actions'] or None,
+                'what': (_what(here['kinds']) if status == UPDATED else
+                         [f"{p['elsewhere']} on other tender"] if status == OTHER_TENDER
+                         else []),
+                'sites': here['sites'][:SITES_SHOWN],
+                'more_sites': max(len(here['sites']) - SITES_SHOWN, 0),
+            })
+        tenders.append({
+            'place': place, 'program': t,
+            'total': team['sites_exec'] + team['sites_draft'],
+            'mobilised': len(mobilised), 'active': len(active),
+            'team': len(ppl) + len(extra),
+            'used': sum(p['used_pms'] for p in ppl) + sum(1 for a in extra if a['used_pms']),
+            'worked': sum(1 for p in ppl if p['here']['actions']),
+            'mobilised_updated': sum(1 for pk in mobilised if pk in touched),
+            'active_with_crew': len(active & crewed),
+            'crew_not_active': [codes[str(pk)] for pk in sorted(crewed - active)],
+            'mobilised_no_update': sorted((codes[str(pk)] for pk in mobilised
+                                           if pk not in touched),
+                                          key=lambda c: (len(c), c)),
+            'people': rows,
+            'no_use': [{'name': p['name'], 'role': _role_short(p['role'])}
+                       for p in ppl if _person_status(p) == NO_USE],
+            'no_task': [{'name': a['name'], 'role': _role_short(a['role']),
+                         'how': ', '.join(dict.fromkeys(VIA[v] for v in a['via'] if v in VIA))}
+                        for a in extra],
+            'crew': sum(a['heads'] for a in entries),
+            'attendance': {
+                'sites': len({a['site'] for a in entries}),
+                'crew': sum(a['heads'] for a in entries),
+                'open': sum(1 for a in entries if not a['out']),
+                'rows': [{'site': a['site'], 'contractor': a['contractor'],
+                          'trade': TRADE_SHORT.get(a['trade'], a['trade']),
+                          'crew': a['heads'], 'in': a['in'], 'out': a['out'],
+                          'pms_updated': a['site'] in touched_codes} for a in entries],
+            },
+        })
+    boxes = {}
+    for role in ROLE_BOXES:
+        people = main['roles'][role]
+        boxes[role] = {
+            'people': len(people), 'used': sum(r['used_pms'] for r in people),
+            'actions': sum(r['actions'] for r in people),
+            'names': [{'name': r['name'], 'used': r['used_pms']} for r in
+                      sorted(people, key=lambda r: (not r['used_pms'], r['name']))],
+        }
+    boxes[SCM_ROLE].update(dc_created=main['all_tenders']['dc_created'],
+                           grn_confirmed=main['all_tenders']['grn_confirmed'])
+    boxes[DESIGN_ROLE].update(design_pm_approved=main['all_tenders']['design_pm_approved'])
+    return {'date': main['date'], 'date_label': day_label(day), 'tenders': tenders,
+            'scm': boxes[SCM_ROLE], 'design': boxes[DESIGN_ROLE]}
+
+
+def headline(figures):
+    """One line per tender for the email and in-app text: mobilised sites updated."""
+    return ' · '.join(f"{t['place']} {t['mobilised_updated']}/{t['mobilised']} mobilised "
+                      f"sites updated" for t in figures['tenders'])
+
+
+# ---------------------------------------------------------------------------
+# Rendering (T2) — Pillow, one tall image (answer 5)
+# ---------------------------------------------------------------------------
+# 1240 px wide (A4's width at 150 dpi), as tall as the day needs: never split, never
+# shrunk. Body text 18 px; nothing smaller than 15 px. Inter, committed under
+# projects/fonts/inter with its OFL licence. Colours from the kit's style.css.
+
+PAGE_W, MIN_H, MARGIN = 1240, 400, 48
+CONTENT_W = PAGE_W - 2 * MARGIN
+LINE_H = 30          # one wrapped text line in a table cell or a flowing line
+
+GREEN, INK, MUTED, FAINT = '#1a7a4a', '#1f2933', '#5b6770', '#8a959c'
+RULE, ROW_RULE = '#cfd8d4', '#eef1f0'
+PALE_GREEN, PALE_GREEN_2, GREEN_2 = '#e3f3ea', '#eef6f1', '#3f8a62'
+RED, PALE_RED, DARK_RED, RED_TAG = '#c0392b', '#fbe5e2', '#b03a2e', '#f6d5d1'
+AMBER, PALE_AMBER = '#9a6500', '#fdf1dc'
+GREY_CHIP, GREY_INK, CHIP_GREY = '#e9ecee', '#3d4852', '#f3f4f4'
+
+FOOTER_TEXT = (
+    'Team = people with tasks on this tender, those assigned to its sites and anyone who '
+    'recorded work on them that day, Design users excluded (shown under Design) · Total = '
+    'live sites (test and Cancelled excluded) · Used PMS = any trace in PMS that day, incl. '
+    'opening a page · Mobilised = DC created and design started (PMS rule) · Team and site '
+    'status as of report time · No use = no trace in PMS that day, not even opening a page '
+    '· Updated = recorded work on this tender · Opened only = used PMS, recorded nothing. '
+    'Procurement/Design cover all tenders; names: grey = no use, amber = used PMS. QA/QC '
+    'and PM handover records may include ended assignments. Source: PMS activity log and '
+    'attendance register; test sites excluded.')
+
+
+class _Fonts:
+    def __init__(self):
+        # Lazy import: Pillow is needed only when rendering (as snapshot._fonts()).
+        from pathlib import Path
+
+        from PIL import ImageFont
+        folder = Path(__file__).resolve().parent / 'fonts' / 'inter'
+
+        def font(weight, size):
+            return ImageFont.truetype(str(folder / f'Inter-{weight}.ttf'), size)
+        self.title, self.title_side = font('Bold', 36), font('Regular', 18)
+        self.place, self.program, self.pill = font('Bold', 28), font('Regular', 20), font('SemiBold', 18)
+        self.tile_value, self.tile_of = font('Bold', 38), font('Regular', 20)
+        self.tile_label, self.tile_note = font('Regular', 17), font('SemiBold', 16)
+        self.head, self.body, self.body_b = font('SemiBold', 15), font('Regular', 18), font('SemiBold', 18)
+        self.small, self.chip, self.tag = font('Regular', 16), font('Bold', 15), font('Regular', 15)
+        self.box_title, self.box_value, self.box_label = font('Bold', 22), font('Bold', 32), font('Regular', 16)
+        self.footer = font('Regular', 15)
+
+
+class _Flow:
+    """Runs laid out left to right inside [x, x + width], wrapping onto new lines of
+    `line_h`. Measures without drawing when `paint` is False, so every block and table
+    row knows its height before anything is painted. A run that is wider than a whole
+    line on its own is cut with '…' — the only way text is ever shortened."""
+
+    def __init__(self, draw, x, y, width, line_h=LINE_H, paint=True):
+        self.draw, self.x0, self.x, self.y = draw, x, x, y
+        self.width, self.line_h, self.paint = width, line_h, paint
+
+    def run(self, text, font, fill, background=None, keep=False, pad=6):
+        pieces = [text] if keep else text.split(' ')
+        for i, piece in enumerate(pieces):
+            word = piece if keep or i == len(pieces) - 1 else piece + ' '
+            extra = 2 * pad if background else 0
+            if self.x + self.draw.textlength(word, font=font) + extra > self.x0 + self.width \
+                    and self.x > self.x0:
+                self.x, self.y = self.x0, self.y + self.line_h
+            while word and self.draw.textlength(word, font=font) + extra > self.width:
+                word = word[:-2] + '…'     # a single run wider than the line itself
+            w = self.draw.textlength(word, font=font) + extra
+            if self.paint:
+                if background:
+                    self.draw.rounded_rectangle([self.x, self.y + 3, self.x + w,
+                                                 self.y + self.line_h - 3], 5, fill=background)
+                self.draw.text((self.x + (pad if background else 0), self.y + self.line_h / 2),
+                               word, font=font, fill=fill, anchor='lm')
+            self.x += w
+        return self
+
+    def gap(self, px):
+        self.x += px
+        return self
+
+    @property
+    def bottom(self):
+        return self.y + self.line_h
+
+
+def _flowed(draw, x, y, width, build, paint, line_h=LINE_H):
+    """Lay `build(flow)` out at (x, y); returns its bottom. Measures, then paints."""
+    flow = _Flow(draw, x, y, width, line_h, paint=paint)
+    build(flow)
+    return flow.bottom
+
+
+def _wrap(draw, text, font, width):
+    lines, line = [], ''
+    for word in text.split(' '):
+        trial = f'{line} {word}'.strip()
+        if line and draw.textlength(trial, font=font) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    return lines + ([line] if line else [])
+
+
+# Each block is block(draw, fonts, y, paint) -> bottom y; called once to measure (paint
+# False, which draws nothing) and once to paint, so the page is exactly as tall as needed.
+
+def _header(fig):
+    def block(draw, f, y, paint):
+        if paint:
+            draw.text((MARGIN, y), f'PMS Daily · {fig["date_label"]}', font=f.title, fill=INK)
+            side = 'Horizon Solar PMS · IST full day'
+            draw.text((PAGE_W - MARGIN, y + 30), side, font=f.title_side, fill=MUTED,
+                      anchor='rs')
+            draw.rectangle([MARGIN, y + 52, PAGE_W - MARGIN, y + 56], fill=GREEN)
+        return y + 70
+    return block
+
+
+def _tender_heading(t):
+    def block(draw, f, y, paint):
+        if paint:
+            draw.text((MARGIN, y + 20), t['place'], font=f.place, fill=INK, anchor='lm')
+            x = MARGIN + draw.textlength(t['place'] + ' ', font=f.place)
+            draw.text((x, y + 22), t['program'], font=f.program, fill=MUTED, anchor='lm')
+            x += draw.textlength(t['program'], font=f.program) + 18
+            pill = (f'Total {t["total"]} · Mobilised {t["mobilised"]} · '
+                    f'Active (civil started) {t["active"]}')
+            w = draw.textlength(pill, font=f.pill) + 22
+            draw.rounded_rectangle([x, y + 4, x + w, y + 38], 6, fill=PALE_GREEN)
+            draw.text((x + 11, y + 21), pill, font=f.pill, fill=GREEN, anchor='lm')
+        return y + 48
+    return block
+
+
+def _tiles(t):
+    note = (f'+ crew at {", ".join(t["crew_not_active"])} (not active)'
+            if t['crew_not_active'] else None)
+    tiles = [(t['used'], t['team'], 'team members used PMS', None, False),
+             (t['worked'], t['team'], 'members recorded work', None, False),
+             (t['mobilised_updated'], t['mobilised'], 'mobilised sites updated', None, False),
+             (t['active_with_crew'], t['active'], 'active sites with crew', note, False),
+             (t['crew'], None, 'crew on site', None, False),
+             (len(t['mobilised_no_update']), t['mobilised'], 'mobilised sites, no update',
+              None, True)]
+    gap = 8
+    w = (CONTENT_W - 5 * gap) / 6
+
+    def block(draw, f, y, paint):
+        inner = w - 24
+        height = 0
+        for value, of, label, extra, red in tiles:
+            h = 60 + 22 * len(_wrap(draw, label, f.tile_label, inner))
+            if extra:
+                h += 21 * len(_wrap(draw, extra, f.tile_note, inner))
+            height = max(height, h + 10)
+        if paint:
+            for i, (value, of, label, extra, red) in enumerate(tiles):
+                x = MARGIN + i * (w + gap)
+                draw.rounded_rectangle([x, y, x + w, y + height], 7,
+                                       fill=RED if red else 'white',
+                                       outline=None if red else '#d9e0dd', width=2)
+                ink = 'white' if red else INK
+                draw.text((x + 12, y + 46), str(value), font=f.tile_value, fill=ink, anchor='ls')
+                if of is not None:
+                    vx = x + 12 + draw.textlength(str(value), font=f.tile_value)
+                    draw.text((vx + 3, y + 46), f'/{of}', font=f.tile_of,
+                              fill=RED_TAG if red else FAINT, anchor='ls')
+                ly = y + 58
+                for line in _wrap(draw, label, f.tile_label, inner):
+                    draw.text((x + 12, ly), line, font=f.tile_label, fill='white' if red else MUTED)
+                    ly += 22
+                if extra:
+                    for line in _wrap(draw, extra, f.tile_note, inner):
+                        draw.text((x + 12, ly), line, font=f.tile_note, fill=RED)
+                        ly += 21
+        return y + height + 10
+    return block
+
+
+def _line(build, band=None):
+    """A flowing line of runs across the page; `band` paints a full-width background."""
+    pad = 7 if band else 0
+
+    def block(draw, f, y, paint):
+        bottom = _flowed(draw, MARGIN + 2 * pad, y + pad, CONTENT_W - 4 * pad,
+                         lambda flow: build(flow, f), False) + pad
+        if paint:
+            if band:
+                draw.rounded_rectangle([MARGIN, y, PAGE_W - MARGIN, bottom], 5, fill=band)
+            _flowed(draw, MARGIN + 2 * pad, y + pad, CONTENT_W - 4 * pad,
+                    lambda flow: build(flow, f), True)
+        return bottom + 6
+    return block
+
+
+def _no_update_line(t):
+    def build(flow, f):
+        flow.run(f'Mobilised, no update · {len(t["mobilised_no_update"])}', f.chip,
+                 DARK_RED, PALE_RED, keep=True).gap(10)
+        codes = t['mobilised_no_update'] or ['none']
+        for i, code in enumerate(codes):
+            flow.run(code + (',' if i < len(codes) - 1 else ''), f.body, INK, keep=True).gap(7)
+    return _line(build)
+
+
+def _no_use_band(t):
+    def build(flow, f):
+        flow.run(f'No use · {len(t["no_use"])}', f.chip, RED, 'white', keep=True).gap(10)
+        for i, p in enumerate(t['no_use']):
+            if i:
+                flow.run(' · ', f.body, 'white', keep=True)
+            flow.run(p['name'], f.body, 'white', keep=True).gap(5)
+            flow.run(p['role'], f.tag, RED_TAG, keep=True)
+    return _line(build, band=RED)
+
+
+def _no_task_line(t):
+    def build(flow, f):
+        flow.run(f'No task assigned to following users · {len(t["no_task"])}', f.chip,
+                 GREY_INK, GREY_CHIP, keep=True).gap(10)
+        for i, p in enumerate(t['no_task']):
+            if i:
+                flow.run(' · ', f.body, MUTED, keep=True)
+            flow.run(p['name'], f.body, INK, keep=True).gap(5)
+            flow.run(f'{p["role"]}, {p["how"]}', f.tag, FAINT, keep=True)
+    return _line(build)
+
+
+def _table(columns, rows):
+    """A table whose cells WRAP inside their column: a row is as tall as its tallest cell,
+    so no text is ever drawn past its column. `columns` = [(title, x, width, align)];
+    each row is a list of cell builders, cell(flow, fonts), one per column."""
+    def block(draw, f, y, paint):
+        if paint:
+            for title, x, width, align in columns:
+                tx = MARGIN + x + (width if align == 'right' else 0)
+                draw.text((tx, y + 10), title, font=f.head, fill=MUTED,
+                          anchor='rm' if align == 'right' else 'lm')
+            draw.line([MARGIN, y + 22, PAGE_W - MARGIN, y + 22], fill=RULE, width=2)
+        y += 26
+        for cells in rows:
+            height = 0
+            for (title, x, width, align), cell in zip(columns, cells):
+                height = max(height, _flowed(draw, MARGIN + x, y, width,
+                                             lambda flow: cell(flow, f), False) - y)
+            if paint:
+                for (title, x, width, align), cell in zip(columns, cells):
+                    if align == 'right':
+                        # Right-aligned cells are single numbers: measure, then place.
+                        probe = _Flow(draw, 0, 0, width, paint=False)
+                        cell(probe, f)
+                        _flowed(draw, MARGIN + x + width - probe.x, y, width,
+                                lambda flow: cell(flow, f), True)
+                    else:
+                        _flowed(draw, MARGIN + x, y, width, lambda flow: cell(flow, f), True)
+                draw.line([MARGIN, y + height + 1, PAGE_W - MARGIN, y + height + 1],
+                          fill=ROW_RULE, width=1)
+            y += height + 2
+        return y + 8
+    return block
+
+
+def _text(text, font='body', fill=INK, keep=False):
+    def cell(flow, f):
+        if text not in (None, ''):
+            flow.run(str(text), getattr(f, font), fill, keep=keep)
+    return cell
+
+
+def _chip(text, fill, background):
+    def cell(flow, f):
+        flow.run(text, f.chip, fill, background, keep=True)
+    return cell
+
+
+def _items(items, font='body', fill=INK, sep=' · ', more=None):
+    """Items kept whole and separated by `sep`, wrapping only between items."""
+    def cell(flow, f):
+        for i, item in enumerate(items):
+            flow.run(item + (sep.rstrip() if i < len(items) - 1 else ''), getattr(f, font),
+                     fill, keep=True).gap(7)
+        if more:
+            flow.run(f'+{more}', getattr(f, font), FAINT, keep=True)
+    return cell
+
+
+PEOPLE_COLUMNS = [('Person', 0, 220, 'left'), ('Role', 228, 52, 'left'),
+                  ('Status', 288, 232, 'left'), ('Actions', 526, 70, 'right'),
+                  ('What', 612, 300, 'left'), ('Sites', 924, 220, 'left')]
+
+STATUS_CHIPS = {'Updated': (GREEN, PALE_GREEN), 'Updated other tender': (GREEN_2, PALE_GREEN_2),
+                'Opened only': (AMBER, PALE_AMBER)}
+
+
+def _people(t):
+    rows = []
+    for p in t['people']:
+        fill, background = STATUS_CHIPS[p['status']]
+        rows.append([
+            _text(p['name']), _text(p['role']), _chip(p['status'], fill, background),
+            _text(p['actions'], keep=True),
+            _items(p['what'], fill=INK if p['status'] == 'Updated' else MUTED),
+            _items(p['sites'], font='small', fill=MUTED, sep=', ', more=p['more_sites'])])
+    return _table(PEOPLE_COLUMNS, rows)
+
+
+ATTENDANCE_COLUMNS = [('Site', 0, 110, 'left'), ('Contractor', 118, 440, 'left'),
+                      ('Trade', 566, 150, 'left'), ('Crew', 722, 60, 'right'),
+                      ('In–Out', 800, 190, 'left'), ('PMS updated', 1000, 144, 'left')]
+
+
+def _in_out(row):
+    def cell(flow, f):
+        flow.run(f'{row["in"]}–', f.body, INK, keep=True)
+        if row['out']:
+            flow.run(row['out'], f.body, INK, keep=True)
+        else:
+            flow.run('open', f.body_b, AMBER, keep=True)
+    return cell
+
+
+def _attendance(t):
+    a = t['attendance']
+
+    def heading(draw, f, y, paint):
+        if paint:
+            text = f'Vendor attendance · {a["sites"]} sites · {a["crew"]} crew · '
+            draw.text((MARGIN, y + 14), text, font=f.body_b, fill=GREEN, anchor='lm')
+            draw.text((MARGIN + draw.textlength(text, font=f.body_b), y + 14),
+                      f'{a["open"]} open (no time-out)', font=f.body_b,
+                      fill=RED, anchor='lm')
+        return y + 32
+
+    rows = [[_text(r['site'], 'body_b', keep=True), _text(r['contractor']), _text(r['trade']),
+             _text(r['crew'], keep=True), _in_out(r),
+             _chip('Yes', GREEN, PALE_GREEN) if r['pms_updated'] else _chip('No', DARK_RED, PALE_RED)]
+            for r in a['rows']]
+
+    def block(draw, f, y, paint):
+        y = heading(draw, f, y, paint)
+        if not rows:
+            if paint:
+                draw.text((MARGIN, y + 14), 'No attendance recorded.', font=f.body,
+                          fill=MUTED, anchor='lm')
+            return y + 36
+        return _table(ATTENDANCE_COLUMNS, rows)(draw, f, y, paint)
+    return block
+
+
+def _boxes(fig):
+    scm, design = fig['scm'], fig['design']
+    gap = 18
+    w = (CONTENT_W - gap) / 2
+    contents = (
+        ('Procurement (SCM) · all tenders', scm, [
+            (f'{scm["used"]}/{scm["people"]}', 'used PMS', True),
+            (str(scm['actions']), 'actions', False),
+            (str(scm['dc_created']), 'DCs created', False),
+            (str(scm['grn_confirmed']), 'GRNs (by SEs)', False)]),
+        ('Design · all tenders', design, [
+            (f'{design["used"]}/{design["people"]}', 'used PMS', True),
+            (str(design['actions']), 'actions', False),
+            (str(design['design_pm_approved']), 'designs PM-approved', False)]))
+
+    def names(box):
+        def build(flow, f):
+            for n in box['names']:
+                fill, background = (AMBER, PALE_AMBER) if n['used'] else (FAINT, CHIP_GREY)
+                flow.run(n['name'], f.small, fill, background, keep=True).gap(6)
+        return build
+
+    def block(draw, f, y, paint):
+        bottoms = [_flowed(draw, 0, y + 112, w - 32, lambda flow: names(box)(flow, f), False)
+                   for _, box, _ in contents]
+        bottom = max(bottoms) + 14
+        if paint:
+            for i, (title, box, figures) in enumerate(contents):
+                x = MARGIN + i * (w + gap)
+                draw.rounded_rectangle([x, y, x + w, bottom], 7, outline='#d9e0dd', width=2)
+                draw.text((x + 16, y + 12), title, font=f.box_title, fill=INK)
+                fx = x + 16
+                for value, label, red in figures:
+                    draw.text((fx, y + 48), value, font=f.box_value, fill=RED if red else INK)
+                    draw.text((fx, y + 88), label, font=f.box_label, fill=MUTED)
+                    fx += max(draw.textlength(label, font=f.box_label),
+                              draw.textlength(value, font=f.box_value)) + 26
+                _flowed(draw, x + 16, y + 112, w - 32, lambda flow: names(box)(flow, f), True)
+        return bottom + 12
+    return block
+
+
+def _footer():
+    def block(draw, f, y, paint):
+        lines = _wrap(draw, FOOTER_TEXT, f.footer, CONTENT_W)
+        if paint:
+            for i, line in enumerate(lines):
+                draw.text((MARGIN, y + i * 21), line, font=f.footer, fill=FAINT)
+        return y + 21 * len(lines) + 4
+    return block
+
+
+def _blocks(fig):
+    blocks = [_header(fig)]
+    for t in fig['tenders']:
+        blocks += [_tender_heading(t), _tiles(t), _no_update_line(t), _people(t),
+                   _no_use_band(t), _no_task_line(t), _attendance(t)]
+    return blocks + [_boxes(fig), _footer()]
+
+
+def render_pms_daily(payload):
+    """The sheet as ONE PNG, 1240 px wide and as tall as the day needs (answer 5)."""
+    from PIL import Image, ImageDraw   # Lazy import: see _Fonts.
+    fig = sheet(payload)
+    fonts = _Fonts()
+    blocks = _blocks(fig)
+    measure = ImageDraw.Draw(Image.new('RGB', (1, 1)))
+    y = MARGIN
+    for block in blocks:
+        y = block(measure, fonts, y, False)
+    image = Image.new('RGB', (PAGE_W, max(MIN_H, int(y + MARGIN))), 'white')
+    draw = ImageDraw.Draw(image)
+    y = MARGIN
+    for block in blocks:
+        y = block(draw, fonts, y, True)
+    out = io.BytesIO()
+    image.save(out, format='PNG', optimize=True)
+    return out.getvalue()

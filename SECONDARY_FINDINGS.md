@@ -1200,3 +1200,12 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
 - **JKRAM041's hand-set 0 on the earthing cable (note "Conventional", designer Anil Gupta) now matches the rule.** Left as it is (Zuber, DW-11 Q6); the line reads "set by hand to 0 Meter; the rule gives 0 Meter". Log only.
 - **`apply_dw5_modules` run after the DW-11 load refuses and names R1 as well as R24/R25.** Correct (it changes only "all modules" and R12, and refuses when the database differs from the DW-5 file anywhere else); nothing is written. Log only.
 - **T3 left two picker saves on the local database:** JKDDA003 gained OPX-175 = 2 (no earthing cable line) and JKRSI048 gained OPX-175 = 2 (earthing cable stays 5). Local data only; Zuber's browser check can use them. Log only.
+
+## From PD-1 — PMS Daily one-pager at 9 AM for yesterday (2026-11-30)
+
+- **The kit's one-liner runs `python manage.py shell < /tmp/daily.py` on the Railway console** (`docs/pms_daily/kit.md`, "How to produce it"). `send_pms_daily --dry-run` now gives the same figures and the PNG without the Django shell. The kit file is Zuber's and stays unchanged. Log only.
+- **The kit's no-task order was the database's own row order** (daily_query.py's ASSIGN query has no ORDER BY). Zuber's PD-1 approval: PD-1 sorts the no-task names by full name instead, so a restore or VACUUM cannot reorder them. Resolved.
+- **The kit's "PMS updated" column and "N sites" heading differ from the build.** The kit marks a crew site "Yes" only when a team member updated it, and counts attendance entries as sites. PD-1 uses site_breakdown's Active today (any actor, as the "mobilised sites updated" tile counts, answer 9) and counts distinct sites. Both gave the same values on 29 Nov. Log only.
+- **The kit has no trade name for ELECTRICAL** (build_daily `TR` lists Civil, Structure and Other). PD-1 prints "Electrical". No electrical crew had been logged by 29 Nov. Log only.
+- **`send_pms_daily` and `send_dashboard_snapshot` print '·' as '?' on a Windows console** (`stdout.reconfigure(errors='replace')` on cp1252). Railway's UTF-8 log is unaffected. Cosmetic. Log only.
+- **The kit's `style.css` and the PDF copy were not in `docs/pms_daily/` at commit time.** The CSS is quoted in full inside kit.md; the approved PDF is at `C:\Users\Zuber\Downloads\pms-daily-2026-11-29.pdf`. Log only.

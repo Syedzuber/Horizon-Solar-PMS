@@ -3884,6 +3884,14 @@ class SystemSettings(models.Model):
     # so the Site Dashboard's "Dates as of" means "the daily refresh ran then".
     schedule_last_run_at          = models.DateTimeField(null=True, blank=True)  # null = never run since SCHED-R
     schedule_last_run_sites       = models.PositiveIntegerField(null=True, blank=True)  # sites that run checked, incl. not eligible
+    # PD-1 (ruling R3): people never named on a report — not in a team, a people table, a
+    # No use line or a Procurement/Design box. Edited by Admin on the Django admin page of
+    # this row; migration 0165 seeds it. Their activity still counts for a SITE (a site
+    # they updated is "updated", Zuber's answer 9), because site figures are site_breakdown's.
+    report_excluded_people        = models.ManyToManyField(
+        'UserProfile', blank=True, related_name='+',
+        help_text='People left out of every report by name (PMS Daily).',
+    )
 
     class Meta:
         verbose_name        = 'System Settings'
@@ -3918,6 +3926,27 @@ class DashboardSnapshot(models.Model):
 
     def __str__(self):
         return f'Dashboard snapshot {self.snapshot_date}'
+
+
+class PmsDailyReport(models.Model):
+    """One report day's PMS Daily figures, as the morning image printed them (PD-1, R8).
+
+    Written only by the send_pms_daily command, one row per REPORT day (the IST day the
+    figures are about, normally yesterday): a re-run for the same day overwrites that row,
+    never duplicates it. Kept so a later version can show change against the day before;
+    nothing reads it yet. The payload holds counts, names and site codes, never money.
+    """
+
+    report_date        = models.DateField(unique=True)  # the IST day reported on (yesterday at 9 AM); the day-on-day key
+    taken_at           = models.DateTimeField()  # when the figures were collected (the run, not the report day)
+    payload            = models.JSONField()  # pms_daily.collect_pms_daily()'s dict, as drawn
+    created_by_command = models.CharField(max_length=100)  # the management command that wrote the row
+
+    class Meta:
+        ordering = ['-report_date']
+
+    def __str__(self):
+        return f'PMS Daily {self.report_date}'
 
 
 class PaymentRequest(models.Model):

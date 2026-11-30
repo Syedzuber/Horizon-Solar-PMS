@@ -196,7 +196,7 @@ class NotificationEvent:
     # notify_now(); notify() refuses it, so no view can fire it. The one event that may
     # declare WhatsApp without being deferred (its WhatsApp is sent on the command's own
     # thread, so the command reads the outcome rows for its exit code). Must not be
-    # deferred. Only daily_dashboard_snapshot sets it.
+    # deferred. Set by daily_dashboard_snapshot and (PD-1) pms_daily_report.
     command_only: bool = False
 
     def default_state_for(self, channel):
@@ -394,6 +394,13 @@ def _snapshot_whatsapp_params(values):
     """The body of daily_snapshot_pm: [taken_at]. No header value: the header is the
     image, whose signed link the command supplies per image (header_media='image')."""
     return [values['taken_at']]
+
+
+def _pms_daily_whatsapp_params(values):
+    """PD-1 reuses daily_snapshot_pm (Zuber's answer 6): its one body variable is the
+    report day as "Sun 29 Nov 2026 (full day)", so the approved text reads "Daily site
+    status as of Sun 29 Nov 2026 (full day). …". The header is the image, as above."""
+    return [values['report_day']]
 
 
 def _dc_whatsapp_params(values):
@@ -2008,6 +2015,48 @@ NOTIFICATION_EVENTS = _build_registry([
             header_text='', body_text=SNAPSHOT_WA_BODY,
             header_fixed_chars=0, body_fixed_chars=64, param_count=2,
             params=_snapshot_whatsapp_params, header_media=HEADER_MEDIA_IMAGE),
+    ),
+
+    # --- PD-1: the PMS Daily one-pager for yesterday ------------------------------------
+    # Sent by the send_pms_daily command (9 AM IST Railway cron) with the one PNG attached
+    # and, on WhatsApp, as the image header of the approved daily_snapshot_pm template
+    # (answer 6). Same shape as the snapshot above: named recipients are the whole list,
+    # the code names nobody; email starts PAUSED and WhatsApp is paused by rule until
+    # Admin switches each on after a phone test; command_only so the command reads the
+    # outcome rows for its exit code. No variable carries a money figure.
+    NotificationEvent(
+        code='pms_daily_report',
+        label='PMS Daily (yesterday)',
+        module='Dashboard',
+        tier=TIER_KNOW,
+        channels=('email', 'whatsapp'),
+        variables=(
+            Variable('report_date', 'The day the figures are about, e.g. 29 Nov 2026',
+                     '29 Nov 2026'),
+            Variable('report_day', 'The same day as the WhatsApp text prints it',
+                     'Sun 29 Nov 2026 (full day)'),
+            Variable('headline', 'Each tender drawn, with its sites updated of mobilised',
+                     'Delhi 3/15 mobilised sites updated · Bhopal 11/19'),
+        ),
+        in_app_text='PMS Daily for {{ report_date }}: {{ headline }}.',
+        default_subject='PMS Daily – {{ report_date }}',
+        default_body=('The PMS Daily for {{ report_day }} is attached: who used the PMS, '
+                      'which sites were updated and which crews were on site, per '
+                      'tender. {{ headline }}.'),
+        button_label='Open the Reports',
+        recipients_rule=('Only the named recipients below; the code names nobody. Sent '
+                         'once a day by the send_pms_daily command (9 AM IST cron) for '
+                         'the day before. Its --to option sends to one person instead '
+                         'of the list. WhatsApp: the image to each named recipient\'s '
+                         'own number, with the daily_snapshot_pm template.'),
+        default_state='paused',
+        named_recipients=True,
+        command_only=True,
+        whatsapp=WhatsAppSpec(
+            template=SNAPSHOT_WA_TEMPLATE, language='en',
+            header_text='', body_text=SNAPSHOT_WA_BODY,
+            header_fixed_chars=0, body_fixed_chars=64, param_count=2,
+            params=_pms_daily_whatsapp_params, header_media=HEADER_MEDIA_IMAGE),
     ),
 ])
 

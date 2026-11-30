@@ -1112,7 +1112,7 @@ class ChokepointTests(TestCase):
         # notify.py and notifications.py hand the arguments on; the command is the only
         # place that starts them.
         self.assertEqual(callers, {'notify.py', 'notifications.py',
-                                   'management/commands/send_dashboard_snapshot.py'})
+                                   'management/commands/send_dashboard_snapshot.py', 'management/commands/send_pms_daily.py'})
 
     def test_the_event_is_registered_paused_not_deferred_named(self):
         event = get_event(EVENT)
