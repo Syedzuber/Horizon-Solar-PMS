@@ -175,7 +175,9 @@ class B2cBase(RulesFileMixin, FormulaBase):
 #: (key, sheet {code: qty}, expected). One example per key at least; the special cases the
 #: prompt names have their own tests below as well.
 EXAMPLES = [
-    ('R1',   {'OPX-175': 2, 'OPX-176': 1}, '15'),
+    # DW-11 (DW-R20): only the ESE arrester (OPX-176) counts; the 2 conventional ones
+    # (OPX-175) add nothing, so 1 x 5 m = 5 (it was 15 while R1 read the whole group).
+    ('R1',   {'OPX-175': 2, 'OPX-176': 1}, '5'),
     ('R2a',  {'OPX-130': 100}, '10'), ('R2b', {'OPX-130': 35}, '4'), ('R2c', {'OPX-130': 100}, '10'),
     ('R3a',  {'OPX-259': 45}, '5'), ('R3b', {'OPX-259': 45}, '5'), ('R3c', {'OPX-259': 10}, '1'),
     ('R4a',  {'OPX-263': 35, 'OPX-259': 0}, '4'), ('R4b', {'OPX-263': 35}, '4'),

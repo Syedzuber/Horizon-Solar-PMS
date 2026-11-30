@@ -6,8 +6,10 @@ load_formula_rules — make the BOQ formula rules match the rules file (B-2c, 24
     python manage.py load_formula_rules --deactivate R15      # dry run of a switch-off
     python manage.py load_formula_rules --deactivate R15 --apply
 
-THE FILE IS THE SOURCE OF TRUTH (Zuber, B-2c Q6). projects/data/dw9b_formula_rules_30nov.json
-(DW-9B: the DW-6 file with R24/R25 at the site's module wattage, ruling DW-R17, and the
+THE FILE IS THE SOURCE OF TRUTH (Zuber, B-2c Q6). projects/data/dw11_formula_rules_30nov.json
+(DW-11: the DW-9B file with R1, the earthing cable, counting the ESE lightning arrester
+OPX-176 only, ruling DW-R20; DW-9B was the DW-6 file with R24/R25 at the site's module
+wattage, ruling DW-R17, and the
 closed group "all structures" that Mark complete reads, DW-R16; DW-6 was the DW-5 file plus
 INC2P, the design team's INC 2P rule for OPX-203; DW-5 was the B-2c file of 24 Nov with R12
 reading the "all modules" group) holds Praveen's Master BOQ
@@ -92,10 +94,11 @@ from projects.models import (
 from ._demo_support import print_db_banner
 from .seed_formula_demo import DEMO_GROUP_PREFIX, DEMO_SUMMARY_PREFIX
 
-# DW-9B (R1): the DW-9B file. The B-2c, DW-5 and DW-6 files stay for the record. Loading an
-# older one with --file is not refused (Zuber, DW-9B Q5): its dry run lists the rules it
-# would replace or switch back on, and the operator decides.
-DEFAULT_FILE = Path(settings.BASE_DIR) / 'projects' / 'data' / 'dw9b_formula_rules_30nov.json'
+# DW-11 (E1): the DW-11 file, which is DW-9B's with R1 (earthing cable) driven by the ESE
+# lightning arrester OPX-176 alone (ruling DW-R20). The B-2c, DW-5, DW-6 and DW-9B files stay
+# for the record. Loading an older one with --file is not refused (Zuber, DW-9B Q5): its dry
+# run lists the rules it would replace or switch back on, and the operator decides.
+DEFAULT_FILE = Path(settings.BASE_DIR) / 'projects' / 'data' / 'dw11_formula_rules_30nov.json'
 
 ACTOR = 'load_formula_rules (system)'
 LOADED_ACTION_CODE = 'boq_formula_rules_loaded'
@@ -674,7 +677,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--file', default=str(DEFAULT_FILE),
-                            help='The rules file (default: the DW-9B file in projects/data).')
+                            help='The rules file (default: the DW-11 file in projects/data).')
         parser.add_argument('--apply', action='store_true',
                             help='Write. Without it nothing is written.')
         parser.add_argument('--deactivate', action='append', metavar='KEY', default=[],

@@ -49,6 +49,9 @@ from .views import BOQ_DOWNLOAD_SHEET
 D = Decimal
 
 DW5_FILE = Path(DEFAULT_FILE).parent / 'dw5_formula_rules_27nov.json'
+#: DW-11 moved the loader's default to its own file (R1 driven by OPX-176 only). These tests
+#: are about the DW-9B file, so they name it; tests_dw11_ese_earthing covers DW-11's.
+DW9B_FILE = Path(DEFAULT_FILE).parent / 'dw9b_formula_rules_30nov.json'
 
 #: The 33 MMS items of ruling DW-R16 (amended), written out so a change to the file's group
 #: fails here.
@@ -58,16 +61,16 @@ NO_STRUCTURE = 'no structure line (MMS) with a quantity'
 MIXED_REFUSAL = 'Mixed module wattages: override each INC line with its per-wattage figure'
 
 
-def parsed(path=DEFAULT_FILE):
+def parsed(path=DW9B_FILE):
     return parse_rules(Path(path).read_bytes())
 
 
-def file_rule(key, path=DEFAULT_FILE):
+def file_rule(key, path=DW9B_FILE):
     """One rule of the rules file, parsed (Decimals normalised)."""
     return next(r for r in parsed(path)[1] if r['key'] == key)
 
 
-def file_group(name, path=DEFAULT_FILE):
+def file_group(name, path=DW9B_FILE):
     return next(g for g in parsed(path)[0] if g['name'] == name)
 
 
@@ -77,8 +80,10 @@ def file_group(name, path=DEFAULT_FILE):
 
 class FileTests(B2cBase):
 
-    def test_the_default_is_the_dw9b_file(self):
-        self.assertEqual(Path(DEFAULT_FILE).name, 'dw9b_formula_rules_30nov.json')
+    def test_the_default_has_moved_on_to_the_dw11_file(self):
+        # DW-11 (E1): the default is DW-11's file; DW-9B's stays for the record.
+        self.assertEqual(Path(DEFAULT_FILE).name, 'dw11_formula_rules_30nov.json')
+        self.assertTrue(DW9B_FILE.is_file())
 
     def test_it_is_the_dw6_file_with_r24_r25_and_all_structures(self):
         groups6, rules6 = parsed(DW6_FILE)
@@ -119,7 +124,7 @@ class UnchangedRulesTests(B2cBase):
                 BOQItemMaster.objects.get_or_create(code=code, defaults={
                     'description': f'{code} item', 'unit': 'Nos', 'project_type': 'OPEX',
                     'category': 'Other', 'sort_order': 9000})
-        self.load('--apply')
+        self.load('--apply', path=str(DW9B_FILE))
         rules = load_rules('OPEX')
         pk = {m.code: m.pk for m in BOQItemMaster.objects.all()}
         compared = 0
@@ -143,13 +148,13 @@ class LoaderTests(B2cBase):
 
     def test_the_production_plan_then_apply_then_nothing_to_do(self):
         self.load('--apply', path=str(DW5_FILE))
-        dry = self.load()
+        dry = self.load(path=str(DW9B_FILE))
         self.assertIn('Summary: rules same 37, replace 2, create 1; groups same 6, create 1',
                       dry)
         self.assertIn('create  all structures  (33 members)', dry)
-        applied = self.load('--apply')
+        applied = self.load('--apply', path=str(DW9B_FILE))
         self.assertIn('Written: 1 group create, 2 replace, 1 create', applied)
-        self.assertIn('Summary: rules same 40; groups same 7', self.load())
+        self.assertIn('Summary: rules same 40; groups same 7', self.load(path=str(DW9B_FILE)))
         for key in ('R24', 'R25', 'INC2P'):
             entry = file_rule(key)
             rule = (BOQFormulaRule.objects.filter(target__code=entry['target'], is_active=True)
@@ -172,7 +177,7 @@ class RerunSafetyTests(B2cBase):
         BOQItemMaster.objects.filter(code='OPX-001').update(is_module=True, is_active=False)
         DesignSettings.objects.create(pk=1, default_module_wp=640)
         self.load('--apply', path=str(DW5_FILE))
-        self.load('--apply')
+        self.load('--apply', path=str(DW9B_FILE))
 
     def rules_state(self):
         return (list(BOQFormulaRule.objects.order_by('pk').values_list(

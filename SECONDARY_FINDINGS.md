@@ -1191,3 +1191,12 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
 - **The Head's and QC's home lists come from task assignment, not allocation** (30 Nov: praveen 20 rows, 0 allocated; mahwar 61 rows, 20 allocated; priyanka 44 rows, 0 allocated). DW-10 filters those lists as they are (Q6) and does not change them. Log only.
 - **Two in-page site filters now exist:** the Head's sites list (DA-1, Alpine, chips by Pending at) and DW-10's bar (plain script, tender and status group). F8 left the Head's lists for later; adopting one for both is a separate change. Log only.
 - **A CAPEX project on a Design user's home list has no tender button and no status group**, so it shows under "All" only (the Q5 ruling names Residential only). One such row on the 30 Nov data (shyam, whose Residential-only list gets no bar). Log only.
+
+## From DW-11 — earthing cable for ESE lightning arresters only (2026-11-30)
+
+- **A driver's label is fixed text, so the count in front of it is not made singular or plural.** R1 now reads "1 ESE lightning arresters (OPX-176) × 5 = 5 Meter"; the same was true before DW-11 ("1 lightning arresters", "1 data loggers"). `boq_formulas._driver_term()` writes `<quantity> <label>`; the label stays plural to match every other driver (Zuber, DW-11 Q2). Fixing it needs an engine change (a singular label beside the plural). Log only.
+- **OPX-176's catalogue wording says "LA diameter 107 Meter".** The DW-11 prompt's "127 m" was a misread; the catalogue stands (Zuber, DW-11 Q7). Log only.
+- **No rule gives a conventional arrester (OPX-175) any earthing material.** After DW-11, R1 was the only rule reading the arresters, and it now counts OPX-176 only; R10a/R10b read the earthing electrodes, not the arresters. Noted for the design team (Zuber, DW-11 Q5). Log only.
+- **JKRAM041's hand-set 0 on the earthing cable (note "Conventional", designer Anil Gupta) now matches the rule.** Left as it is (Zuber, DW-11 Q6); the line reads "set by hand to 0 Meter; the rule gives 0 Meter". Log only.
+- **`apply_dw5_modules` run after the DW-11 load refuses and names R1 as well as R24/R25.** Correct (it changes only "all modules" and R12, and refuses when the database differs from the DW-5 file anywhere else); nothing is written. Log only.
+- **T3 left two picker saves on the local database:** JKDDA003 gained OPX-175 = 2 (no earthing cable line) and JKRSI048 gained OPX-175 = 2 (earthing cable stays 5). Local data only; Zuber's browser check can use them. Log only.
