@@ -350,6 +350,8 @@ from .utils import (
     current_phase as get_current_phase,
 )
 from .gantt_constants import GANTT_PHASE_DISPLAY_NAME_MAP, GANTT_TASK_DISPLAY_NAME_MAP
+from .design_metrics import site_list_group  # DW-10: the dashboard rows' status group
+from .site_list_filter import site_list_filter_context, tag_site_list_row  # DW-10
 # Dashboard integration for the OPEX design module (Part 4.5). Context helpers only —
 # they read design state and decide which single action to offer; every endpoint they
 # point at re-checks authority for itself. design_views does not import views, so this
@@ -1770,6 +1772,14 @@ def dashboard_design(request):
         design_profile, [r['project'] for r in project_rows])
     for row in project_rows:
         row['design'] = design_ctx.get(row['project'].pk)
+        # DW-10: the filter bar's tender / status / Site ID tags. No query: the status and
+        # the Arka verdict come from the design context just built, the programme from
+        # projects_qs' select_related. A row with no design context (Residential) has no
+        # status group and shows under status "All" only (Q5).
+        design = row['design']
+        tag_site_list_row(row, row['project'],
+                          site_list_group(design['status'], design['arka_approved'])
+                          if design else '')
 
     return render(request, 'dashboard/design.html', {
         'design_first_name':    request.user.first_name,
@@ -1777,6 +1787,9 @@ def dashboard_design(request):
         'total_design_overdue': total_design_overdue,
         'total_boq_overdue':    total_boq_overdue,
         'project_rows':         project_rows,
+        # DW-10: the filter bar, or None (no OPEX row). Filters this user's own rows in the
+        # page; which projects are on the list is projects_qs above, unchanged.
+        'site_filter':          site_list_filter_context(project_rows, request.GET),
         'today':                today,
         'tasks_due_today':      design_tasks_due_today,
         'tasks_due_soon':       design_tasks_due_soon,

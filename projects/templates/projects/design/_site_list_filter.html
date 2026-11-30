@@ -1,0 +1,49 @@
+{% load static %}{% comment %}
+DW-10 — the tender / status / Site ID filter bar, shared by the Design dashboard and My
+design sites (F8). Context: `filter` (site_list_filter.site_list_filter_context(), None for
+no bar) and `list_id`, the id of the element that wraps the rows. Each row carries
+data-site-row, data-tender, data-group and data-search; a section header on the dashboard
+carries data-site-section and a data-section-count span.
+
+The server renders the choice from the address and its counts (Q10), but the bar starts
+hidden (d-none) and site_list_filter.js reveals it: with JavaScript off every site shows and
+no button sits there doing nothing. Each button row scrolls sideways on a narrow screen
+(F10) instead of wrapping into many lines.
+{% endcomment %}{% if filter %}
+<div class="d-none mb-3" data-site-filter data-target="#{{ list_id }}"
+     data-tender="{{ filter.tender }}" data-status="{{ filter.status }}"
+     data-open-groups="{{ filter.open_groups }}">
+  <div class="d-flex flex-nowrap gap-1 overflow-auto pb-1 mb-1" role="group" aria-label="Filter by tender">
+    {% for t in filter.tenders %}
+    <button type="button" data-filter-tender="{{ t.key }}"
+            class="btn btn-sm text-nowrap flex-shrink-0 {% if t.active %}btn-brand{% else %}btn-outline-secondary{% endif %}"
+            aria-pressed="{% if t.active %}true{% else %}false{% endif %}">
+      {{ t.label }} <span class="badge text-bg-light" data-count>{{ t.count }}</span>
+    </button>
+    {% endfor %}
+  </div>
+  <div class="d-flex flex-nowrap gap-1 overflow-auto pb-1 mb-2" role="group" aria-label="Filter by design status">
+    {% for s in filter.statuses %}
+    <button type="button" data-filter-status="{{ s.key }}"
+            class="btn btn-sm text-nowrap flex-shrink-0 {% if s.active %}btn-brand{% else %}btn-outline-secondary{% endif %}"
+            aria-pressed="{% if s.active %}true{% else %}false{% endif %}"{% if not s.count and not s.active %} disabled{% endif %}>
+      {{ s.label }} <span class="badge text-bg-light" data-count>{{ s.count }}</span>
+    </button>
+    {% endfor %}
+  </div>
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <input type="search" class="form-control form-control-sm" style="max-width:14rem;"
+           placeholder="Site ID" aria-label="Site ID" maxlength="{{ filter.q_max }}"
+           value="{{ filter.q }}" data-filter-q>
+    <span class="small text-muted">
+      Showing <span data-filter-shown>{{ filter.shown }}</span> of {{ filter.total }} sites
+    </span>
+    <button type="button" class="btn btn-link btn-sm p-0" data-filter-clear>Clear filters</button>
+  </div>
+  <div class="d-none small text-muted mt-2" data-filter-empty>
+    No sites match.
+    <button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-filter-clear>Clear filters</button>
+  </div>
+</div>
+<script src="{% static 'projects/js/site_list_filter.js' %}" defer></script>
+{% endif %}

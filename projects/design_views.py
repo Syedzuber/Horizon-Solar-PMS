@@ -26,7 +26,7 @@ from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, OuterRef, Prefetch, Q, Subquery, Sum
+from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
 from django.http import Http404, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -39,10 +39,11 @@ from .design_analytics import (
 )
 from .design_metrics import (
     STAGE_LABELS, arka_is_approved, change_request_noun, effective_commitment,
-    head_change_request_list,
+    head_change_request_list, site_list_group,
     pending_extension, reviewer_correction_drill, reviewer_correction_panel, tender_metrics,
 )
 from .utils import design_due_date, record_transition, safe_next_url
+from .site_list_filter import site_list_filter_context, tag_site_list_row  # DW-10 filter bar
 from .design_nav import (  # DW-8: back links and link facts
     DesignNav, design_workspace_access, user_can_open_design_dashboard,
     user_can_open_program_detail,
@@ -1888,21 +1889,34 @@ def design_head_sites(request, pk):
 
 @login_required
 def design_my_sites(request):
-    """Designer's own queue: the sites allocated to them, with their actions."""
+    """Designer's own queue: the sites allocated to them, with their actions.
+
+    Open to any logged-in user with a profile; the list is their own allocated sites only.
+    DW-10: a tender / status / Site ID filter bar over the list, working in the page.
+    """
     profile = getattr(request.user, 'profile', None)
     if profile is None:
         return HttpResponseForbidden('No profile.')
 
-    assignments = (DesignAssignment.objects
-                   .filter(assigned_to=profile, project__is_deleted=False)
-                   .select_related('project', 'project__program')
-                   .order_by('project__project_id'))
+    assignments = list(DesignAssignment.objects
+                       .filter(assigned_to=profile, project__is_deleted=False)
+                       .select_related('project', 'project__program')
+                       .order_by('project__project_id'))
+
+    # DW-10 (Q8): whether each `arka_submitted` site's Arka is approved, which decides its
+    # status button (Arka or Design) and its badge wording (Q9). One query, and only when
+    # the list has such a site; every other status needs no Arka.
+    arkas = current_arkas_by_assignment(
+        [a for a in assignments if a.status == DESIGN_ARKA_SUBMITTED])
 
     rows = []
     for assignment in assignments:
         current = _effective_commitment(assignment)
         pending = _pending_extension(assignment)
-        rows.append({
+        arka_approved = (assignment.status == DESIGN_ARKA_SUBMITTED
+                         and arka_is_approved(arkas.get(assignment.pk)))
+        rows.append(tag_site_list_row({
+            'arka_approved': arka_approved,
             'assignment':  assignment,
             'site':        assignment.project,
             'current_due': current,
@@ -1938,10 +1952,12 @@ def design_my_sites(request):
             # to what it means, when that set gained the three review statuses.
             'not_with_designer': assignment.status in DESIGN_NOT_WITH_DESIGNER_STATUSES,
             'revisions':   assignment.due_date_commitments.count() - 1,
-        })
+        }, assignment.project, site_list_group(assignment.status, arka_approved)))
 
     return render(request, 'projects/design/my_sites.html', {
         'rows': rows,
+        # DW-10: the filter bar, or None (no OPEX row, which includes an empty list).
+        'site_filter': site_list_filter_context(rows, request.GET),
         # DW-8 answer 5: this screen opens for any profile, but its "← Design dashboard" only
         # for the roles that dashboard admits (a role test, no query); it was a 403 for a
         # PM or SCM user who typed or followed the URL.
@@ -3357,6 +3373,27 @@ def _current_arka(attempt):
     if attempt is None:
         return None
     return attempt.arka_submissions.filter(is_current=True).first()
+
+
+def current_arkas_by_assignment(assignments):
+    """{assignment pk: its current Arka} for many assignments in ONE query (DW-10).
+
+    The batch form of _current_arka(_current_attempt(a)), with the same two rules: the
+    attempt is the one `current_attempt_number` points at, and the Arka is its
+    `is_current` row (at most one, by the Part 1 partial unique constraint). An assignment
+    with no attempt yet, or no Arka on it, is simply absent. Callers pass only the rows
+    that need the answer, so a list with none of them costs no query at all.
+    """
+    ids = [a.pk for a in assignments if a.current_attempt_number]
+    if not ids:
+        return {}
+    # Current Arka of the CURRENT attempt only: the F() pins attempt_number to the pointer
+    # on the attempt's own assignment, so an older attempt's Arka can never answer.
+    arkas = (ArkaSubmission.objects
+             .filter(is_current=True, attempt__assignment_id__in=ids,
+                     attempt__attempt_number=F('attempt__assignment__current_attempt_number'))
+             .select_related('attempt'))
+    return {arka.attempt.assignment_id: arka for arka in arkas}
 
 
 def _approved_arka(attempt):

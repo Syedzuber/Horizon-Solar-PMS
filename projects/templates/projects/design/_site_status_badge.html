@@ -1,0 +1,9 @@
+{% comment %}
+DW-10 — one site's design status badge, on My design sites and in the dashboard row header
+(F6). Context: `assignment` and `arka_approved` (design_metrics.arka_is_approved() of the
+current Arka, already worked out by the view).
+
+`arka_submitted` with an approved Arka reads as the DW-8 chip does (Q9): the stored label,
+"Arka submitted", tells the designer the Arka is still waiting when it is the CAD and BOQ
+that are. That site sits under the Design button, and the badge says why.
+{% endcomment %}<span class="badge {% if assignment.status == 'survey_returned' %}bg-warning text-dark{% else %}bg-secondary{% endif %}">{% if assignment.status == 'arka_submitted' and arka_approved %}Arka approved — CAD and BOQ outstanding{% else %}{{ assignment.get_status_display }}{% endif %}</span>

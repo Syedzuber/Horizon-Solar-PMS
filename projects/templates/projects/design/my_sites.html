@@ -16,6 +16,9 @@ head_sites.html for why not Tailwind. Functional workflow screen, not a dashboar
 
 <h5 class="mb-3">My design sites</h5>
 
+{# DW-10: tender / status / Site ID filter over the cards below; nothing when site_filter is None. #}
+{% include "projects/design/_site_list_filter.html" with filter=site_filter list_id="my-design-site-list" %}
+
 {% if not rows %}
   <div class="card shadow-sm">
     <div class="card-body text-center text-muted small py-4">
@@ -24,8 +27,12 @@ head_sites.html for why not Tailwind. Functional workflow screen, not a dashboar
   </div>
 {% endif %}
 
+<div id="my-design-site-list">
 {% for row in rows %}
-<div class="card shadow-sm mb-2 {% if row.is_blocked %}border-warning{% endif %}">
+{# DW-10: what the filter script reads; tagged by design_views.design_my_sites. #}
+<div class="card shadow-sm mb-2 {% if row.is_blocked %}border-warning{% endif %}"
+     data-site-row data-tender="{{ row.filter_tender }}" data-group="{{ row.filter_group }}"
+     data-search="{{ row.filter_search }}">
   <div class="card-body py-3">
 
     <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
@@ -36,9 +43,8 @@ head_sites.html for why not Tailwind. Functional workflow screen, not a dashboar
         </div>
       </div>
       <div class="text-end">
-        <span class="badge {% if row.is_blocked %}bg-warning text-dark{% else %}bg-secondary{% endif %}">
-          {{ row.assignment.get_status_display }}
-        </span>
+        {# DW-10 (Q9): the shared badge, which reads an approved-Arka site as the DW-8 chip does. #}
+        {% include "projects/design/_site_status_badge.html" with assignment=row.assignment arka_approved=row.arka_approved %}
         {% if row.current_due %}
           {% comment %}
           `current_due` is the AGREED date. A pending extension is shown beside it as a
@@ -166,5 +172,6 @@ head_sites.html for why not Tailwind. Functional workflow screen, not a dashboar
   </div>
 </div>
 {% endfor %}
+</div>{# /my-design-site-list #}
 
 {% endblock %}

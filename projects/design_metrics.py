@@ -301,6 +301,84 @@ def _classify(assignment, current_arka):
 
 
 # ---------------------------------------------------------------------------
+# DW-10 — THE STATUS BUTTONS ON THE DESIGNER'S SITE LISTS (home page, My design sites)
+# ---------------------------------------------------------------------------
+# Six groups, in button order. Every DesignAssignment status files into EXACTLY ONE of
+# them; tests_dw10_site_list_filter iterates DESIGN_ASSIGNMENT_STATUS_CHOICES and fails on
+# any status missing from SITE_LIST_GROUP_BY_STATUS, so a new status cannot quietly land
+# in no group.
+#
+# NOT _classify()'s stages, ON PURPOSE. That function files `arka_rejected` and
+# `qc_failed` together under 'in_design' (one tile for "back with the designer"), but the
+# designer's buttons put an Arka rejection under Arka, where the work it asks for is
+# (Zuber, DW-10). The ONE thing both must agree on is the `arka_submitted` split, and that
+# goes through arka_is_approved() here exactly as it does there and in the DW-8 chip.
+SITE_LIST_ARKA          = 'arka'
+SITE_LIST_DESIGN        = 'design'
+SITE_LIST_IN_QC         = 'in_qc'
+SITE_LIST_AWAITING_HEAD = 'awaiting_head'
+SITE_LIST_DONE          = 'done'
+SITE_LIST_ON_HOLD       = 'on_hold'
+SITE_LIST_GROUPS = [
+    (SITE_LIST_ARKA,          'Arka'),
+    (SITE_LIST_DESIGN,        'Design'),
+    (SITE_LIST_IN_QC,         'In QC'),
+    (SITE_LIST_AWAITING_HEAD, 'Awaiting Head'),
+    (SITE_LIST_DONE,          'Done'),
+    (SITE_LIST_ON_HOLD,       'On hold'),
+]
+#: "Open" is a BUTTON, not a seventh group: every group except Done (Zuber, DW-10). It is
+#: derived from the six, so a site is never filed under it and the exactly-one rule holds.
+SITE_LIST_OPEN = 'open'
+SITE_LIST_OPEN_GROUPS = frozenset(key for key, _ in SITE_LIST_GROUPS) - {SITE_LIST_DONE}
+
+# The rulings behind the less obvious rows (Zuber, DW-10 pre-flight, 30 Nov 2026):
+#   * the four pre-design statuses are Design (Q2) - 0 on any designer's list on 30 Nov;
+#   * `awaiting_head_arka` is Arka (Q3): legacy, and the DW-8 chip already reads it as
+#     "Arka awaiting Design QC";
+#   * `qc_failed` is Design (Q3): nothing writes it, and _classify files it there too;
+#   * `pm_rejected` is Awaiting Head (Q4): it is back with the Head, as _classify and the
+#     DW-8 chip both say. Logged for Praveen to confirm;
+#   * `survey_returned` IS Design Hold, so it is On hold only (Q1).
+# `arka_submitted` holds the UNAPPROVED reading; site_list_group() moves an approved one
+# to Design, the same split as the DW-8 chip.
+SITE_LIST_GROUP_BY_STATUS = {
+    DESIGN_AWAITING_SURVEY:      SITE_LIST_DESIGN,
+    DESIGN_AWAITING_ALLOCATION:  SITE_LIST_DESIGN,
+    DESIGN_ALLOCATED:            SITE_LIST_DESIGN,
+    DESIGN_DUE_DATE_PROPOSED:    SITE_LIST_DESIGN,
+    DESIGN_IN_DESIGN:            SITE_LIST_DESIGN,
+    DESIGN_ARKA_SUBMITTED:       SITE_LIST_ARKA,
+    DESIGN_AWAITING_HEAD_ARKA:   SITE_LIST_ARKA,
+    DESIGN_ARKA_REJECTED:        SITE_LIST_ARKA,
+    DESIGN_ARTIFACTS_UPLOADED:   SITE_LIST_IN_QC,
+    DESIGN_IN_QC:                SITE_LIST_IN_QC,
+    DESIGN_AWAITING_HEAD_QC:     SITE_LIST_AWAITING_HEAD,
+    DESIGN_QC_FAILED:            SITE_LIST_DESIGN,
+    DESIGN_PM_REJECTED:          SITE_LIST_AWAITING_HEAD,
+    DESIGN_AWAITING_PM_APPROVAL: SITE_LIST_DONE,
+    DESIGN_RELEASED:             SITE_LIST_DONE,
+    DESIGN_SURVEY_RETURNED:      SITE_LIST_ON_HOLD,
+}
+
+
+def site_list_group(status, arka_approved):
+    """The status button one site falls under. Pure; no query.
+
+    `arka_approved` is arka_is_approved() of the site's current Arka, already worked out
+    by the caller (the dashboard context has it; design_my_sites fetches it in one batch).
+    It changes the answer only at `arka_submitted`: approved means the Arka's gate is done
+    and the designer owes CAD and BOQ, so the site is Design work, not Arka work.
+
+    An unknown status falls back to Design rather than raising: a list page must not 500
+    on a value it was never taught. The exhaustive test is what keeps that from happening.
+    """
+    if status == DESIGN_ARKA_SUBMITTED and arka_approved:
+        return SITE_LIST_DESIGN
+    return SITE_LIST_GROUP_BY_STATUS.get(status, SITE_LIST_DESIGN)
+
+
+# ---------------------------------------------------------------------------
 # 3. The one entry point
 # ---------------------------------------------------------------------------
 

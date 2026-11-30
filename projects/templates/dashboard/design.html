@@ -375,8 +375,12 @@ same site.
 </div>
 {% endif %}
 
+{# DW-10: tender / status / Site ID filter over the cards below; nothing when site_filter is None. #}
+{% include "projects/design/_site_list_filter.html" with filter=site_filter list_id="design-site-list" %}
+
 {# ── Project cards — one per active/in-progress project ──────────────────── #}
 {# Sorted most-urgent-first by view (revision_requested projects first, then all-clear) #}
+<div id="design-site-list">
 {% for p in project_rows %}
 {% comment %}
 Section header — rendered only when the view found BOTH tender and residential
@@ -386,12 +390,15 @@ dashboard looks exactly as it did before. Label only: no collapse/expand control
 the per-card x-data expand behaviour below is untouched.
 {% endcomment %}
 {% if p.section_label %}
-<div class="d-flex align-items-baseline gap-2 mt-4 mb-2">
+<div class="d-flex align-items-baseline gap-2 mt-4 mb-2" data-site-section>
   <span class="fw-semibold" style="color:#1a7a4a;">{{ p.section_label }}</span>
-  <span class="small text-muted">({{ p.section_count }})</span>
+  <span class="small text-muted" data-section-count>({{ p.section_count }})</span>
 </div>
 {% endif %}
-<div x-data="{ expanded: false }" class="card mb-2 shadow-sm border-0">
+{# DW-10: what the filter script reads; tagged by views.dashboard_design. #}
+<div x-data="{ expanded: false }" class="card mb-2 shadow-sm border-0"
+     data-site-row data-tender="{{ p.filter_tender }}" data-group="{{ p.filter_group }}"
+     data-search="{{ p.filter_search }}">
 
   {# ── Collapsed header (always visible) ──────────────────────────────────── #}
   <div @click="expanded = !expanded"
@@ -415,6 +422,8 @@ the per-card x-data expand behaviour below is untouched.
     <div class="flex-grow-1" style="min-width:0;">
       <div class="fw-semibold text-truncate">{{ p.customer_name }}</div>
       <div class="small text-muted">{{ p.project_id }}{% if p.project.activated_at %} · Activated {{ p.project.activated_at|date:"d M Y" }}{% endif %}</div>
+      {# DW-10 (F6): the design status on the closed card, so a filtered list explains itself. #}
+      {% if p.design %}<div class="small">{% include "projects/design/_site_status_badge.html" with assignment=p.design.assignment arka_approved=p.design.arka_approved %}</div>{% endif %}
     </div>
 
     {# Revision Requested badge — shown in header only when true #}
@@ -508,5 +517,6 @@ the per-card x-data expand behaviour below is untouched.
   </div>{# /expanded body #}
 </div>{# /card #}
 {% endfor %}
+</div>{# /design-site-list #}
 
 {% endblock %}
