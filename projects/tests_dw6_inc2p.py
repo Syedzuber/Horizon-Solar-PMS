@@ -48,6 +48,9 @@ from .tests_boq_formula_apply import D
 from .tests_dw5_modules import WP, DW5Base, _client_login
 
 BASELINE_FILE = Path(DEFAULT_FILE).parent / 'dw6_rule_baseline_sheets_27nov.json'
+#: DW-9B: the loader's default moved on to the DW-9B file (R24/R25 by wattage); the tests
+#: below that check what DW-6 shipped name the DW-6 file itself.
+DW6_FILE = Path(DEFAULT_FILE).parent / 'dw6_formula_rules_27nov.json'
 DW5_FILE = Path(DEFAULT_FILE).parent / 'dw5_formula_rules_27nov.json'
 
 SUMMARY = 'INC work 2P structure: the modules not on 3P, Other, Ballast or Tin Shade, in kWp'
@@ -72,7 +75,7 @@ class UnchangedRulesTests(B2cBase):
                 BOQItemMaster.objects.get_or_create(code=code, defaults={
                     'description': f'{code} item', 'unit': 'Nos', 'project_type': 'OPEX',
                     'category': 'Other', 'sort_order': 9000})
-        self.load('--apply')
+        self.load('--apply', path=str(DW6_FILE))
         rules = load_rules('OPEX')
         pk = {m.code: m.pk for m in BOQItemMaster.objects.all()}
         compared = 0
@@ -89,7 +92,7 @@ class UnchangedRulesTests(B2cBase):
         self.assertEqual(compared, 25 * 39)
 
     def test_no_rule_but_inc2p_raises_a_warning_on_any_sheet(self):
-        self.load('--apply')
+        self.load('--apply', path=str(DW6_FILE))
         rules = load_rules('OPEX')
         self.assertEqual([r.target_code for r in rules.rules if r.raises_warnings],
                          ['OPX-203'])
@@ -508,7 +511,7 @@ class GroupTests(DW6Base):
         self.client.post(reverse('design_boq_group_snapshot_take', args=[self.group.pk]),
                          {'note': ''})
         snap = DesignBOQGroupSnapshot.objects.get()
-        self.assertEqual(snap.data['version'], 3)
+        self.assertEqual(snap.data['version'], 4)      # DW-9B: + mixed_wattages
         self.assertEqual(snap.data['rule_warnings'], [
             {'site': 'FX-G6A', 'code': 'OPX-203', 'check': CHECK_INC_2P,
              'kind': WARNING_BELOW_ZERO, 'modules': '-10', 'structure_modules': None},
@@ -569,7 +572,7 @@ class LoaderFileTests(SimpleTestCase):
 
     def test_the_dw6_file_is_the_dw5_file_plus_inc2p(self):
         groups5, rules5 = parse_rules(DW5_FILE.read_bytes())
-        groups6, rules6 = parse_rules(DEFAULT_FILE.read_bytes())
+        groups6, rules6 = parse_rules(DW6_FILE.read_bytes())
         self.assertEqual(groups6, groups5)
         self.assertEqual(rules6[:-1], rules5)
         inc = rules6[-1]
@@ -584,7 +587,7 @@ class LoaderFileTests(SimpleTestCase):
                                   ('OPX-037', -1), ('OPX-038', -1)])
 
     def test_the_cross_check_lines_are_the_25_2p_items_at_2n(self):
-        _groups, rules = parse_rules(DEFAULT_FILE.read_bytes())
+        _groups, rules = parse_rules(DW6_FILE.read_bytes())
         checks = {d['item']: (d['weight'], d['label']) for d in rules[-1]['drivers']
                   if d.get('role') == DRIVER_ROLE_CHECK}
         self.assertEqual(len(checks), 25)
@@ -651,7 +654,13 @@ BASELINE = {
 }
 DW6_EXTRA = {'BOQ view (QC)': 1, 'design group screen (Head)': 1,
              'design group Excel (Head)': 1, 'snapshot take (Head)': 1}
-PINS = {name: n + DW6_EXTRA.get(name, 0) for name, n in BASELINE.items()}
+#: DW-9B (P10): the same four screens read the module wattages for the mixed-wattage
+#: warning (read_module_wattages), one query once a wattage rule is loaded, as INC 2P is
+#: here. Every screen that evaluates the rules is unchanged.
+DW9B_EXTRA = {'BOQ view (QC)': 1, 'design group screen (Head)': 1,
+              'design group Excel (Head)': 1, 'snapshot take (Head)': 1}
+PINS = {name: n + DW6_EXTRA.get(name, 0) + DW9B_EXTRA.get(name, 0)
+        for name, n in BASELINE.items()}
 
 
 class QueryTests(DW6Base):
@@ -728,7 +737,8 @@ class QueryTests(DW6Base):
         measured = self._measure(*self._fixture())
         print('\nDW-6 measured query counts:', measured)
         self.assertEqual(measured, PINS)
-        self.assertTrue(all(measured[k] - BASELINE[k] <= 1 for k in BASELINE))
+        self.assertTrue(all(measured[k] - BASELINE[k] - DW6_EXTRA.get(k, 0) <= 1
+                            for k in BASELINE))
 
     def test_no_count_grows_with_sites_or_lines(self):
         review, group = self._fixture(extra_sites=6)

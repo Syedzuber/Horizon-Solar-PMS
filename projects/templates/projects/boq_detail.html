@@ -155,10 +155,11 @@ same fact into the seven Design input gates below.
 {% comment %}
 DW-6 (I5) — the formula rules' warnings, for Design users only (the view leaves the list
 empty for everyone else). Information, not errors: nothing on this page is refused over one.
+DW-9B (G2): the mixed-wattage warning is about the whole site, so it comes with no code.
 {% endcomment %}
 {% if rule_warnings %}
 <div class="alert alert-warning small py-2 mb-3 boq-rule-warnings">
-  {% for code, warning in rule_warnings %}<div class="boq-rule-warning">{{ code }}: {{ warning }}</div>{% endfor %}
+  {% for code, warning in rule_warnings %}<div class="boq-rule-warning">{% if code %}{{ code }}: {% endif %}{{ warning }}</div>{% endfor %}
 </div>
 {% endif %}
 

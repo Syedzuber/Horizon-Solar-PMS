@@ -144,6 +144,8 @@ from .boq_formulas import (
     sheet_line,
     # DW-6 - the rule warnings alone, for this page (one query, Design users only).
     read_warning_rules, rule_warning_text, sheet_warnings,
+    # DW-9B - the mixed-wattage warning, once per site on this page.
+    read_module_wattages, split_mixed,
     # B-2e - the line's joined override, read by the shared override helper.
     _override_of,
 )
@@ -9910,8 +9912,15 @@ def boq_detail(request, project_id):
             if item.item_master_id is not None and item.boq_quantity is not None:
                 quantities[item.item_master_id] = (quantities.get(item.item_master_id, 0)
                                                    + item.boq_quantity)
-        rule_warnings_shown = [(w.code, rule_warning_text(w)) for w in sheet_warnings(
-            read_warning_rules(project.project_type), quantities)]
+        # DW-9B (G2): +1 query (the module wattages) once a wattage rule is loaded. Each INC
+        # rule raises the mixed-wattage warning; this list shows it once, with no item code,
+        # after the others (Zuber, DW-9B Q3).
+        specs = read_warning_rules(project.project_type)
+        others, mixed = split_mixed(sheet_warnings(
+            specs, quantities, read_module_wattages(specs, project.project_type)))
+        rule_warnings_shown = [(w.code, rule_warning_text(w)) for w in others]
+        if mixed is not None:
+            rule_warnings_shown.append(('', rule_warning_text(mixed)))
 
     # Annotate each item with make_brand_display: the brand label shown in the static
     # (non-editable) Make/Preference cell. Resolved from VendorBrand in one batch query.
@@ -11437,6 +11446,8 @@ BOQ_MINIMUM_CONTENT_MARKS = {
     'no_module':         'At least one module',
     'no_inverter':       'At least one inverter',
     'no_dcdb_acdb_accb': 'At least one DCDB, ACDB or ACCB',
+    # DW-9B (S1, Q1): the 33 MMS rows, once "all structures" is loaded.
+    'no_structure':      'At least one structure line',
 }
 
 #: The "Why" column of the Other lines sheet (answer 5).

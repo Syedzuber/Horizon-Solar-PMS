@@ -144,6 +144,8 @@ from .models import (
     split_opex_boq_rows, group_boq_rows_by_category,
     # DW-1a — the minimum an OPEX BOQ must carry before it can be marked complete.
     boq_minimum_content_gaps, BOQ_GAP_WORDS,
+    # DW-9B (G3) — the mixed-wattage refusal's gap key.
+    BOQ_GAP_MIXED_WATTAGE_INC,
     # B-3a — configured ACCB lines: the read-only review block and the SCM grouping.
     accb_rows,
     # Part 12 — the catalogue table itself, managed by the Design Head at the foot of
@@ -158,7 +160,7 @@ from .models import (
 # B-3a — OPX-273 is locked on the Design Head's catalogue screen too.
 from .accb import ACCB_CONFIGURED_CODE, ACCB_CATALOGUE_LOCKED_MESSAGE
 # B-2b.1 — the "Calculated" markers on the package review screen's BOQ panel.
-from .boq_formulas import formula_view
+from .boq_formulas import formula_view, mixed_wattage_calculated_lines
 from .permissions import (
     project_boq_is_group_locked, user_can_edit_project_boq,
     user_can_manage_site_groups, user_can_qc_design, user_can_request_design_change,
@@ -4843,25 +4845,37 @@ def design_file_download(request, project_id, pk):
 # 10. BOQ completion
 # ---------------------------------------------------------------------------
 
-def _minimum_content_refusal(project, gaps, sheet_saved):
-    """DW-1a: the refusal for a BOQ missing a module (DW-5), an inverter and/or a DCDB, ACDB
-    or ACCB.
+def _minimum_content_refusal(project, gaps, sheet_saved, mixed_lines=()):
+    """DW-1a: the refusal for a BOQ missing a module (DW-5), an inverter, a DCDB, ACDB or
+    ACCB and/or (DW-9B) a structure line.
 
     Names exactly what is missing, in BOQ_GAP_WORDS (the group screen uses the same words).
     `sheet_saved` is True when the picker's Mark complete saved the sheet on the way here,
     so the designer is told nothing they typed was lost (Zuber, DW-1 Q6).
+
+    DW-9B (G3, Q2): `mixed_lines` are the INC lines still calculated on a mixed-wattage
+    site (mixed_wattage_calculated_lines()). They are not "missing", so they get one
+    sentence of their own after the gaps, naming the lines.
     """
-    words = [BOQ_GAP_WORDS.get(gap, gap) for gap in gaps]
-    # DW-5: up to three gaps now (a module joined the test). Two read as before ("a, and
-    # b"); three as "a, b, and c".
-    missing = words[0] if len(words) == 1 else ', '.join(words[:-1]) + ', and ' + words[-1]
     if sheet_saved:
         text = f'Your sheet was saved, but {project.project_id} can\'t be marked complete'
     else:
         text = f"{project.project_id}: can't mark this BOQ complete"
-    text += f": it has {missing}. Add {'it' if len(words) == 1 else 'them'} and save first."
-    if 'no_dcdb_acdb_accb' in gaps:
-        text += ' An ACCB saves from its own card.'
+    if gaps:
+        words = [BOQ_GAP_WORDS.get(gap, gap) for gap in gaps]
+        # DW-5: up to three gaps (DW-9B: four). Two read as before ("a, and b"); more as
+        # "a, b, and c".
+        missing = (words[0] if len(words) == 1
+                   else ', '.join(words[:-1]) + ', and ' + words[-1])
+        text += (f": it has {missing}. Add {'it' if len(words) == 1 else 'them'} and save "
+                 f"first.")
+        if 'no_dcdb_acdb_accb' in gaps:
+            text += ' An ACCB saves from its own card.'
+    else:
+        text += '.'
+    if mixed_lines:
+        text += (f' {BOQ_GAP_WORDS[BOQ_GAP_MIXED_WATTAGE_INC]} '
+                 f'({", ".join(mixed_lines)}).')
     return text
 
 
@@ -4959,9 +4973,17 @@ def design_boq_complete(request, project_id, sheet_saved=False):
     # the SAVED lines, which is why the message says "save first" — an ACCB saves from its
     # own card, so one still being edited there is not on the BOQ yet. A BOQ stamped before
     # DW-1 is never re-checked here (DW-R1): this test runs only on a new completion.
+    # DW-9B (S1): the test includes a structure line once the "all structures" group is
+    # loaded; a BOQ already stamped keeps its stamp for the same reason.
     gaps = boq_minimum_content_gaps(boq)
-    if gaps:
-        return _back(_minimum_content_refusal(project, gaps, sheet_saved))
+    # DW-9B (G3, ruling DW-R19): on a site that mixes module wattages the INC lines are
+    # worked out at the default wattage, which is wrong for part of the site, so the
+    # designer must override each one with a per-wattage figure first (a Remove, or a
+    # reviewer's override, counts). Mark complete only (Zuber, Q2): a reviewer's pass and
+    # the release are not gated. One query; [] on any single-wattage site.
+    mixed_lines = mixed_wattage_calculated_lines(boq)
+    if gaps or mixed_lines:
+        return _back(_minimum_content_refusal(project, gaps, sheet_saved, mixed_lines))
 
     # Optional note for the reviewer, captured at the moment of completion and never
     # afterwards. Read HERE rather than in each caller because both submitting controls

@@ -56,7 +56,8 @@ from .tests_design_boq_groups import (
 #: S1, written out by hand so a change to GROUP_BOQ_DATA_KEYS fails here rather than passing.
 STORED_KEYS = {
     'top':          {'version', 'group_name', 'sites', 'lines', 'accb_lines', 'unlinked',
-                     'blanks', 'unit_warnings', 'content_gaps', 'rule_warnings'},
+                     'blanks', 'unit_warnings', 'content_gaps', 'rule_warnings',
+                     'mixed_wattages'},                                     # DW-9B
     'site':         {'id', 'code', 'name', 'tender', 'designer', 'status', 'counted'},
     'line':         {'code', 'description', 'unit', 'site_count', 'total', 'retired', 'per_site'},
     'accb':         {'config_key', 'description', 'unit', 'site_count', 'total', 'retired',
@@ -66,6 +67,7 @@ STORED_KEYS = {
     'unit_warning': {'site', 'code', 'quantity', 'line_unit', 'catalogue_unit', 'reasons'},
     'content_gap':  {'site', 'gaps'},
     'rule_warning': {'site', 'code', 'check', 'kind', 'modules', 'structure_modules'},   # DW-6
+    'mixed_wattage': {'site', 'wattages', 'default_wp'},                                # DW-9B
 }
 
 #: Measured at build time and pinned, for a PLAIN DESIGNER (the costliest reader: the
@@ -230,7 +232,7 @@ class PlainDataTests(SnapshotFixture):
 
     def test_hydrate_refuses_an_unknown_version(self):
         data = self.live_data(self.group('G', [self.a1]))
-        for bad in (0, 4, None, '1', '2', '3', True):      # DW-6: 3 is now readable
+        for bad in (0, 5, None, '1', '2', '3', '4', True):  # DW-6: 3 readable; DW-9B: 4
             with self.subTest(version=bad):
                 data['version'] = bad
                 with self.assertRaisesRegex(ValueError, 'is not one this code can read'):
@@ -806,7 +808,7 @@ class ContentGapTests(SnapshotFixture):
         group = self.group('G', [self.a1, self.a4])
         self.take(self.head, group)
         snap = DesignBOQGroupSnapshot.objects.get()
-        self.assertEqual(snap.data['version'], 3)      # DW-6: + rule_warnings
+        self.assertEqual(snap.data['version'], 4)      # DW-6: + rule_warnings; DW-9B: + mixed_wattages
         self.assertEqual(snap.data['content_gaps'], [{'site': 'B5A-A1', 'gaps': BOTH_KEYS},
                                                      {'site': 'B5A-A4', 'gaps': BOTH_KEYS}])
         expected = [f'B5A-A1: {BOTH_GAPS}', f'B5A-A4: {BOTH_GAPS}']
@@ -828,9 +830,10 @@ class ContentGapTests(SnapshotFixture):
         group = self.group('G', [self.a1, self.a4])
         data = self.live_data(group)
         self.assertTrue(data['content_gaps'])
-        old = {k: v for k, v in data.items() if k not in ('content_gaps', 'rule_warnings')}
+        later = ('content_gaps', 'rule_warnings', 'mixed_wattages')    # DW-1b, DW-6, DW-9B
+        old = {k: v for k, v in data.items() if k not in later}
         old['version'] = 1                                           # B-5b's shape exactly
-        self.assertEqual(set(old), STORED_KEYS['top'] - {'content_gaps', 'rule_warnings'})
+        self.assertEqual(set(old), STORED_KEYS['top'] - set(later))
         counted = sum(1 for s in old['sites'] if s['counted'])
         snap = DesignBOQGroupSnapshot.objects.create(
             group=group, taken_by=self.head, taken_by_name='Head', data=old,

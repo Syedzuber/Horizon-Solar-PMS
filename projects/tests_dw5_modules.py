@@ -883,7 +883,7 @@ DW5_PINS = {
     'picker save (designer)':            22,
     'download (designer)':               18,
     'upload preview (designer)':         19,
-    'mark complete, refused (designer)': 11,
+    'mark complete, refused (designer)': 12,   # DW-9B: +1 the mixed-wattage check (G3)
     'design group screen (Head)':        17,   # DW-6: +1 the rules that raise warnings
     'design group Excel (Head)':         12,   # DW-6: +1 the rules that raise warnings
     'Head catalogue':                    7,

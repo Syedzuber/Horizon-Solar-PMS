@@ -93,6 +93,7 @@ DRIVER_ROLE_CHOICES = [
 WARNING_BELOW_ZERO = 'below_zero'          # clamp_at_zero: the rule worked out below 0
 WARNING_CROSS_CHECK = 'cross_check'        # the check lines hold a different number
 WARNING_NO_STRUCTURES = 'no_structures'    # the check lines hold nothing (Zuber, DW-6 answer 1)
+WARNING_MIXED_WATTAGE = 'mixed_wattage'    # DW-9B (G2): a wattage rule on a site that mixes wattages
 
 #: The model default of DesignSettings.default_module_wp, used when the row does not exist
 #: (DesignSettings.current() returns an unsaved row holding it). Written out because this
@@ -155,8 +156,13 @@ class RuleSpec:
 
     @property
     def raises_warnings(self):
-        """True if this rule can raise a warning (DW-6): only these need read_warning_rules()."""
-        return self.clamp_at_zero or bool(self.warning_check)
+        """True if this rule can raise a warning (DW-6): only these need read_warning_rules().
+
+        DW-9B (G2): a 'module_wp' rule too, for the mixed-wattage warning. So it is held to
+        the same "reads only hand-entered lines" rule (validate_formula_rules()), which
+        keeps the BOQ view and the design groups saying what the picker says."""
+        return (self.clamp_at_zero or bool(self.warning_check)
+                or self.site_factor == SITE_FACTOR_MODULE_WP)
 
     def dependency_ids(self):
         """Every item this rule reads: item drivers, group members, the gate group and (DW-6)
@@ -191,12 +197,23 @@ class RuleWarning:
     """One warning a rule raised on one sheet: facts only, worded by warning_text().
 
     `modules` is the rule's driver sum (for INC 2P: the formula's INC 2P module count);
-    `structure_modules` is what the cross-check lines hold (None for a below-0 warning)."""
-    kind: str                      # WARNING_BELOW_ZERO, WARNING_CROSS_CHECK or WARNING_NO_STRUCTURES
+    `structure_modules` is what the cross-check lines hold (None for a below-0 warning).
+    DW-9B: `wattages` and `default_wp` are the mixed-wattage warning's facts (G2)."""
+    kind: str                      # WARNING_BELOW_ZERO, WARNING_CROSS_CHECK, WARNING_NO_STRUCTURES or WARNING_MIXED_WATTAGE
     code: str                      # The target item's code, e.g. OPX-203
     check: str                     # The rule's warning_check ('' for a plain clamp)
     modules: Decimal
     structure_modules: Decimal | None = None
+    wattages: tuple = ()           # DW-9B: the site's module wattages, None for "not recorded" (site_module_wp's third element)
+    default_wp: int | None = None  # DW-9B: the default wattage the rule used instead
+
+
+@dataclass(frozen=True)
+class ModuleWattages:
+    """DW-9B: what the mixed-wattage test needs besides the sheet: each module item's
+    wattage (None for OPX-001) and the Head's default. RuleSet carries the same two."""
+    module_wp: Mapping
+    default: int = DEFAULT_MODULE_WP_FALLBACK
 
 
 def _signed(value):
@@ -205,11 +222,28 @@ def _signed(value):
     return '−' + text[1:] if text.startswith('-') else text
 
 
-def warning_text(kind, code, check, modules, structure_modules=None):
+def mixed_wattage_text(wattages, default_wp):
+    """DW-9B (G2): the mixed-wattage sentence, from the site's wattages (None = a line with
+    no wattage recorded, OPX-001) and the default the INC rules used. Pure; a design-group
+    snapshot stores the two facts and is worded by this function when shown."""
+    numbers = [str(wp) for wp in wattages if wp is not None]
+    listed = f"{', '.join(numbers)} Wp" if numbers else ''
+    if any(wp is None for wp in wattages):
+        listed = f'{listed}, wattage not recorded' if listed else 'wattage not recorded'
+    return (f'This site mixes module wattages ({listed}). INC 2P, INC Tin Shade and INC '
+            f'Ballast use the default {default_wp} Wp; per-wattage figures aren\'t built '
+            f'yet. Work each out per wattage and override the line with a note.')
+
+
+def warning_text(kind, code, check, modules, structure_modules=None, wattages=(),
+                 default_wp=None):
     """The sentence for one warning (rulings DW-R12 (a)/(b), I3, I4, DW-6 answer 1). Pure.
 
     Takes the facts rather than a RuleWarning so a design-group snapshot, which stores them
-    as plain values, is worded by exactly this function."""
+    as plain values, is worded by exactly this function. DW-9B: the mixed-wattage warning
+    is worded the same whichever INC rule raised it."""
+    if kind == WARNING_MIXED_WATTAGE:
+        return mixed_wattage_text(wattages, default_wp)
     if check == CHECK_INC_2P:
         if kind == WARNING_BELOW_ZERO:
             return (f'INC 2P works out below 0 ({_signed(modules)} modules); set to 0. Check '
@@ -229,7 +263,7 @@ def warning_text(kind, code, check, modules, structure_modules=None):
 def rule_warning_text(warning):
     """warning_text() for a RuleWarning."""
     return warning_text(warning.kind, warning.code, warning.check, warning.modules,
-                        warning.structure_modules)
+                        warning.structure_modules, warning.wattages, warning.default_wp)
 
 
 def _driver_sum(drivers, values):
@@ -244,8 +278,12 @@ def _driver_sum(drivers, values):
     return total
 
 
-def rule_warnings(rule, values):
+def rule_warnings(rule, values, wattages=None):
     """The warnings `rule` raises on a sheet, as RuleWarnings. Pure: no query.
+
+    `wattages` (DW-9B, a ModuleWattages) is read only by a 'module_wp' rule; evaluate()
+    passes the RuleSet's, sheet_warnings() the one read_module_wattages() read. Without it
+    no mixed-wattage warning is raised.
 
     THE ONE PLACE A WARNING IS DECIDED. evaluate() calls it for each rule as it works the
     rule out, and sheet_warnings() calls it for the BOQ view and the design groups, which
@@ -262,6 +300,11 @@ def rule_warnings(rule, values):
       * inc_2p_structures: the driver sum differs from what the check lines hold. Nothing
         when both are 0. When the check lines hold nothing, the "no 2P structure lines"
         wording (Zuber, DW-6 answer 1).
+      * DW-9B (G2) mixed wattage: a 'module_wp' rule on a site site_module_wp() calls
+        'mixed' (DW-6's definition, G1), raised by each such rule so each INC line says
+        why it needs a hand figure (Zuber, DW-9B Q3). Only when the driver sum is above 0:
+        at 0 (or clamped below it) the figure is 0 whatever the wattage, so there is
+        nothing to work out per wattage.
     """
     if not rule.raises_warnings:
         return ()
@@ -278,7 +321,29 @@ def rule_warnings(rule, values):
                 kind = WARNING_NO_STRUCTURES if held == 0 else WARNING_CROSS_CHECK
                 warnings.append(RuleWarning(kind, rule.target_code, rule.warning_check,
                                             modules, held))
+        if (rule.site_factor == SITE_FACTOR_MODULE_WP and wattages is not None
+                and modules > 0):
+            wp, how, listed = site_module_wp(values, wattages.module_wp, wattages.default)
+            if how == 'mixed':
+                warnings.append(RuleWarning(WARNING_MIXED_WATTAGE, rule.target_code,
+                                            rule.warning_check, modules,
+                                            wattages=listed, default_wp=wp))
     return tuple(warnings)
+
+
+def split_mixed(warnings):
+    """DW-9B (Q3): (the other warnings, the first mixed-wattage warning or None).
+
+    Each INC rule raises the mixed-wattage warning, which is right beside each INC line
+    (picker, correction screen, QC panel) but would read three times in a list per site;
+    the BOQ view and the design groups show it ONCE per site through this. Pure."""
+    others, mixed = [], None
+    for warning in warnings:
+        if warning.kind == WARNING_MIXED_WATTAGE:
+            mixed = mixed or warning
+        else:
+            others.append(warning)
+    return others, mixed
 
 
 def site_module_wp(values, module_wp, default):
@@ -488,6 +553,8 @@ def evaluate(quantities, rules, overrides=None):
     results = {}
     codes, units = rules.codes, rules.units
     position = {rule.target_id: i for i, rule in enumerate(rules.rules)}
+    # DW-9B (G2): the same wattages _compute() works the 'module_wp' rules out with.
+    wattages = ModuleWattages(rules.module_wp, rules.default_module_wp)
 
     for rule in rules.rules:
         needed = rule.dependency_ids()
@@ -503,7 +570,7 @@ def evaluate(quantities, rules, overrides=None):
                                                           set(results), rules)
         # DW-6: decided from the drivers alone (rule_warnings()), so an override of this
         # item suppresses neither warning (DW-R12 (d)).
-        warnings = rule_warnings(rule, values)
+        warnings = rule_warnings(rule, values, wattages)
 
         # The chain: computed items this rule reads, and everything they rest on in turn,
         # listed in evaluation order.
@@ -1406,26 +1473,28 @@ def read_warning_rules(project_type):
     from .models import BOQFormulaDriver
     # One row per driver, or per member for a group driver (a LEFT JOIN through the group's
     # members; an item driver's member column is NULL). Same terms as load_rules(), plus
-    # "can raise a warning".
+    # "can raise a warning" (RuleSpec.raises_warnings; DW-9B adds the 'module_wp' rules,
+    # for the mixed-wattage warning).
     rows = (BOQFormulaDriver.objects
             .filter(rule__is_active=True, rule__target__is_active=True,
                     rule__target__project_type=project_type)
-            .filter(Q(rule__clamp_at_zero=True) | ~Q(rule__warning_check=''))
+            .filter(Q(rule__clamp_at_zero=True) | ~Q(rule__warning_check='')
+                    | Q(rule__site_factor=SITE_FACTOR_MODULE_WP))
             .values_list('rule_id', 'rule__target_id', 'rule__target__code',
-                         'rule__clamp_at_zero', 'rule__warning_check',
+                         'rule__clamp_at_zero', 'rule__warning_check', 'rule__site_factor',
                          'pk', 'role', 'weight', 'item_id', 'group_id', 'group__members__item')
             .order_by('rule__target__code', 'rule_id', 'pk'))
     rules, drivers = {}, {}
-    for (rule_id, target_id, code, clamp, check,
+    for (rule_id, target_id, code, clamp, check, factor,
          driver_id, role, weight, item_id, group_id, member_id) in rows:
-        rules.setdefault(rule_id, (target_id, code, clamp, check))
+        rules.setdefault(rule_id, (target_id, code, clamp, check, factor))
         driver = drivers.setdefault((rule_id, driver_id),
                                     {'role': role, 'weight': weight, 'item_id': item_id,
                                      'group_id': group_id, 'members': []})
         if member_id is not None:
             driver['members'].append(member_id)
     specs = []
-    for rule_id, (target_id, code, clamp, check) in rules.items():
+    for rule_id, (target_id, code, clamp, check, factor) in rules.items():
         summed, checks = [], []
         for (owner, _pk), d in drivers.items():
             if owner != rule_id:
@@ -1436,15 +1505,95 @@ def read_warning_rules(project_type):
         specs.append(RuleSpec(rule_id=rule_id, target_id=target_id, summary='',
                               drivers=tuple(summed), clamp_at_zero=clamp,
                               warning_check=check, check_drivers=tuple(checks),
-                              target_code=code))
+                              site_factor=factor, target_code=code))
     return specs
 
 
-def sheet_warnings(specs, quantities):
+def read_module_wattages(specs, project_type):
+    """DW-9B (G2): the ModuleWattages the mixed-wattage warning needs, for the screens that
+    read the rules through read_warning_rules(). ONE query, and none (None returned) when
+    no spec is a 'module_wp' rule, so a screen pays for it only once such a rule is loaded.
+
+    Every module item of the type, retired ones included (OPX-001 still counts as the
+    default, G1), with the Head's default riding on the same rows as a subquery, as it
+    does on load_rules()'s rule query."""
+    if not any(spec.site_factor == SITE_FACTOR_MODULE_WP for spec in specs):
+        return None
+    # Lazy import: models.py imports this module, so importing models at the top would be
+    # circular.
+    from django.db.models import Subquery
+    from .models import BOQItemMaster, DesignSettings
+    rows = list(BOQItemMaster.objects
+                .filter(is_module=True, project_type=project_type)
+                .annotate(default_wp=Subquery(DesignSettings.objects.filter(pk=1)
+                                              .values('default_module_wp')[:1]))
+                .values_list('pk', 'module_wp', 'default_wp'))
+    default = next((d for _pk, _wp, d in rows if d), None) or DEFAULT_MODULE_WP_FALLBACK
+    return ModuleWattages({pk: wp for pk, wp, _d in rows}, default)
+
+
+def sheet_warnings(specs, quantities, wattages=None):
     """[RuleWarning] for one sheet: `quantities` maps item id -> quantity (lines summed per
-    item; a blank counts as nothing). Pure: no query. In the specs' (target code) order."""
+    item; a blank counts as nothing). Pure: no query. In the specs' (target code) order.
+
+    DW-9B: `wattages` is read_module_wattages()'s answer; without it no mixed-wattage
+    warning is raised."""
     values = {item_id: Decimal(q) for item_id, q in quantities.items() if q is not None}
-    return [w for spec in specs for w in rule_warnings(spec, values)]
+    return [w for spec in specs for w in rule_warnings(spec, values, wattages)]
+
+
+def mixed_wattage_calculated_lines(boq):
+    """DW-9B (G3): the codes of the lines Mark complete still refuses on a mixed-wattage
+    site — each line of a 'module_wp' rule's item that the rule still writes (calculated,
+    not overridden). [] when the site is not mixed, and for no BOQ. ONE query.
+
+    "Mixed" is DW-6's definition (site_module_wp(), G1) over the SAVED module lines with a
+    quantity above 0, an OPX-001 line counting as the default. A Remove is an override to 0
+    (DW-3), so it counts as overridden; an override set by QC or the Head counts as much as
+    the designer's. A calculated item with no line (D1) is not checked: there is nothing
+    on the BOQ to be wrong. An item on 2+ lines is not checked either: the rule does not
+    write such lines and the sheet total is used as a hand figure (Q9, A3), exactly as an
+    override is.
+
+    Which rules: every active rule whose site_factor is 'module_wp' (Zuber, DW-9B Q2), so
+    INC 2P, INC Tin Shade and INC Ballast today, and nothing before the rules are loaded.
+    """
+    if boq is None:
+        return []
+    # Lazy import: models.py imports this module, so importing models at the top would be
+    # circular.
+    from django.db.models import Exists, OuterRef, Q, Subquery
+    from .models import BOQFormulaRule, BOQLineOverride, DesignSettings
+    # The module lines and the wattage-rule lines of this BOQ, each with whether a wattage
+    # rule computes its item, whether it is overridden, and the default wattage: one read.
+    rows = list(
+        boq.items.filter(item_master__isnull=False)
+        .annotate(
+            wattage_rule=Exists(BOQFormulaRule.objects.filter(
+                target=OuterRef('item_master'), is_active=True, target__is_active=True,
+                site_factor=SITE_FACTOR_MODULE_WP)),
+            overridden=Exists(BOQLineOverride.objects.filter(line=OuterRef('pk'))),
+            default_wp=Subquery(DesignSettings.objects.filter(pk=1)
+                                .values('default_module_wp')[:1]))
+        .filter(Q(item_master__is_module=True) | Q(wattage_rule=True))
+        .values_list('item_master_id', 'item_master__code', 'item_master__is_module',
+                     'item_master__module_wp', 'boq_quantity', 'wattage_rule', 'overridden',
+                     'default_wp'))
+    if not rows:
+        return []
+    default = rows[0][7] or DEFAULT_MODULE_WP_FALLBACK
+    values, module_wp, lines_of = {}, {}, {}
+    for item_id, code, is_module, wp, quantity, wattage_rule, overridden, _d in rows:
+        if is_module:
+            module_wp[item_id] = wp
+            if quantity is not None:
+                values[item_id] = values.get(item_id, ZERO) + quantity
+        if wattage_rule:
+            lines_of.setdefault((code, item_id), []).append(overridden)
+    if site_module_wp(values, module_wp, default)[1] != 'mixed':
+        return []
+    return sorted(code for (code, _item_id), flags in lines_of.items()
+                  if len(flags) == 1 and not flags[0])
 
 
 def formula_view(boq, project_type):

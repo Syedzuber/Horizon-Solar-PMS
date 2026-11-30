@@ -198,7 +198,9 @@ EXAMPLES = [
     ('R21a', {'OPX-218': 3}, '3'), ('R21b', {'OPX-218': 3}, '3'),
     ('R22',  {'OPX-218': 3}, '6'), ('R23', {'OPX-218': 3}, '3'),
     ('R24',  {'OPX-038': 3}, '1.92'),
-    ('R25',  {'OPX-037': 1}, '0.62'),
+    # DW-9B (DW-R17): R24/R25 are the number on the line x module Wp / 1000; this catalogue
+    # marks no item as a module, so the wattage is the default (640): Ballast 0.62 -> 0.64.
+    ('R25',  {'OPX-037': 1}, '0.64'),
     # DW-6: (100 modules - 10 Tin Shade) x 640 Wp / 1000. This catalogue marks no item as a
     # module, so the wattage is the default (640); tests_dw6_inc2p covers the wattage rules.
     ('INC2P', {'OPX-001': 100, 'OPX-038': 10}, '57.6'),
@@ -253,7 +255,8 @@ class RuleExampleTests(B2cBase):
 
     def test_r24_and_r25_have_no_floor(self):
         result = self.calc({'OPX-038': 1, 'OPX-037': 1})
-        self.assertEqual((result['R24'], result['R25']), (D('0.64'), D('0.62')))
+        # DW-9B: 1 x 640 / 1000 each (R25 was 0.62).
+        self.assertEqual((result['R24'], result['R25']), (D('0.64'), D('0.64')))
 
     def test_g3_at_least_1_only_when_the_driver_is_above_0(self):
         self.assertEqual(self.calc({'OPX-130': 1})['R2a'], D('1'))
@@ -308,7 +311,8 @@ class LoaderTests(B2cBase):
         self.assertIn('DRY RUN', out)
         # DW-5: six groups — the DW-5 file adds "all modules". DW-6: 40 rules — the DW-6
         # file (now the default) adds INC2P.
-        self.assertIn('Summary: rules create 40; groups create 6', out)
+        # DW-9B: seven groups - the DW-9B file adds "all structures".
+        self.assertIn('Summary: rules create 40; groups create 7', out)
         self.assertEqual(_rows(), ([], [], [], []))
 
     def test_every_rule_in_the_file_is_active_including_r24_and_r25(self):
@@ -325,7 +329,7 @@ class LoaderTests(B2cBase):
         self.assertEqual(BOQFormulaRule.objects.filter(is_active=True).count(), len(on))
         self.assertFalse(BOQFormulaRule.objects.filter(is_active=False).exists())
         self.assertEqual(BOQFormulaDriver.objects.count(), sum(len(r['drivers']) for r in on))
-        self.assertEqual(BOQItemGroup.objects.count(), 6)   # DW-5: + "all modules"
+        self.assertEqual(BOQItemGroup.objects.count(), 7)   # DW-5: + "all modules"; DW-9B: + "all structures"
         self.assertEqual(BOQItemGroupMember.objects.count(),
                          sum(len(g['members']) for g in data['groups']))
         _groups, parsed = parse_rules(DEFAULT_FILE.read_bytes())
@@ -337,7 +341,7 @@ class LoaderTests(B2cBase):
                     self.assertEqual(_db_definition(rule), _file_definition(entry))
                 else:
                     self.assertIsNone(rule)
-        self.assertIn('Written: 6 group create, 40 create', out)   # DW-5: + "all modules"; DW-6: + INC2P
+        self.assertIn('Written: 7 group create, 40 create', out)   # DW-5: + "all modules"; DW-6: + INC2P; DW-9B: + "all structures"
         self.assertEqual(ActivityLog.objects.filter(
             action_code='boq_formula_rules_loaded').count(), 1)
 
@@ -350,7 +354,7 @@ class LoaderTests(B2cBase):
                   if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))]
         self.assertEqual(writes, [])
         self.assertEqual((_rows(), ActivityLog.objects.count()), (before, logs))
-        self.assertIn('Summary: rules same 40; groups same 6', out)   # DW-5: + "all modules"; DW-6: + INC2P
+        self.assertIn('Summary: rules same 40; groups same 7', out)   # DW-5: + "all modules"; DW-6: + INC2P; DW-9B: + "all structures"
         self.assertIn('Written: nothing (the database already matches the file)', out)
 
     def _refused(self, data=None, contains=''):

@@ -1258,13 +1258,26 @@ BOQ_GAP_NO_BOARD = 'no_dcdb_acdb_accb'
 MODULE_GROUP_NAME = 'all modules'
 BOQ_GAP_NO_MODULE = 'no_module'
 
+#: DW-9B (ruling DW-R16, amended): the 33 MMS structure items (OPX-023..038, OPX-220..236),
+#: a CLOSED group in the rules file that no formula rule reads. Until the DW-9B file is
+#: loaded the group is missing and the test below is dropped (DW-1 Q7), like any other.
+STRUCTURE_GROUP_NAME = 'all structures'
+BOQ_GAP_NO_STRUCTURE = 'no_structure'
+
 BOQ_MINIMUM_CONTENT = (
     # DW-5 (M6): first, because modules are what a BOQ is for. Replaces OPX-001's mandatory
     # flag: any module line with a quantity passes, whatever its wattage.
     (BOQ_GAP_NO_MODULE,   (MODULE_GROUP_NAME,),       False),
     ('no_inverter',       ('all inverters',),         False),
     (BOQ_GAP_NO_BOARD,    ('all DCDBs', 'all ACDBs'), True),
+    # DW-9B (S1): any structure line with a quantity above 0, whichever of the 33 it is.
+    (BOQ_GAP_NO_STRUCTURE, (STRUCTURE_GROUP_NAME,),   False),
 )
+
+#: DW-9B (G3): Mark complete's other refusal on a mixed-wattage site, while an INC line is
+#: still calculated (boq_formulas.mixed_wattage_calculated_lines()). Not a minimum-content
+#: test: it is checked at Mark complete only (Zuber, DW-9B Q2) and never on a group screen.
+BOQ_GAP_MIXED_WATTAGE_INC = 'mixed_wattage_inc'
 
 #: How each gap key is worded, on the refusal, the group screen and the Summary sheet alike
 #: (Zuber, DW-1 Q5). "With a quantity" because a line with a blank or 0 quantity does not
@@ -1274,6 +1287,11 @@ BOQ_GAP_WORDS = {
     'no_module':         'no module line with a quantity',
     'no_inverter':       'no inverter line with a quantity',
     'no_dcdb_acdb_accb': 'no DCDB, ACDB or ACCB line with a quantity',
+    # DW-9B (Q1): "MMS" because the 33 items are the catalogue's MMS category.
+    'no_structure':      'no structure line (MMS) with a quantity',
+    # DW-9B (G3, Q2): its own sentence in the refusal, followed by the lines it names.
+    'mixed_wattage_inc': 'Mixed module wattages: override each INC line with its '
+                         'per-wattage figure',
 }
 
 #: The sets of missing group names already logged by this process, so the warning is

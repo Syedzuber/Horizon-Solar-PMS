@@ -53,7 +53,12 @@ from openpyxl.styles import Alignment, Font
 from .accb import ACCB_CONFIGURED_CODE
 # DW-6: the formula rules' warnings, read in one query and decided by the engine's own
 # function (rule_warnings, through sheet_warnings), so a group says what the picker says.
-from .boq_formulas import read_warning_rules, sheet_warnings, warning_text
+# DW-9B (G2): the mixed-wattage warning, read with the module wattages (+1 query once a
+# wattage rule is loaded) and kept once per site.
+from .boq_formulas import (
+    mixed_wattage_text, read_module_wattages, read_warning_rules, sheet_warnings,
+    split_mixed, warning_text,
+)
 from .design_views import aggregate_group_boq
 from .design_nav import DesignNav  # DW-8: "← My queue" on the group screens
 from .models import (
@@ -277,31 +282,39 @@ def _content_gaps(counted_codes, agg):
 
 
 def _rule_warnings(counted_codes, agg):
-    """DW-6 (I5): [{'site', 'code', 'check', 'kind', 'modules', 'structure_modules'}] for
+    """DW-6 (I5): ([{'site', 'code', 'check', 'kind', 'modules', 'structure_modules'}] for
     each formula-rule warning on a counted site (INC 2P below 0, or its cross-check), in
-    member order then the rules' target-code order.
+    member order then the rules' target-code order; DW-9B (G2): [{'site', 'wattages',
+    'default_wp'}], the mixed-wattage warning ONCE per counted site that mixes wattages
+    (Zuber, DW-9B Q3), although each INC rule raises it).
 
     FROM THE LINES aggregate_group_boq() ALREADY LOADED, like _content_gaps(): its catalogue
     `contributions` are the lines with a quantity above 0, and a blank or 0 line adds
-    nothing to a driver sum anyway. The rules cost ONE query (read_warning_rules), and none
-    when nothing is counted: never a query per site or per line.
+    nothing to a driver sum anyway. The rules cost ONE query (read_warning_rules), plus one
+    for the module wattages once a wattage rule is loaded (DW-9B), and none when nothing is
+    counted: never a query per site or per line.
     """
     if not counted_codes:
-        return []
+        return [], []
     specs = read_warning_rules('OPEX')
     if not specs:
-        return []
+        return [], []
+    wattages = read_module_wattages(specs, 'OPEX')
     quantities = {code: {} for code in counted_codes}
     for line in agg['lines']:
         for site, qty in line['contributions']:
             per_item = quantities.setdefault(site, {})
             per_item[line['item_master']] = per_item.get(line['item_master'], Decimal('0')) + qty
-    out = []
+    out, mixed_out = [], []
     for code in counted_codes:
-        for w in sheet_warnings(specs, quantities[code]):
+        others, mixed = split_mixed(sheet_warnings(specs, quantities[code], wattages))
+        for w in others:
             out.append({'site': code, 'code': w.code, 'check': w.check, 'kind': w.kind,
                         'modules': w.modules, 'structure_modules': w.structure_modules})
-    return out
+        if mixed is not None:
+            mixed_out.append({'site': code, 'wattages': list(mixed.wattages),
+                              'default_wp': mixed.default_wp})
+    return out, mixed_out
 
 
 def consolidate(member_rows):
@@ -387,6 +400,7 @@ def consolidate(member_rows):
         accb['code'] = ACCB_CONFIGURED_CODE
 
     counted_codes = [r['code'] for r in member_rows if r['counted']]
+    rule_warnings, mixed_wattages = _rule_warnings(counted_codes, agg)
     return {
         'lines':          agg['lines'],
         'accb_lines':     agg['accb_lines'],
@@ -396,7 +410,8 @@ def consolidate(member_rows):
         'blanks':         blanks,
         'unit_warnings':  unit_warnings,
         'content_gaps':   _content_gaps(counted_codes, agg),
-        'rule_warnings':  _rule_warnings(counted_codes, agg),
+        'rule_warnings':  rule_warnings,
+        'mixed_wattages': mixed_wattages,       # DW-9B (G2)
     }
 
 
@@ -411,17 +426,22 @@ def consolidate(member_rows):
 #: 3 — DW-6 (I5): adds `rule_warnings`, the formula rules' warnings per counted site, stored
 #: as facts (numbers and kinds) and worded when shown. Versions 1 and 2 predate them, so they
 #: are read as having none and open exactly as before.
-GROUP_BOQ_DATA_VERSION = 3
+#: 4 — DW-9B (S2): `content_gaps` may now hold 'no_structure' (a version-3 snapshot was never
+#: checked for it), and `mixed_wattages` is added: the mixed-wattage warning per counted
+#: site, stored as facts (the wattages and the default) and worded when shown. Versions 1-3
+#: are read as having none and open exactly as before.
+GROUP_BOQ_DATA_VERSION = 4
 
 #: Every version hydrate() can read. Each older one is named here and handled explicitly in
 #: hydrate(), never guessed at (Zuber A1).
-GROUP_BOQ_DATA_READABLE = (1, 2, 3)
+GROUP_BOQ_DATA_READABLE = (1, 2, 3, 4)
 
 #: Every key group_boq_data() writes, per level. NO PRICES (S1): a snapshot stores these and
 #: nothing else. tests_design_boq_group_snapshots pins this list by hand.
 GROUP_BOQ_DATA_KEYS = {
     'top':          ('version', 'group_name', 'sites', 'lines', 'accb_lines', 'unlinked',
-                     'blanks', 'unit_warnings', 'content_gaps', 'rule_warnings'),
+                     'blanks', 'unit_warnings', 'content_gaps', 'rule_warnings',
+                     'mixed_wattages'),
     'site':         ('id', 'code', 'name', 'tender', 'designer', 'status', 'counted'),
     'line':         ('code', 'description', 'unit', 'site_count', 'total', 'retired', 'per_site'),
     'accb':         ('config_key', 'description', 'unit', 'site_count', 'total', 'retired',
@@ -433,6 +453,9 @@ GROUP_BOQ_DATA_KEYS = {
     'content_gap':  ('site', 'gaps'),
     # DW-6: the facts of one rule warning, worded by boq_formulas.warning_text() when shown.
     'rule_warning': ('site', 'code', 'check', 'kind', 'modules', 'structure_modules'),
+    # DW-9B: the site's wattages (None = not recorded) and the default the INC rules used,
+    # worded by boq_formulas.mixed_wattage_text() when shown.
+    'mixed_wattage': ('site', 'wattages', 'default_wp'),
 }
 
 #: What group_boq_data() reads from consolidate() and _member_rows(), per level. With
@@ -442,7 +465,7 @@ GROUP_BOQ_DATA_KEYS = {
 #: in group_boq_data() and pinned by the round-trip test instead.
 GROUP_BOQ_KEYS_READ = {
     'boq':          {'lines', 'accb_lines', 'unlinked', 'blanks', 'unit_warnings',
-                     'content_gaps', 'rule_warnings'},
+                     'content_gaps', 'rule_warnings', 'mixed_wattages'},
     'line':         {'item_master__code', 'item_master__description', 'item_master__unit',
                      'site_count', 'total_quantity', 'retired', 'per_site_list'},
     'accb':         {'config_key', 'description', 'unit', 'site_count', 'total_quantity',
@@ -451,6 +474,7 @@ GROUP_BOQ_KEYS_READ = {
     'unit_warning': {'site', 'code', 'quantity', 'line_unit', 'catalogue_unit', 'reasons'},
     'content_gap':  {'site', 'gaps'},
     'rule_warning': {'site', 'code', 'check', 'kind', 'modules', 'structure_modules'},
+    'mixed_wattage': {'site', 'wattages', 'default_wp'},
     'member_row':   {'project', 'code', 'tender', 'designer', 'status', 'counted'},
 }
 
@@ -469,6 +493,7 @@ GROUP_BOQ_KEYS_IGNORED = {
     'unit_warning': {},
     'content_gap':  {},
     'rule_warning': {},
+    'mixed_wattage': {},
     'member_row': {'membership': 'live only: the Sites tab Remove button'},
 }
 
@@ -565,6 +590,12 @@ def group_boq_data(group_name, member_rows, boq):
             'modules':           _canon(w['modules']),
             'structure_modules': _canon(w['structure_modules']),
         } for w in boq['rule_warnings']],
+        # DW-9B: wattages are whole numbers or None, so they are stored as they are.
+        'mixed_wattages': [{
+            'site':       m['site'],
+            'wattages':   list(m['wattages']),
+            'default_wp': m['default_wp'],
+        } for m in boq['mixed_wattages']],
     }
 
 
@@ -644,6 +675,10 @@ def hydrate(data):
                               [dict(w, modules=_dec(w['modules']),
                                     structure_modules=_dec(w['structure_modules']))
                                for w in data['rule_warnings']]),
+            # DW-9B: versions 1-3 predate the mixed-wattage warning and show none.
+            'mixed_wattages': ([] if data['version'] < 4 else
+                               [dict(m, wattages=list(m['wattages']))
+                                for m in data['mixed_wattages']]),
         },
     }
 
@@ -1387,6 +1422,10 @@ def warning_lines(boq):
         lines.append(f"{w['site']} {w['code']}: "
                      + warning_text(w['kind'], w['code'], w['check'], w['modules'],
                                     w['structure_modules']))
+    # DW-9B (G2): one line per counted site that mixes module wattages, with no item code:
+    # it is about the whole site (Zuber, DW-9B Q3).
+    for m in boq['mixed_wattages']:
+        lines.append(f"{m['site']}: " + mixed_wattage_text(m['wattages'], m['default_wp']))
     return lines
 
 
