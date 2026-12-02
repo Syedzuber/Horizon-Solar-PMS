@@ -28,6 +28,7 @@ from io import StringIO
 from django.core.management import call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from .site_dashboard import QUIET_DAYS, build_site_cards
 from .tests_report_foundations import DAY, B2bFixture, ist
@@ -178,7 +179,10 @@ class ActiveSitesPageTests(B2bPages):
         self._log(old, self.pm, ist(LONG_AGO, 9))
         never = self._activated()                               # edge case 4
         recent = self._site()
-        self._log(recent, self.pm, ist(DAY, 9))
+        # Gone quiet is "as of now" (the real IST day), not as of DAY: activity on DAY itself
+        # aged past QUIET_DAYS on 2 Dec 2026 and this site turned quiet (found in DW-12).
+        # Yesterday, relative to the real day, keeps it recent whenever the suite runs.
+        self._log(recent, self.pm, ist(timezone.localdate() - timedelta(days=1), 9))
         self._activated(status='Draft')                          # Drafts are left out
         cards = build_site_cards(self.ceo.user)
         expected = {c.code: c.quiet_days for c in cards
@@ -194,8 +198,15 @@ class ActiveSitesPageTests(B2bPages):
         # Edge case 6 (on screen): rows past the first 25 / 30 sit in <details> with no
         # `open`, so a print with them closed is collapsed. The printed look is manual.
         # Five minutes apart: 27 same-second rows by one person would be a bulk action.
+        # Each of the 27 also gets a row yesterday (relative to the real day), so none of
+        # them is in Gone quiet, which is "as of now": with DAY's row alone they aged past
+        # QUIET_DAYS on 2 Dec 2026 and joined the 32 below (found in DW-12). Yesterday is
+        # outside DAY, so the Most active table for DAY is unchanged.
+        yesterday = timezone.localdate() - timedelta(days=1)
         for i in range(27):
-            self._log(self._site(), self.pm, ist(DAY, 8) + timedelta(minutes=5 * i))
+            site = self._site()
+            self._log(site, self.pm, ist(DAY, 8) + timedelta(minutes=5 * i))
+            self._log(site, self.pm, ist(yesterday, 8) + timedelta(minutes=5 * i))
         for _ in range(32):
             self._activated()
         html = self._get(SITES_URL)
