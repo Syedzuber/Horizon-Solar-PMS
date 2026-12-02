@@ -6,8 +6,10 @@ load_formula_rules — make the BOQ formula rules match the rules file (B-2c, 24
     python manage.py load_formula_rules --deactivate R15      # dry run of a switch-off
     python manage.py load_formula_rules --deactivate R15 --apply
 
-THE FILE IS THE SOURCE OF TRUTH (Zuber, B-2c Q6). projects/data/dw11_formula_rules_30nov.json
-(DW-11: the DW-9B file with R1, the earthing cable, counting the ESE lightning arrester
+THE FILE IS THE SOURCE OF TRUTH (Zuber, B-2c Q6). projects/data/dw12_formula_rules_2dec.json
+(DW-12: the DW-11 file with R11, the epoxy insulators OPX-174, equal to the metres on the GI
+earthing strip OPX-168, one per metre, ruling DW-R21; DW-11 was the DW-9B file with R1, the
+earthing cable, counting the ESE lightning arrester
 OPX-176 only, ruling DW-R20; DW-9B was the DW-6 file with R24/R25 at the site's module
 wattage, ruling DW-R17, and the
 closed group "all structures" that Mark complete reads, DW-R16; DW-6 was the DW-5 file plus
@@ -94,11 +96,14 @@ from projects.models import (
 from ._demo_support import print_db_banner
 from .seed_formula_demo import DEMO_GROUP_PREFIX, DEMO_SUMMARY_PREFIX
 
-# DW-11 (E1): the DW-11 file, which is DW-9B's with R1 (earthing cable) driven by the ESE
-# lightning arrester OPX-176 alone (ruling DW-R20). The B-2c, DW-5, DW-6 and DW-9B files stay
-# for the record. Loading an older one with --file is not refused (Zuber, DW-9B Q5): its dry
-# run lists the rules it would replace or switch back on, and the operator decides.
-DEFAULT_FILE = Path(settings.BASE_DIR) / 'projects' / 'data' / 'dw11_formula_rules_30nov.json'
+# DW-12 (T1): the DW-12 file, which is DW-11's with R11 (epoxy insulators, OPX-174) equal to
+# the metres on the GI earthing strip OPX-168, one per metre, rounded up (ruling DW-R21; it
+# was 40% of the strip / 1.5). DW-11's file was DW-9B's with R1 (earthing cable) driven by the
+# ESE lightning arrester OPX-176 alone (ruling DW-R20). The B-2c, DW-5, DW-6, DW-9B and DW-11
+# files stay for the record. Loading an older one with --file is not refused (Zuber, DW-9B
+# Q5): its dry run lists the rules it would replace or switch back on, and the operator
+# decides.
+DEFAULT_FILE = Path(settings.BASE_DIR) / 'projects' / 'data' / 'dw12_formula_rules_2dec.json'
 
 ACTOR = 'load_formula_rules (system)'
 LOADED_ACTION_CODE = 'boq_formula_rules_loaded'
@@ -677,7 +682,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--file', default=str(DEFAULT_FILE),
-                            help='The rules file (default: the DW-11 file in projects/data).')
+                            help='The rules file (default: the DW-12 file in projects/data).')
         parser.add_argument('--apply', action='store_true',
                             help='Write. Without it nothing is written.')
         parser.add_argument('--deactivate', action='append', metavar='KEY', default=[],

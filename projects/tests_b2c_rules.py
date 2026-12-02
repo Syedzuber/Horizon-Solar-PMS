@@ -5,7 +5,8 @@ formula_trial_report, the fix_tin_shade_ballast hook, the catalogue form and the
 What these tests pin:
 - every rule in projects/data/b2c_formula_rules_24nov.json against a worked example, loaded
   through the loader from THE REAL FILE (so editing the file is what a red check breaks),
-  including R11 74.66 -> 75, R20 with no inverter (4) and with an ACCB (not counted), R16 with
+  including R11 74.66 -> 75 (on the DW-11 file; DW-12 made R11 one per metre), R20 with no
+  inverter (4) and with an ACCB (not counted), R16 with
   a 40 mm flexible conduit (not counted), R24/R25 (no rounding, no floor) and the G3 floor;
 - the chains (R7, R14, R17, R22, R23) follow their source, also when it is overridden;
 - the loader: dry run writes nothing, --apply writes every rule, a second --apply writes
@@ -187,7 +188,9 @@ EXAMPLES = [
     ('R8',   {'OPX-218': 1, 'OPX-012': 2}, '15'),
     ('R9',   {'OPX-168': 281}, '141'),
     ('R10a', {'OPX-170': 3, 'OPX-171': 2}, '5'), ('R10b', {'OPX-170': 3, 'OPX-171': 2}, '5'),
-    ('R11',  {'OPX-168': 280}, '75'),
+    # DW-12 (DW-R21): one epoxy insulator per metre of strip, rounded up; 280.5 m -> 281
+    # (it was 280 x 0.4 / 1.5 = 74.66 -> 75; that rounding stays pinned on DW-11's file).
+    ('R11',  {'OPX-168': '280.5'}, '281'),
     ('R12',  {'OPX-001': 120}, '240'),
     ('R13',  {'OPX-218': 1, 'OPX-208': 1}, '2'),
     ('R14',  {'OPX-012': 2}, '10'),
@@ -224,6 +227,9 @@ class RuleExampleTests(B2cBase):
                 self.assertEqual(self.calc(sheet)[key], D(expected))
 
     def test_r11_74_66_rounds_up_to_75(self):
+        # Pins the DW-11 file's R11 (40% of the strip / 1.5), so it names that file: since
+        # DW-12 the default file makes R11 one per metre (tests_dw12_epoxy_insulators).
+        self.load('--apply', path=str(DEFAULT_FILE.parent / 'dw11_formula_rules_30nov.json'))
         self.assertEqual(self.calc({'OPX-168': 280})['R11'], D('75'))
 
     def test_r20_with_no_inverter_is_4(self):

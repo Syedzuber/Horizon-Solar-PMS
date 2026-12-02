@@ -14,8 +14,9 @@ DW-6's 25 anonymised real sheets; the explanation; the designer path (no line; a
 line removed on the next save, none before: no catch-up), the reviewer path (kept at 0);
 an override surviving; the loader on the production state (DW-9B loaded) and a second run.
 
-The figure tests load THE REAL FILE (DEFAULT_FILE) through the loader, so putting OPX-175
-back as a driver in it is what turns them red (the red check).
+The figure tests load THE REAL DW-11 FILE (DW11_FILE) through the loader, so putting OPX-175
+back as a driver in it is what turns them red (the red check). Since DW-12 the loader's
+default is DW-12's file, so every load here names DW-11's.
 """
 import json
 from decimal import Decimal
@@ -32,6 +33,10 @@ from .tests_dw6_inc2p import BASELINE_FILE
 D = Decimal
 
 DW9B_FILE = Path(DEFAULT_FILE).parent / 'dw9b_formula_rules_30nov.json'
+#: DW-12 moved the loader's default to its own file (R11, the epoxy insulators, equal to the
+#: earthing strip). These tests are about the DW-11 file, so they name it;
+#: tests_dw12_epoxy_insulators covers DW-12's.
+DW11_FILE = Path(DEFAULT_FILE).parent / 'dw11_formula_rules_30nov.json'
 
 #: The parsed-rules checksum of the DW-11 file: what the production dry run must print.
 DW11_CHECKSUM = 'fa3cb81e3d4a7cf28a395990dfb29f7db84d6becaf80d9417acfed0669c3022f'
@@ -40,11 +45,11 @@ SUMMARY = '5 m of earthing cable per ESE lightning arrester'
 LABEL = 'ESE lightning arresters (OPX-176)'
 
 
-def parsed(path=DEFAULT_FILE):
+def parsed(path=DW11_FILE):
     return parse_rules(Path(path).read_bytes())
 
 
-def file_rule(key, path=DEFAULT_FILE):
+def file_rule(key, path=DW11_FILE):
     return next(r for r in parsed(path)[1] if r['key'] == key)
 
 
@@ -54,9 +59,10 @@ def file_rule(key, path=DEFAULT_FILE):
 
 class FileTests(B2cBase):
 
-    def test_the_default_is_the_dw11_file(self):
-        self.assertEqual(Path(DEFAULT_FILE).name, 'dw11_formula_rules_30nov.json')
-        self.assertEqual(read_file(DEFAULT_FILE)[2], DW11_CHECKSUM)
+    def test_the_dw11_file_is_kept_and_its_checksum_is_unchanged(self):
+        # DW-12 (T2): the default moved on to DW-12's file; DW-11's stays for the record.
+        self.assertEqual(Path(DEFAULT_FILE).name, 'dw12_formula_rules_2dec.json')
+        self.assertEqual(read_file(DW11_FILE)[2], DW11_CHECKSUM)
 
     def test_it_is_the_dw9b_file_with_only_r1_changed(self):
         groups9, rules9 = parsed(DW9B_FILE)
@@ -98,7 +104,7 @@ class FigureTests(B2cBase):
 
     def setUp(self):
         super().setUp()
-        self.load('--apply')
+        self.load('--apply', path=str(DW11_FILE))
 
     def test_ese_only_is_as_before(self):
         for count, metres in ((1, '5'), (2, '10'), (10, '50')):
@@ -170,7 +176,7 @@ class UnchangedRulesTests(B2cBase):
 
         self.load('--apply', path=str(DW9B_FILE))
         before = run()
-        self.load('--apply')
+        self.load('--apply', path=str(DW11_FILE))
         after = run()
         compared, changed_figures = 0, 0
         for n, (old, new, sheet) in enumerate(zip(before, after, sheets)):
@@ -194,14 +200,14 @@ class UnchangedRulesTests(B2cBase):
 class PathTests(B2cBase):
 
     def test_designer_path_conventional_only_writes_no_line(self):
-        self.load('--apply')
+        self.load('--apply', path=str(DW11_FILE))
         self._login(self.designer)
         self.save({'OPX-175': 3})
         self.assertEqual(self.opx_qty('OPX-175'), D(3))
         self.assertEqual(self.opx_qty('OPX-089'), 'absent')
 
     def test_designer_path_adding_an_ese_arrester_adds_the_line(self):
-        self.load('--apply')
+        self.load('--apply', path=str(DW11_FILE))
         self._login(self.designer)
         self.save({'OPX-175': 3})
         self.save({'OPX-175': 3, 'OPX-176': 1})
@@ -212,13 +218,13 @@ class PathTests(B2cBase):
         self._login(self.designer)
         self.save({'OPX-175': 3})
         self.assertEqual(self.opx_qty('OPX-089'), D(15))      # DW-9B: 3 x 5
-        self.load('--apply')
+        self.load('--apply', path=str(DW11_FILE))
         self.assertEqual(self.opx_qty('OPX-089'), D(15))      # no catch-up sweep
         self.save({'OPX-175': 3})
         self.assertEqual(self.opx_qty('OPX-089'), 'absent')   # D1: removed on the next save
 
     def test_reviewer_path_keeps_the_line_at_0(self):
-        self.load('--apply')
+        self.load('--apply', path=str(DW11_FILE))
         review = self._review_site('FX-QC11')
         conventional = self._line('OPX-175', 3, site=review)
         self._line('OPX-089', 15, site=review)                # what DW-9B wrote
@@ -230,7 +236,7 @@ class PathTests(B2cBase):
         self.assertEqual(self.opx_qty('OPX-089', review), D(0))   # kept at 0 (Q4)
 
     def test_an_override_on_the_cable_line_survives(self):
-        self.load('--apply')
+        self.load('--apply', path=str(DW11_FILE))
         self._login(self.designer)
         self.save({'OPX-176': 2})
         line = BOQItem.objects.get(boq__project=self.site, item_master__code='OPX-089')
@@ -250,13 +256,13 @@ class LoaderTests(B2cBase):
 
     def test_the_production_plan_then_apply_then_nothing_to_do(self):
         self.load('--apply', path=str(DW9B_FILE))
-        dry = self.load()
+        dry = self.load(path=str(DW11_FILE))
         self.assertIn(f'checksum (parsed rules): {DW11_CHECKSUM}', dry)
         self.assertIn('Summary: rules replace 1, same 39; groups same 7', dry)
         self.assertIn(f'replace    R1    OPX-089  {SUMMARY}', dry)
-        applied = self.load('--apply')
+        applied = self.load('--apply', path=str(DW11_FILE))
         self.assertIn('Written: 1 replace', applied)
-        self.assertIn('Summary: rules same 40; groups same 7', self.load())
+        self.assertIn('Summary: rules same 40; groups same 7', self.load(path=str(DW11_FILE)))
         rule = (BOQFormulaRule.objects.filter(target__code='OPX-089', is_active=True)
                 .prefetch_related('drivers__item', 'drivers__group').get())
         self.assertEqual(_db_definition(rule), _file_definition(file_rule('R1')))

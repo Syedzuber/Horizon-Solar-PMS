@@ -80,9 +80,10 @@ def file_group(name, path=DW9B_FILE):
 
 class FileTests(B2cBase):
 
-    def test_the_default_has_moved_on_to_the_dw11_file(self):
-        # DW-11 (E1): the default is DW-11's file; DW-9B's stays for the record.
-        self.assertEqual(Path(DEFAULT_FILE).name, 'dw11_formula_rules_30nov.json')
+    def test_the_default_has_moved_on_to_the_dw12_file(self):
+        # DW-12 (T2): the default is DW-12's file (DW-11 moved it first); DW-9B's stays for
+        # the record.
+        self.assertEqual(Path(DEFAULT_FILE).name, 'dw12_formula_rules_2dec.json')
         self.assertTrue(DW9B_FILE.is_file())
 
     def test_it_is_the_dw6_file_with_r24_r25_and_all_structures(self):
