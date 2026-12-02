@@ -217,7 +217,12 @@ class DraftTests(ViewFixture):
 class FilterTests(ViewFixture):
 
     def setUp(self):
-        old = timezone.now() - timedelta(days=30)
+        # The quiet site was activated 30 days before the FROZEN today, not the real one.
+        # quiet_days() measures from the frozen localdate (9 Nov), so a real-clock
+        # timezone.now() - 30 made this site quiet only until about 3 Dec 2026; after that
+        # its activation lay after "today" and the quiet filter listed nothing.
+        old = timezone.make_aware(datetime.combine(FROZEN_TODAY - timedelta(days=30),
+                                                   datetime.min.time().replace(hour=10)))
         # behind: scheduled, last block three days late
         self.behind = self._site(civil_due=date(2026, 11, 10))
         self._apply(self.behind)
