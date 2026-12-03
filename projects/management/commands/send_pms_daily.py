@@ -267,7 +267,8 @@ class Command(BaseCommand):
                                                        for p in t['no_use']))
             self.stdout.write('  No task: ' + ' · '.join(f'{p["name"]} {p["role"]}, {p["how"]}'
                                                         for p in t['no_task']))
-            # PD-2 (Q6): the three lines, in the image's order; none on an old payload.
+            # PD-2 (Q6) and PD-3 (M4): the lines, in the image's order (material received
+            # after Deliveries done); none on a payload stored before them.
             for line in list_lines(t):
                 self.stdout.write(f'  {line}')
             a = t['attendance']

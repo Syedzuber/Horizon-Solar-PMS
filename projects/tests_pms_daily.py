@@ -39,6 +39,17 @@ PD-2 (rulings D1-D8, answers Q1-Q7, 3 Dec 2026)
     Old rows          a payload without 'lists' renders without the three lines
     Query budget      13, the same for one site and seven
 
+PD-3 (rulings M1-M4, answers 1-2, 3 Dec 2026)
+    Material          per component, mobilised sites only, out of the mobilised count; a
+                      site counted once per component however many challans; a Rejected
+                      challan counts with received > 0 and not with 0; zero and unconfirmed
+                      lines never count; the components together are site_breakdown()'s
+                      received set; the four components are the delivery mirror codes
+    (+n)              only a site whose FIRST receipt of the component is the report day
+                      (a top-up that day on a site that already had it is not new)
+    Old rows          a PD-2 row (no 'material') renders without the line
+    Query budget      14, the same for one site and seven
+
 Run with:
     python manage.py test projects.tests_pms_daily --settings=solarpms.test_settings
 """
@@ -56,7 +67,7 @@ from django.test import SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from .models import (DESIGN_IN_DESIGN, GOODS_RECEIPT_CORRECTION, GOODS_RECEIPT_IMPORTED,
+from .models import (DC_CATEGORY_TO_MIRROR_CODE, DESIGN_IN_DESIGN, GOODS_RECEIPT_CORRECTION, GOODS_RECEIPT_IMPORTED,
                      GOODS_RECEIPT_RECEIPT, ActivityLog, ContractorAttendance, DCLineItem,
                      DeliveryChallan, DesignAssignment, GoodsReceipt, GoodsReceiptLine,
                      NotificationEventSetting, NotificationLog, PmsDailyReport, Program,
@@ -64,7 +75,8 @@ from .models import (DESIGN_IN_DESIGN, GOODS_RECEIPT_CORRECTION, GOODS_RECEIPT_I
 from .notify_admin import add_named_recipient
 from . import pms_daily
 from .pms_daily import (DELAYED_SITES_SHOWN, PAGE_W, collect_pms_daily, day_bounds,
-                        default_report_day, list_lines, render_pms_daily, sheet)
+                        MATERIAL_COMPONENTS, default_report_day, list_lines,
+                        render_pms_daily, sheet)
 from .site_breakdown import SiteBreakdown, site_breakdown
 from .site_dashboard import build_site_cards, card_overdue_q
 from .tests_two_step_completion import _profile
@@ -214,7 +226,8 @@ class ApprovedSheetTests(SimpleTestCase):
         self.assertNotIn('lists', payload)
         self.assertFalse(self.fig['has_lists'])
         for t in self.fig['tenders']:
-            self.assertEqual((t['delayed'], t['deliveries'], t['pending']), (None, None, None))
+            self.assertEqual((t['delayed'], t['deliveries'], t['pending'], t['material']),
+                             (None, None, None, None))
             self.assertEqual(list_lines(t), [])
         drawn = []
         original = pms_daily._Flow.run
@@ -225,7 +238,8 @@ class ApprovedSheetTests(SimpleTestCase):
         with mock.patch.object(pms_daily._Flow, 'run', autospec=True, side_effect=record):
             png = render_pms_daily(payload)
         self.assertTrue(png.startswith(PNG_SIGNATURE))
-        self.assertFalse([t for t in drawn if t.startswith(('Delayed', 'Deliveries', 'Pending'))])
+        self.assertFalse([t for t in drawn
+                          if t.startswith(('Delayed', 'Deliveries', 'Material', 'Pending'))])
 
 
 # ---------------------------------------------------------------------------
@@ -437,8 +451,9 @@ class QueryBudgetTests(DailyFixture):
                 headcount=3, time_in=time(9), recorded_by=self.se)
             self._pd2_rows(site)
         self.assertEqual(self.count(), one)
-        # PD-1's 10, plus PD-2's delayed tasks, receipts and pending challans.
-        self.assertEqual(one, 13)
+        # PD-1's 10, plus PD-2's delayed tasks, receipts and pending challans, plus
+        # PD-3's material received (M4: at most one more than PD-2's 13).
+        self.assertEqual(one, 14)
         lists = collect_pms_daily(DAY, [self.gone.pk])['lists']['tenders']
         self.assertEqual([len(lists[t]['receipts']) for t in ('IPGCL Green', 'MPUVNL')],
                          [4, 3])
@@ -598,7 +613,8 @@ class PendingDeliveriesTests(DailyFixture):
                           (self.today.dc_number, '20 Nov', 9, False),
                           (self.no_date.dc_number, '25 Nov', 4, False),
                           (self.future.dc_number, '01 Dec', 0, False)])
-        self.assertTrue(list_lines(self.delhi_t)[2].startswith(
+        # [3]: PD-3's material line sits between Deliveries done and Pending (M1).
+        self.assertTrue(list_lines(self.delhi_t)[3].startswith(
             f'Pending deliveries · 4 (1 overdue)  PDA (DC {self.late.dc_number}, DC dated 01 Nov, '
             '28 days) [overdue] · '))
 
@@ -608,6 +624,138 @@ class PendingDeliveriesTests(DailyFixture):
         p = self.delhi_t['pending']
         self.assertEqual(dict(b.dcs_to_confirm_by_site), {self.a.pk: p['count']})
         self.assertEqual(dict(b.dcs_overdue_by_site), {self.a.pk: p['overdue']})
+
+
+# ---------------------------------------------------------------------------
+# PD-3: material received by component
+# ---------------------------------------------------------------------------
+
+class MaterialReceivedTests(DailyFixture):
+
+    def _line(self, challan, category, received, on=DAY):
+        """A DC line with `received` on it now and, when something arrived, one SE
+        receipt dated `on` recording it; received=None is a line not yet confirmed."""
+        line = DCLineItem.objects.create(challan=challan, boq_category=category,
+                                         item_description='Item', ordered_quantity=10,
+                                         received_quantity=received)
+        if received is not None and on is not None:
+            receipt = GoodsReceipt.objects.create(challan=challan, kind=GOODS_RECEIPT_RECEIPT,
+                                                  receipt_date=on, recorded_by=self.se)
+            GoodsReceiptLine.objects.create(
+                receipt=receipt, dc_line=line, received_before=None, received_after=received,
+                damaged_before=None, damaged_after=0, item_description='Item', unit='Nos',
+                ordered_quantity=10)
+        return line
+
+    def setUp(self):
+        self.c = self._site('PDC', self.delhi)
+        self.d = self._site('PDD', self.delhi)
+        for site in (self.a, self.b, self.c, self.d):
+            self._mobilise(site)
+        # A: Structure on two challans, first received 20 Nov, topped up on the report
+        # day: counted once, and not new (M3: a first receipt, not any receipt).
+        self._line(self._dc(self.a, DeliveryChallan.RECEIVED), 'Structure', 10,
+                   on=date(2026, 11, 20))
+        self._line(self._dc(self.a, DeliveryChallan.PARTIALLY_RECEIVED), 'Structure', 4)
+        # C: Structure first received ON the report day (+1); Inverter on a REJECTED
+        # challan with 3 received, which counts (answer 1).
+        self._line(self._dc(self.c, DeliveryChallan.RECEIVED), 'Structure', 10)
+        self._line(self._dc(self.c, DeliveryChallan.REJECTED), 'Inverter', 3,
+                   on=date(2026, 11, 25))
+        # D: a Rejected challan with 0 received, a zero line and an unconfirmed line:
+        # none counts.
+        self._line(self._dc(self.d, DeliveryChallan.REJECTED), 'Inverter', 0)
+        expected = self._dc(self.d)
+        self._line(expected, 'Solar Modules', 0)
+        self._line(expected, 'BOS', None)
+        # Not mobilised (no design started): its material is in no count.
+        self._line(self._dc(self._site('PDNOMOB', self.delhi), DeliveryChallan.RECEIVED),
+                   'Solar Modules', 10)
+        # B (Bhopal): BOS received the day before; Solar Modules received with no receipt
+        # history at all (counted, never new).
+        self._line(self._dc(self.b, DeliveryChallan.RECEIVED), 'BOS', 10, on=date(2026, 11, 28))
+        self._line(self._dc(self.b, DeliveryChallan.RECEIVED), 'Solar Modules', 4, on=None)
+        self.payload = collect_pms_daily(DAY, [])
+        self.delhi_t, self.bhopal_t = sheet(self.payload)['tenders']
+
+    def figures(self, t):
+        return [(m['label'], m['received'], m['mobilised'], m['new']) for m in t['material']]
+
+    def test_per_component_on_mobilised_sites_only(self):
+        self.assertEqual(self.figures(self.delhi_t),
+                         [('Structure', 2, 3, 1), ('Inverter', 1, 3, 0),
+                          ('Solar panels', 0, 3, 0), ('BOS', 0, 3, 0)])
+        self.assertEqual(self.figures(self.bhopal_t),
+                         [('Structure', 0, 1, 0), ('Inverter', 0, 1, 0),
+                          ('Solar panels', 1, 1, 0), ('BOS', 1, 1, 0)])
+
+    def test_a_site_is_counted_once_per_component(self):
+        rows = self.payload['lists']['tenders']['IPGCL Green']['material']
+        self.assertEqual(sorted((r['site'], r['component'], r['first']) for r in rows),
+                         [('PDA', 'DELIVERY_MMS', '2026-11-20'),
+                          ('PDC', 'DELIVERY_INVERTERS', '2026-11-25'),
+                          ('PDC', 'DELIVERY_MMS', DAY.isoformat())])
+
+    def test_rejected_counts_with_received_and_not_with_zero(self):
+        inverter = {r['site'] for r in self.payload['lists']['tenders']['IPGCL Green']['material']
+                    if r['component'] == 'DELIVERY_INVERTERS'}
+        self.assertEqual(inverter, {'PDC'})     # C (Rejected, 3) in; D (Rejected, 0) out
+
+    def test_the_components_together_are_site_breakdowns_received_set(self):
+        # The copy of first_component_received() agrees with site_breakdown()'s own copy.
+        _, _, now = day_bounds(DAY)
+        for t, sites in (('IPGCL Green', [self.a, self.c, self.d]), ('MPUVNL', [self.b])):
+            b = site_breakdown([s.pk for s in sites], now)
+            got = {r['site'] for r in self.payload['lists']['tenders'][t]['material']}
+            self.assertEqual(got, {s.site_code for s in sites if s.pk in b.received_ids})
+            self.assertEqual(len(got), b.received)
+
+    def test_the_four_components_are_the_delivery_mirrors(self):
+        self.assertEqual({code for code, _ in MATERIAL_COMPONENTS},
+                         set(DC_CATEGORY_TO_MIRROR_CODE.values()))
+
+    def test_the_line_follows_deliveries_done(self):
+        lines = list_lines(self.delhi_t)
+        self.assertTrue(lines[1].startswith('Deliveries done'))
+        self.assertEqual(lines[2], 'Material received · Structure 2/3 (+1) · Inverter 1/3 · '
+                                   'Solar panels 0/3 · BOS 0/3')
+        self.assertTrue(lines[3].startswith('Pending deliveries'))
+        self.assertEqual(list_lines(self.bhopal_t)[2], 'Material received · Structure 0/1 · '
+                                                       'Inverter 0/1 · Solar panels 1/1 · BOS 1/1')
+
+    def test_the_image_draws_the_line_and_the_plus_n_in_green(self):
+        drawn = []
+        original = pms_daily._Flow.run
+
+        def record(flow, text, font, fill, background=None, **kwargs):
+            drawn.append((text, fill))
+            return original(flow, text, font, fill, background, **kwargs)
+        with mock.patch.object(pms_daily._Flow, 'run', autospec=True, side_effect=record):
+            png = render_pms_daily(self.payload)
+        self.assertTrue(png.startswith(PNG_SIGNATURE))
+        texts = [text for text, _ in drawn]
+        self.assertIn('Material received', texts)
+        self.assertIn(('(+1) ·', pms_daily.GREEN), drawn)
+        self.assertIn('BOS 1/1', texts)     # Bhopal's last item, no separator after it
+
+    def test_a_row_stored_before_pd3_renders_without_the_line(self):
+        for block in self.payload['lists']['tenders'].values():
+            del block['material']
+        fig = sheet(self.payload)
+        for t in fig['tenders']:
+            self.assertIsNone(t['material'])
+            self.assertEqual([line.split(' ·')[0] for line in list_lines(t)],
+                             ['Delayed tasks', 'Deliveries done', 'Pending deliveries'])
+        drawn = []
+        original = pms_daily._Flow.run
+
+        def record(flow, text, *args, **kwargs):
+            drawn.append(text)
+            return original(flow, text, *args, **kwargs)
+        with mock.patch.object(pms_daily._Flow, 'run', autospec=True, side_effect=record):
+            render_pms_daily(self.payload)
+        self.assertNotIn('Material received', drawn)
+        self.assertIn('Deliveries done · 0', drawn)
 
 
 # ---------------------------------------------------------------------------
