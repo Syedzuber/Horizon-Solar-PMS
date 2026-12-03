@@ -23,6 +23,22 @@ WHAT THIS PINS (each test fails if its rule is wrong)
                       overrides yesterday and refuses today, the future and a bad date
     Render            one PNG, 1240 px wide, never split
 
+PD-2 (rulings D1-D8, answers Q1-Q7, 3 Dec 2026)
+    Delayed           equal to card_overdue_q() asked about the day AFTER the report day,
+                      and to the Site Dashboard card on that day (Internal only; N/A,
+                      mirrors, External, Done and Draft sites out); a task due on the
+                      report day reads 1d; per-site count and oldest days; sort, the
+                      20-site cap and "+N more"; a zero total draws the green chip
+    Deliveries done   only kind `receipt` dated the report day on MOBILISED sites
+                      (correction, import, another day, an unmobilised site out); full /
+                      partial / rejected from the challan's status now; categories joined
+                      with "+"; damaged n = new damage only
+    Pending           DC_TO_CONFIRM_STATUSES on mobilised sites; overdue = expected date
+                      before the report day, agreeing site by site with site_breakdown();
+                      days from dc_date, floored at 0; longest first
+    Old rows          a payload without 'lists' renders without the three lines
+    Query budget      13, the same for one site and seven
+
 Run with:
     python manage.py test projects.tests_pms_daily --settings=solarpms.test_settings
 """
@@ -40,13 +56,17 @@ from django.test import SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from .models import (ActivityLog, ContractorAttendance, NotificationEventSetting,
-                     NotificationLog, PmsDailyReport, Program, Project, ProjectPhase,
-                     SiteQaqcAssignment, SystemSettings, Task)
+from .models import (DESIGN_IN_DESIGN, GOODS_RECEIPT_CORRECTION, GOODS_RECEIPT_IMPORTED,
+                     GOODS_RECEIPT_RECEIPT, ActivityLog, ContractorAttendance, DCLineItem,
+                     DeliveryChallan, DesignAssignment, GoodsReceipt, GoodsReceiptLine,
+                     NotificationEventSetting, NotificationLog, PmsDailyReport, Program,
+                     Project, ProjectPhase, SiteQaqcAssignment, SystemSettings, Task)
 from .notify_admin import add_named_recipient
-from .pms_daily import (PAGE_W, collect_pms_daily, default_report_day, render_pms_daily,
-                        sheet)
-from .site_breakdown import SiteBreakdown
+from . import pms_daily
+from .pms_daily import (DELAYED_SITES_SHOWN, PAGE_W, collect_pms_daily, day_bounds,
+                        default_report_day, list_lines, render_pms_daily, sheet)
+from .site_breakdown import SiteBreakdown, site_breakdown
+from .site_dashboard import build_site_cards, card_overdue_q
 from .tests_two_step_completion import _profile
 
 KIT_JSON = Path(__file__).resolve().parent.parent / 'docs' / 'pms_daily' / 'daily-2026-11-29.json'
@@ -188,6 +208,25 @@ class ApprovedSheetTests(SimpleTestCase):
         self.assertEqual(image.width, PAGE_W)
         self.assertGreater(image.height, 1754)    # 29 Nov is taller than one A4 page: one tall image
 
+    def test_a_row_stored_before_pd2_renders_without_the_three_lines(self):
+        # The kit's JSON is a PD-1-shaped payload: no 'lists' (Q7: no false zeros).
+        payload = kit_payload()
+        self.assertNotIn('lists', payload)
+        self.assertFalse(self.fig['has_lists'])
+        for t in self.fig['tenders']:
+            self.assertEqual((t['delayed'], t['deliveries'], t['pending']), (None, None, None))
+            self.assertEqual(list_lines(t), [])
+        drawn = []
+        original = pms_daily._Flow.run
+
+        def record(flow, text, *args, **kwargs):
+            drawn.append(text)
+            return original(flow, text, *args, **kwargs)
+        with mock.patch.object(pms_daily._Flow, 'run', autospec=True, side_effect=record):
+            png = render_pms_daily(payload)
+        self.assertTrue(png.startswith(PNG_SIGNATURE))
+        self.assertFalse([t for t in drawn if t.startswith(('Delayed', 'Deliveries', 'Pending'))])
+
 
 # ---------------------------------------------------------------------------
 # The collector over real rows
@@ -240,6 +279,44 @@ class DailyFixture(TestCase):
                                          action_code=code)
         ActivityLog.objects.filter(pk=row.pk).update(timestamp=when or _ist(11))
         return row
+
+    # PD-2 helpers -----------------------------------------------------------------
+
+    _dc_seq = 0
+
+    def _dc(self, site, status=DeliveryChallan.EXPECTED, dc_date=date(2026, 11, 1),
+            expected=None):
+        DailyFixture._dc_seq += 1
+        return DeliveryChallan.objects.create(
+            project=site, dc_number=f'DC{DailyFixture._dc_seq}', dc_date=dc_date,
+            expected_delivery_date=expected, status=status, created_by=self.scm)
+
+    def _mobilise(self, site):
+        """site_breakdown's Mobilised: a challan that is not Rejected, design started."""
+        DesignAssignment.objects.update_or_create(project=site,
+                                                  defaults={'status': DESIGN_IN_DESIGN})
+        return site
+
+    def _receipt(self, challan, lines, kind=GOODS_RECEIPT_RECEIPT, day=DAY):
+        """A goods receipt with one line per (category, damaged before, damaged after)."""
+        receipt = GoodsReceipt.objects.create(
+            challan=challan, kind=kind, receipt_date=day,
+            recorded_by=None if kind == GOODS_RECEIPT_IMPORTED else self.se)
+        for category, before, after in lines:
+            line = DCLineItem.objects.create(challan=challan, boq_category=category,
+                                             item_description='Item', ordered_quantity=10,
+                                             received_quantity=10, damaged_quantity=after)
+            GoodsReceiptLine.objects.create(
+                receipt=receipt, dc_line=line, received_before=None if before is None else 5,
+                received_after=10, damaged_before=before, damaged_after=after,
+                item_description='Item', unit='Nos', ordered_quantity=10)
+        return receipt
+
+    def _task(self, site, due, **fields):
+        phase = ProjectPhase.objects.get_or_create(project=site, phase_name='Late',
+                                                   defaults={'phase_order': 9})[0]
+        return Task.objects.create(phase=phase, task_order=Task.objects.count() + 1,
+                                   task_name='Late task', due_date=due, **fields)
 
 
 class TeamTests(DailyFixture):
@@ -338,8 +415,17 @@ class QueryBudgetTests(DailyFixture):
             collect_pms_daily(DAY, [self.gone.pk])
         return len(queries)
 
+    def _pd2_rows(self, site):
+        """Something for each PD-2 list on `site`, so all three queries run (an empty
+        site list is answered by Django without a query)."""
+        self._mobilise(site)
+        self._receipt(self._dc(site, DeliveryChallan.PARTIALLY_RECEIVED), [('BOS', None, 0)])
+        self._dc(site, expected=date(2026, 11, 20))
+        self._task(site, date(2026, 11, 20), assigned_to=self.se)
+
     def test_the_same_for_one_site_and_seven(self):
         self._log(self.a, 'task_file_uploaded', self.se)
+        self._pd2_rows(self.a)
         one = self.count()
         for n in range(6):
             site = self._site(f'PDX{n}', self.delhi if n % 2 else self.bhopal)
@@ -349,8 +435,179 @@ class QueryBudgetTests(DailyFixture):
             ContractorAttendance.objects.create(
                 project=site, date=DAY, unlisted_contractor_name='Crew', trade='CIVIL',
                 headcount=3, time_in=time(9), recorded_by=self.se)
+            self._pd2_rows(site)
         self.assertEqual(self.count(), one)
-        self.assertEqual(one, 10)
+        # PD-1's 10, plus PD-2's delayed tasks, receipts and pending challans.
+        self.assertEqual(one, 13)
+        lists = collect_pms_daily(DAY, [self.gone.pk])['lists']['tenders']
+        self.assertEqual([len(lists[t]['receipts']) for t in ('IPGCL Green', 'MPUVNL')],
+                         [4, 3])
+
+
+# ---------------------------------------------------------------------------
+# PD-2: delayed tasks, deliveries done, pending deliveries
+# ---------------------------------------------------------------------------
+
+AS_OF = date(2026, 11, 30)     # Q1(b): the day after the report day DAY
+
+
+class DelayedTests(DailyFixture):
+
+    def setUp(self):
+        late = date(2026, 11, 20)
+        self.counted = [self._task(self.a, late),                       # 10d
+                        self._task(self.a, DAY),                        # due ON the report day: 1d
+                        self._task(self.a, late, status=Task.BLOCKED),  # blocked is still late
+                        self._task(self.b, date(2026, 11, 27))]         # 3d
+        for fields in ({'status': Task.DONE}, {'is_not_applicable': True},
+                       {'is_mirror': True}, {'task_type': Task.EXTERNAL}):
+            self._task(self.a, late, **fields)
+        self._task(self.a, AS_OF)                                       # not late yet
+        self.draft = self._site('PDDRAFT', self.delhi, status='Draft')
+        self._task(self.draft, late)                                    # Draft: not in execution (D2)
+        self.payload = collect_pms_daily(DAY, [])
+        self.fig = sheet(self.payload)
+        self.delhi_t, self.bhopal_t = self.fig['tenders']
+
+    def test_equal_to_card_overdue_q_the_day_after(self):
+        self.assertEqual(self.payload['lists']['as_of'], AS_OF.isoformat())
+        for site, t in ((self.a, self.delhi_t), (self.b, self.bhopal_t)):
+            rule = Task.objects.filter(phase__project=site).filter(card_overdue_q(AS_OF)).count()
+            self.assertEqual(t['delayed']['total'], rule)
+        self.assertEqual((self.delhi_t['delayed']['total'], self.bhopal_t['delayed']['total']),
+                         (3, 1))
+
+    def test_equal_to_the_site_dashboard_when_the_report_arrives(self):
+        cards = {c.id: c for c in build_site_cards(self.admin.user, today=AS_OF)}
+        self.assertEqual(self.delhi_t['delayed']['total'], cards[self.a.pk].overdue)
+        self.assertEqual(self.bhopal_t['delayed']['total'], cards[self.b.pk].overdue)
+
+    def test_per_site_count_and_the_oldest_tasks_days(self):
+        self.assertEqual(self.delhi_t['delayed']['sites'], [{'site': 'PDA', 'tasks': 3, 'days': 10}])
+        self.assertEqual(self.bhopal_t['delayed']['sites'], [{'site': 'PDB1', 'tasks': 1, 'days': 3}])
+        self.assertEqual(list_lines(self.delhi_t)[0], 'Delayed tasks · 3  PDA (3, 10d)')
+
+    def test_a_task_due_on_the_report_day_reads_one_day(self):
+        Task.objects.filter(pk__in=[t.pk for t in self.counted if t.pk != self.counted[1].pk]
+                            ).update(status=Task.DONE)
+        fig = sheet(collect_pms_daily(DAY, []))
+        self.assertEqual(fig['tenders'][0]['delayed']['sites'], [{'site': 'PDA', 'tasks': 1, 'days': 1}])
+
+
+class DelayedSortTests(SimpleTestCase):
+    """Pure: sheet()'s ordering and cap over a stored block."""
+
+    def test_sort_by_tasks_then_days_then_code_and_the_cap(self):
+        block = [{'site': f'S{n:02d}', 'tasks': 1, 'oldest_due': '2026-11-25'} for n in range(23)]
+        block += [{'site': 'BIG', 'tasks': 5, 'oldest_due': '2026-11-28'},
+                  {'site': 'OLD', 'tasks': 5, 'oldest_due': '2026-11-01'},
+                  {'site': 'S99', 'tasks': 1, 'oldest_due': '2026-10-01'}]
+        d = pms_daily._delayed(block, AS_OF)
+        self.assertEqual(d['total'], 5 + 5 + 24)
+        self.assertEqual([s['site'] for s in d['sites'][:4]], ['OLD', 'BIG', 'S99', 'S00'])
+        self.assertEqual(len(d['sites']), DELAYED_SITES_SHOWN)
+        self.assertEqual((d['more_sites'], d['more_tasks']), (6, 6))
+        t = {'delayed': d, 'deliveries': {'count': 0, 'rows': [], 'received': 0, 'mobilised': 0},
+             'pending': {'count': 0, 'overdue': 0, 'rows': []}}
+        self.assertTrue(list_lines(t)[0].endswith('S16 (1, 5d) +6 more sites (6 tasks)'))
+
+    def test_zero_shows_a_green_zero(self):
+        t = {'delayed': pms_daily._delayed([], AS_OF)}
+        drawn = []
+        original = pms_daily._Flow.run
+
+        def record(flow, text, font, fill, background=None, **kwargs):
+            drawn.append((text, fill, background))
+            return original(flow, text, font, fill, background, **kwargs)
+        from PIL import Image, ImageDraw
+        with mock.patch.object(pms_daily._Flow, 'run', autospec=True, side_effect=record):
+            pms_daily._delayed_line(t)(ImageDraw.Draw(Image.new('RGB', (1, 1))),
+                                       pms_daily._Fonts(), 0, False)
+        self.assertEqual(drawn, [('Delayed tasks · 0', pms_daily.GREEN, pms_daily.PALE_GREEN)])
+
+
+class DeliveriesDoneTests(DailyFixture):
+
+    def setUp(self):
+        self._mobilise(self.a)
+        self._mobilise(self.b)
+        partial = self._dc(self.a, DeliveryChallan.PARTIALLY_RECEIVED)
+        full = self._dc(self.a, DeliveryChallan.RECEIVED)
+        rejected = self._dc(self.b, DeliveryChallan.REJECTED)
+        self._dc(self.b)     # keeps B mobilised: a Rejected challan alone does not
+        self._receipt(partial, [('Structure', None, 2)])                       # damaged 2
+        # Two categories; damage 1 -> 3 (+2) and 4 -> 0 (a decrease adds nothing).
+        self._receipt(full, [('BOS', 1, 3), ('Solar Modules', 4, 0)])
+        self._receipt(rejected, [('Inverter', None, 0)])
+        # Not counted: an SCM correction and an import the same day, a receipt the day
+        # before, and a receipt on a site that is not mobilised.
+        self._receipt(partial, [('Structure', 2, 2)], kind=GOODS_RECEIPT_CORRECTION)
+        self._receipt(full, [('BOS', None, 0)], kind=GOODS_RECEIPT_IMPORTED)
+        self._receipt(full, [('BOS', None, 0)], day=date(2026, 11, 28))
+        unmobilised = self._site('PDNOMOB', self.delhi)
+        self._receipt(self._dc(unmobilised, DeliveryChallan.RECEIVED), [('BOS', None, 0)])
+        self.payload = collect_pms_daily(DAY, [])
+        self.delhi_t, self.bhopal_t = sheet(self.payload)['tenders']
+
+    def test_only_the_days_receipts_on_mobilised_sites(self):
+        d = self.delhi_t['deliveries']
+        self.assertEqual(d['count'], 2)
+        self.assertEqual([(r['site'], r['categories'], r['state'], r['damaged']) for r in d['rows']],
+                         [('PDA', 'Structure', 'partial', 2),
+                          ('PDA', 'Solar Modules+BOS', 'full', 2)])
+
+    def test_rejected_and_the_received_figure(self):
+        d = self.bhopal_t['deliveries']
+        self.assertEqual([(r['site'], r['state'], r['damaged']) for r in d['rows']],
+                         [('PDB1', 'rejected', 0)])
+        _, _, now = day_bounds(DAY)
+        for site, t in ((self.a, self.delhi_t), (self.b, self.bhopal_t)):
+            b = site_breakdown([site.pk], now)
+            self.assertEqual((t['deliveries']['received'], t['deliveries']['mobilised']),
+                             (b.received, b.mobilized))
+
+    def test_the_text_marks_what_the_image_draws_red(self):
+        dcs = [r['dc'] for r in self.delhi_t['deliveries']['rows']]
+        self.assertEqual(list_lines(self.delhi_t)[1],
+                         f'Deliveries done · 2  PDA (DC {dcs[0]}, Structure, partial, [damaged 2]) · '
+                         f'PDA (DC {dcs[1]}, Solar Modules+BOS, full, [damaged 2]) · '
+                         'material received 1/1')
+        self.assertIn('[rejected]', list_lines(self.bhopal_t)[1])
+
+
+class PendingDeliveriesTests(DailyFixture):
+
+    def setUp(self):
+        self._mobilise(self.a)
+        self.late = self._dc(self.a, dc_date=date(2026, 11, 1), expected=date(2026, 11, 28))
+        self.today = self._dc(self.a, DeliveryChallan.PARTIALLY_RECEIVED,
+                              dc_date=date(2026, 11, 20), expected=DAY)   # due today: not overdue
+        self.no_date = self._dc(self.a, dc_date=date(2026, 11, 25))       # no expected date
+        self.future = self._dc(self.a, dc_date=date(2026, 12, 1))         # dated after the day: 0
+        self._dc(self.a, DeliveryChallan.RECEIVED)                         # closed
+        self._dc(self.a, DeliveryChallan.REJECTED)                         # closed
+        unmobilised = self._site('PDNOMOB', self.delhi)
+        self._dc(unmobilised, expected=date(2026, 11, 1))                  # not mobilised
+        self.delhi_t = sheet(collect_pms_daily(DAY, []))['tenders'][0]
+
+    def test_to_confirm_statuses_on_mobilised_sites_longest_first(self):
+        p = self.delhi_t['pending']
+        self.assertEqual((p['count'], p['overdue']), (4, 1))
+        self.assertEqual([(r['dc'], r['dc_dated'], r['days'], r['overdue']) for r in p['rows']],
+                         [(self.late.dc_number, '01 Nov', 28, True),
+                          (self.today.dc_number, '20 Nov', 9, False),
+                          (self.no_date.dc_number, '25 Nov', 4, False),
+                          (self.future.dc_number, '01 Dec', 0, False)])
+        self.assertTrue(list_lines(self.delhi_t)[2].startswith(
+            f'Pending deliveries · 4 (1 overdue)  PDA (DC {self.late.dc_number}, DC dated 01 Nov, '
+            '28 days) [overdue] · '))
+
+    def test_agrees_with_site_breakdown_site_by_site(self):
+        _, _, now = day_bounds(DAY)
+        b = site_breakdown([self.a.pk], now)
+        p = self.delhi_t['pending']
+        self.assertEqual(dict(b.dcs_to_confirm_by_site), {self.a.pk: p['count']})
+        self.assertEqual(dict(b.dcs_overdue_by_site), {self.a.pk: p['overdue']})
 
 
 # ---------------------------------------------------------------------------

@@ -48,7 +48,7 @@ from projects.notifications import NO_VALID_WHATSAPP_NUMBER, valid_whatsapp_numb
 from projects.notify import channel_is_active, merge_named_recipients, notify_now
 from projects.notify_registry import WHATSAPP, get_event
 from projects.pms_daily import (collect_pms_daily, day_label, default_report_day, headline,
-                                render_pms_daily, sheet)
+                                list_lines, render_pms_daily, sheet)
 from projects.whatsapp_params import sanitise_params
 
 EVENT = 'pms_daily_report'
@@ -267,6 +267,9 @@ class Command(BaseCommand):
                                                        for p in t['no_use']))
             self.stdout.write('  No task: ' + ' · '.join(f'{p["name"]} {p["role"]}, {p["how"]}'
                                                         for p in t['no_task']))
+            # PD-2 (Q6): the three lines, in the image's order; none on an old payload.
+            for line in list_lines(t):
+                self.stdout.write(f'  {line}')
             a = t['attendance']
             self.stdout.write(f'  Vendor attendance · {a["sites"]} sites · {a["crew"]} crew · '
                               f'{a["open"]} open (no time-out)')

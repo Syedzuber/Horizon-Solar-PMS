@@ -1222,3 +1222,10 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
 - **87 of the 89 released RESCO BOQs differ from the current rules (464 lines)** on the 2 Dec 21:06 production dump with DW-12's rules loaded: 417 lines never created (mostly OPX-177, OPX-186 to OPX-200 and OPX-203 INC 2P), 43 changed, 4 that would go to 0. Example: UKRU001 has no OPX-177 line (the rule gives 3276) and OPX-192 at 500 (the rule gives 16). Released BOQs are outside DW-R22; SCM orders from them. For Zuber and the design team.
 - **The 85 BOQs awaiting PM approval are all out of date too (94 lines, 81 of them a missing OPX-203 INC 2P line).** Left out by Q-A; `--include-pm-approval` reaches them. For the design team.
 - **The DW-12 entry above about `tests_site_dashboard_view.FilterTests` is fixed** in its own test-only commit (c583b63): the quiet site is activated 30 days before the frozen today.
+
+## From PD-2 — PMS Daily: delayed tasks, deliveries done, pending deliveries (2026-12-03)
+
+- **`site_breakdown()` spells the overdue-challan cut inline** (`to_confirm.filter(expected_delivery_date__lt=today)`), with no named helper, so `pms_daily._site_lists()` repeats it to list the challans one by one. `tests_pms_daily.PendingDeliveriesTests` pins the copy to `dcs_to_confirm_by_site` / `dcs_overdue_by_site`. A named helper would need `site_breakdown.py`, outside PD-2's files. Log only.
+- **A DC's `dc_date` can be later than the day it was entered:** 4 June challans locally (3333, 2223, 777, 123), none on the two tenders. PD-2 floors "days pending" at 0 for these. Log only.
+- **No goods receipt line has ever recorded damage on the 3 Dec restore** (`damaged_after > 0`: 0 lines), so the red `damaged n` flag has only been seen in tests. Log only.
+- **The delayed figure for a past `--date` uses today's task statuses,** like the team and site status: a task finished since then drops out. For the 9 AM run (yesterday) the gap is the hours since midnight. Log only.

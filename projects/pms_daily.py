@@ -35,21 +35,44 @@ DEFINITIONS (R2)
     now         23:59:59 IST of `day`, the moment site_breakdown() is asked about
     used PMS    any ActivityLog row by the person on `day`, page opens and logins included
     recorded    a row passing site_dashboard.human_activity_q() (login/logout already out)
+
+PD-2 — THREE LINES PER TENDER (Zuber's rulings D1-D8 and answers Q1-Q7, 3 Dec 2026),
+stored under payload['lists'] and drawn after the "No task assigned" line:
+    Delayed tasks       site_dashboard.card_overdue_q() (the PM card's overdue rule, the
+                        Site Dashboard's own count) on the tender's sites in execution
+                        (Draft out, D2), asked with today = the day AFTER `day` (Q1(b)):
+                        "late at the end of the report day", so the figure equals the
+                        Site Dashboard when the report arrives at 9 AM. A task due on the
+                        report day and not done reads 1d. Per site: the count and the
+                        OLDEST delayed task's days late (D3). Task statuses are as of
+                        report time, like the team and site figures.
+    Deliveries done     goods receipts of kind `receipt` (the SE's confirm_grn;
+                        corrections and imports out) dated `day`, on the tender's
+                        MOBILISED sites (site_breakdown's set, D4). One receipt is one
+                        challan. Full / partial / rejected is the challan's status NOW
+                        (Q2(a)); damaged n = units newly damaged in that receipt, increases
+                        only (Q4). "material received x/y" is site_breakdown's received set.
+    Pending deliveries  challans on the mobilised sites in DC_TO_CONFIRM_STATUSES, as of
+                        report time; overdue = expected date before `day`, site_breakdown's
+                        own cut (D5). Days pending = `day` - dc_date, floored at 0, shown as
+                        "DC dated DD Mon" (Q5: the challan has no dispatch field).
+A row stored before PD-2 has no 'lists' and renders without the three lines (Q7).
 """
 import dataclasses
 import io
 from collections import Counter, defaultdict
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
-from django.db.models import BooleanField, ExpressionWrapper
+from django.db.models import BooleanField, Count, ExpressionWrapper, Min
 from django.utils import timezone
 
-from .models import (ActivityLog, ContractorAttendance, Project, SitePmAssignment,
+from .models import (GOODS_RECEIPT_RECEIPT, ActivityLog, ContractorAttendance, DCLineItem,
+                     DeliveryChallan, GoodsReceipt, Project, SitePmAssignment,
                      SiteQaqcAssignment, Task, UserProfile)
 from .permissions import dashboard_live_sites
 from .report_activity import site_label_expr
-from .site_breakdown import site_breakdown
-from .site_dashboard import human_activity_q
+from .site_breakdown import DC_TO_CONFIRM_STATUSES, site_breakdown
+from .site_dashboard import card_overdue_q, human_activity_q
 
 # ---------------------------------------------------------------------------
 # Scope and the kit's vocabulary (build_daily.py)
@@ -108,6 +131,18 @@ DRAFT_STATUS = 'Draft'
 STATUS_LABELS = ('Updated', 'Updated other tender', 'Opened only', 'No use')
 UPDATED, OTHER_TENDER, OPENED_ONLY, NO_USE = range(4)
 
+#: PD-2 D3: the delayed-tasks line names at most this many sites, then "+N more sites".
+DELAYED_SITES_SHOWN = 20
+
+#: PD-2 Q2(a): how a receipt reads from its challan's status now. Rejected is the
+#: "shortfall AND damage, or nothing usable" state (models.derive_dc_status), drawn red.
+RECEIPT_STATE = {DeliveryChallan.RECEIVED: 'full',
+                 DeliveryChallan.PARTIALLY_RECEIVED: 'partial',
+                 DeliveryChallan.REJECTED: 'rejected'}
+
+#: PD-2 Q3: a receipt's categories, joined with "+", in the model's own order.
+CATEGORY_ORDER = [value for value, _ in DCLineItem.CATEGORY_CHOICES]
+
 
 def day_bounds(day):
     """(start, end, now) for an IST calendar day: [start, end) is the day, `now` is
@@ -150,8 +185,10 @@ def collect_pms_daily(day, excluded_ids=()):
     `excluded_ids` (UserProfile pks) left out of every list (R3). Pure read.
 
     Queries: 1 live sites, 1 task holders, 1 coordinators, 1 QA/QC, 1 PM handover, 1 the
-    day's ActivityLog, 1 profiles, 1 attendance, and 1 site_breakdown() per tender:
-    10 for the two tenders, however many sites, people or rows."""
+    day's ActivityLog, 1 profiles, 1 attendance, 1 site_breakdown() per tender, and PD-2's
+    1 delayed tasks, 1 receipts, 1 pending challans: 13 for the two tenders, however many
+    sites, people or rows (fewer only when a PD-2 site list is empty, which Django answers
+    without asking the database)."""
     excluded = set(excluded_ids)
     start, end, now = day_bounds(day)
     tender_names = [name for _, name in TENDERS]
@@ -235,6 +272,13 @@ def collect_pms_daily(day, excluded_ids=()):
                 'last': (timezone.localtime(max(r['timestamp'] for r in my_rows))
                          .strftime('%H:%M') if my_rows else None)}
 
+    # site_breakdown() per tender BEFORE the per-tender loop: PD-2's lists need every
+    # tender's mobilised set first, so each list is one query over both tenders.
+    breakdowns = {t: site_breakdown(sorted(sites_of[t]), now) for t in tender_names}
+    lists = _site_lists(day, {t: [pk for pk in sites_of[t] if status_of[pk] != DRAFT_STATUS]
+                              for t in tender_names},
+                        {t: breakdowns[t].mobilized_ids for t in tender_names}, label_of)
+
     main = {'date': day.isoformat(), 'teams': {}, 'attendance': {}, 'roles': {}}
     assign, mob = {}, {}
     for t in tender_names:
@@ -281,7 +325,7 @@ def collect_pms_daily(day, excluded_ids=()):
                       'used_pms': p.pk in used, 'acted': p.pk in acted}
                      for p in profiles if p.pk in via]
 
-        breakdown = site_breakdown(sorted(sites), now)
+        breakdown = breakdowns[t]
         mob[t] = {'result': _plain(breakdown),
                   'codes': {str(pk): label_of[pk] for pk in sorted(sites)}}
 
@@ -301,7 +345,74 @@ def collect_pms_daily(day, excluded_ids=()):
     main['all_tenders'] = {'dc_created': codes[DC_CREATED_CODE],
                            'grn_confirmed': codes[GRN_CONFIRMED_CODE],
                            'design_pm_approved': codes[DESIGN_PM_APPROVED_CODE]}
-    return {'main': main, 'assign': assign, 'mob': mob}
+    return {'main': main, 'assign': assign, 'mob': mob, 'lists': lists}
+
+
+def _site_lists(day, exe_of, mobilised_of, label_of):
+    """PD-2's three blocks per tender (module docstring), as JSON-ready rows. Three
+    queries over both tenders together, whatever the number of sites. Pure read.
+
+    `exe_of` = tender -> its sites in execution (live, not Draft); `mobilised_of` =
+    tender -> site_breakdown()'s mobilized_ids for it; `label_of` = site pk -> code."""
+    # Q1(b): "delayed at the end of the report day" is card_overdue_q() asked about the
+    # day after it, the same `today` the Site Dashboard uses at 9 AM next morning.
+    as_of = day + timedelta(days=1)
+    tender_of = {pk: t for t, pks in exe_of.items() for pk in pks}
+    mob_tender = {pk: t for t, pks in mobilised_of.items() for pk in pks}
+    out = {'as_of': as_of.isoformat(),
+           'tenders': {t: {'delayed': [], 'receipts': [], 'pending': []} for t in exe_of}}
+
+    # 1. Delayed tasks per site: the PM card's rule on every task of the sites in
+    #    execution, grouped by site, with the oldest due date for "delayed by days" (D3).
+    #    Filtered before grouping, as P1 compared it with build_site_cards() site by site.
+    for pk, n, oldest in (Task.objects.filter(phase__project_id__in=list(tender_of))
+                          .filter(card_overdue_q(as_of))
+                          .values('phase__project_id')
+                          .annotate(n=Count('pk'), oldest=Min('due_date')).order_by()
+                          .values_list('phase__project_id', 'n', 'oldest')):
+        out['tenders'][tender_of[pk]]['delayed'].append(
+            {'site': label_of[pk], 'tasks': n, 'oldest_due': oldest.isoformat()})
+
+    # 2. The SE's receipts dated `day` on the mobilised sites, one row per receipt LINE
+    #    (a LEFT JOIN through `lines`, so a receipt with no line would still be one row
+    #    with None values): the categories and the damage are summed per receipt below.
+    #    The challan's status is read NOW (Q2(a)).
+    receipts = {}
+    for (pk, number, site, dc, status, category, dmg_before, dmg_after) in (
+            GoodsReceipt.objects.filter(receipt_date=day, kind=GOODS_RECEIPT_RECEIPT,
+                                        challan__project_id__in=list(mob_tender))
+            .order_by('pk', 'lines__pk')
+            .values_list('pk', 'number', 'challan__project_id', 'challan__dc_number',
+                         'challan__status', 'lines__dc_line__boq_category',
+                         'lines__damaged_before', 'lines__damaged_after')):
+        row = receipts.setdefault(pk, {'tender': mob_tender[site], 'site': label_of[site],
+                                       'grn': number, 'dc': dc, 'status': status,
+                                       'categories': set(), 'damaged': 0})
+        if category:
+            row['categories'].add(category)
+        if dmg_after is not None:
+            # Q4: units newly damaged in THIS receipt; a lower figure (a correction
+            # downwards) adds nothing rather than cancelling another line's damage.
+            row['damaged'] += max(dmg_after - (dmg_before or 0), 0)
+    for row in receipts.values():
+        # A stored value outside CATEGORY_CHOICES sorts last rather than failing the run.
+        row['categories'] = sorted(row['categories'], key=lambda c: (
+            CATEGORY_ORDER.index(c) if c in CATEGORY_ORDER else len(CATEGORY_ORDER), c))
+        out['tenders'][row.pop('tender')]['receipts'].append(row)
+
+    # 3. Challans the SE still has receipts to record on, on the mobilised sites, as of
+    #    report time. Overdue is site_breakdown()'s own cut, expected_delivery_date before
+    #    the report day (its `today`), no expected date never overdue; site_breakdown
+    #    keeps it inline, so tests_pms_daily pins this copy to its per-site counts.
+    for site, dc, dc_date, expected in (
+            DeliveryChallan.objects.filter(project_id__in=list(mob_tender),
+                                           status__in=DC_TO_CONFIRM_STATUSES)
+            .order_by('pk')
+            .values_list('project_id', 'dc_number', 'dc_date', 'expected_delivery_date')):
+        out['tenders'][mob_tender[site]]['pending'].append(
+            {'site': label_of[site], 'dc': dc, 'dc_date': dc_date.isoformat(),
+             'overdue': expected is not None and expected < day})
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -324,11 +435,54 @@ def _role_short(role):
     return ROLE_SHORT.get(role, role)
 
 
+def _code_key(code):
+    """Site codes shorter first, then alphabetically: mobilised_no_update's order."""
+    return (len(code), code)
+
+
+def _delayed(block, as_of):
+    """D3: the tender's delayed total, then its sites by delayed tasks, then by the
+    oldest task's days late, at most DELAYED_SITES_SHOWN of them, then "+N more"."""
+    sites = sorted(({'site': r['site'], 'tasks': r['tasks'],
+                     'days': (as_of - date.fromisoformat(r['oldest_due'])).days}
+                    for r in block),
+                   key=lambda r: (-r['tasks'], -r['days'], _code_key(r['site'])))
+    rest = sites[DELAYED_SITES_SHOWN:]
+    return {'total': sum(r['tasks'] for r in sites), 'sites': sites[:DELAYED_SITES_SHOWN],
+            'more_sites': len(rest), 'more_tasks': sum(r['tasks'] for r in rest)}
+
+
+def _deliveries(block, result):
+    """D4: the day's receipts by site, then GRN number, and the running received figure."""
+    rows = [{'site': r['site'], 'dc': r['dc'], 'categories': '+'.join(r['categories']),
+             # A status outside the three (Expected, only if a later DC edit cleared every
+             # line) prints as itself rather than being given a meaning nobody ruled on.
+             'state': RECEIPT_STATE.get(r['status'], r['status'].lower()),
+             'damaged': r['damaged']}
+            for r in sorted(block, key=lambda r: (_code_key(r['site']), r['grn'] or ''))]
+    return {'count': len(rows), 'rows': rows, 'received': len(result['received_ids']),
+            'mobilised': len(result['mobilized_ids'])}
+
+
+def _pending(block, day):
+    """D5 / Q5: the challans still to confirm, longest pending first."""
+    rows = sorted(({'site': r['site'], 'dc': r['dc'],
+                    'dc_dated': date.fromisoformat(r['dc_date']).strftime('%d %b'),
+                    'days': max((day - date.fromisoformat(r['dc_date'])).days, 0),
+                    'overdue': r['overdue']} for r in block),
+                  key=lambda r: (-r['days'], _code_key(r['site']), r['dc']))
+    return {'count': len(rows), 'overdue': sum(r['overdue'] for r in rows), 'rows': rows}
+
+
 def sheet(payload):
     """What the image prints, derived from the stored payload exactly as build_daily.py
-    derives it (the departures are listed in the module docstring). Pure."""
+    derives it (the departures are listed in the module docstring). Pure.
+
+    PD-2: a payload without 'lists' (a row stored before PD-2) gives None for the three
+    blocks, and the image and the dry run leave those lines out (Q7: no false zeros)."""
     main, assign, mob = payload['main'], payload['assign'], payload['mob']
     day = datetime.strptime(main['date'], '%Y-%m-%d').date()
+    lists = payload.get('lists')
     tenders = []
     for place, t in TENDERS:
         team = main['teams'][t]
@@ -392,6 +546,12 @@ def sheet(payload):
                           'crew': a['heads'], 'in': a['in'], 'out': a['out'],
                           'pms_updated': a['site'] in touched_codes} for a in entries],
             },
+            # PD-2: None on a row stored before PD-2 (Q7).
+            'delayed': (_delayed(lists['tenders'][t]['delayed'],
+                                 date.fromisoformat(lists['as_of'])) if lists else None),
+            'deliveries': (_deliveries(lists['tenders'][t]['receipts'], result)
+                           if lists else None),
+            'pending': _pending(lists['tenders'][t]['pending'], day) if lists else None,
         })
     boxes = {}
     for role in ROLE_BOXES:
@@ -406,7 +566,33 @@ def sheet(payload):
                            grn_confirmed=main['all_tenders']['grn_confirmed'])
     boxes[DESIGN_ROLE].update(design_pm_approved=main['all_tenders']['design_pm_approved'])
     return {'date': main['date'], 'date_label': day_label(day), 'tenders': tenders,
-            'scm': boxes[SCM_ROLE], 'design': boxes[DESIGN_ROLE]}
+            'scm': boxes[SCM_ROLE], 'design': boxes[DESIGN_ROLE], 'has_lists': bool(lists)}
+
+
+def list_lines(t):
+    """PD-2's three lines of one tender as plain text, for the dry run (Q6); what the
+    image draws in red is marked [overdue] / [rejected] / [damaged n]. [] on a row stored
+    before PD-2."""
+    if t['delayed'] is None:
+        return []
+    d, dl, p = t['delayed'], t['deliveries'], t['pending']
+    delayed = ' · '.join(f'{s["site"]} ({s["tasks"]}, {s["days"]}d)' for s in d['sites'])
+    if d['more_sites']:
+        delayed += f' +{d["more_sites"]} more sites ({d["more_tasks"]} tasks)'
+    done = ' · '.join(
+        f'{r["site"]} (DC {r["dc"]}, {r["categories"]}, '
+        + (f'[{r["state"]}]' if r['state'] == 'rejected' else r['state'])
+        + (f', [damaged {r["damaged"]}]' if r['damaged'] else '') + ')'
+        for r in dl['rows']) or 'none'
+    pending = ' · '.join(
+        f'{r["site"]} (DC {r["dc"]}, DC dated {r["dc_dated"]}, {r["days"]} '
+        f'day{"" if r["days"] == 1 else "s"}){" [overdue]" if r["overdue"] else ""}'
+        for r in p['rows']) or 'none'
+    return [f'Delayed tasks · {d["total"]}  {delayed}'.rstrip(),
+            f'Deliveries done · {dl["count"]}  {done} · material received '
+            f'{dl["received"]}/{dl["mobilised"]}',
+            f'Pending deliveries · {p["count"]}'
+            + (f' ({p["overdue"]} overdue)' if p['count'] else '') + f'  {pending}']
 
 
 def headline(figures):
@@ -443,6 +629,9 @@ FOOTER_TEXT = (
     'Procurement/Design cover all tenders; names: grey = no use, amber = used PMS. QA/QC '
     'and PM handover records may include ended assignments. Source: PMS activity log and '
     'attendance register; test sites excluded.')
+#: PD-2 Q1, Zuber's wording.
+FOOTER_PD2 = ('Delayed = Site Dashboard overdue rule at the end of the day; pending '
+              'deliveries overdue = expected date passed.')
 
 
 class _Fonts:
@@ -648,6 +837,70 @@ def _no_task_line(t):
     return _line(build)
 
 
+def _sep_run(flow, f, text, fill, last, font=None):
+    """One item kept whole, with ' ·' after it unless it is the last (the items style)."""
+    flow.run(text + ('' if last else ' ·'), font or f.body, fill, keep=True).gap(7)
+
+
+def _delayed_line(t):
+    """PD-2 D3: red label with the total (green at 0), then `site (tasks, Nd)`."""
+    d = t['delayed']
+
+    def build(flow, f):
+        fill, background = (DARK_RED, PALE_RED) if d['total'] else (GREEN, PALE_GREEN)
+        flow.run(f'Delayed tasks · {d["total"]}', f.chip, fill, background, keep=True).gap(10)
+        for i, s in enumerate(d['sites']):
+            _sep_run(flow, f, f'{s["site"]} ({s["tasks"]}, {s["days"]}d)', INK,
+                     i == len(d['sites']) - 1 and not d['more_sites'])
+        if d['more_sites']:
+            flow.run(f'+{d["more_sites"]} more sites ({d["more_tasks"]} tasks)', f.body,
+                     FAINT, keep=True)
+    return _line(build)
+
+
+def _deliveries_line(t):
+    """PD-2 D4: `site (DC no., categories, full/partial)`, "rejected" and "damaged n" in
+    red, then the running "material received x/y"."""
+    d = t['deliveries']
+
+    def build(flow, f):
+        flow.run(f'Deliveries done · {d["count"]}', f.chip, GREY_INK, GREY_CHIP,
+                 keep=True).gap(10)
+        if not d['rows']:
+            flow.run('none ·', f.body, MUTED, keep=True).gap(7)
+        for r in d['rows']:
+            flow.run(f'{r["site"]} (DC {r["dc"]}, {r["categories"]},', f.body, INK,
+                     keep=True).gap(5)
+            flow.run(r['state'], f.body_b if r['state'] == 'rejected' else f.body,
+                     RED if r['state'] == 'rejected' else INK, keep=True)
+            if r['damaged']:
+                flow.run(',', f.body, INK, keep=True).gap(5)
+                flow.run(f'damaged {r["damaged"]}', f.body_b, RED, keep=True)
+            flow.run(') ·', f.body, INK, keep=True).gap(7)
+        flow.run(f'material received {d["received"]}/{d["mobilised"]}', f.body, MUTED,
+                 keep=True)
+    return _line(build)
+
+
+def _pending_line(t):
+    """PD-2 D5 / Q5: `site (DC no., DC dated DD Mon, n days)`, overdue ones in red."""
+    p = t['pending']
+
+    def build(flow, f):
+        label = f'Pending deliveries · {p["count"]}'
+        if p['count']:
+            label += f' ({p["overdue"]} overdue)'
+        flow.run(label, f.chip, GREY_INK, GREY_CHIP, keep=True).gap(10)
+        if not p['rows']:
+            flow.run('none', f.body, MUTED, keep=True)
+        for i, r in enumerate(p['rows']):
+            days = f'{r["days"]} day' + ('' if r['days'] == 1 else 's')
+            _sep_run(flow, f, f'{r["site"]} (DC {r["dc"]}, DC dated {r["dc_dated"]}, {days})',
+                     RED if r['overdue'] else INK, i == len(p['rows']) - 1,
+                     font=f.body_b if r['overdue'] else None)
+    return _line(build)
+
+
 def _table(columns, rows):
     """A table whose cells WRAP inside their column: a row is as tall as its tallest cell,
     so no text is ever drawn past its column. `columns` = [(title, x, width, align)];
@@ -811,9 +1064,12 @@ def _boxes(fig):
     return block
 
 
-def _footer():
+def _footer(fig):
+    # PD-2 Q1: Zuber's wording, only on a report that carries the PD-2 lines.
+    text = FOOTER_TEXT + (' ' + FOOTER_PD2 if fig['has_lists'] else '')
+
     def block(draw, f, y, paint):
-        lines = _wrap(draw, FOOTER_TEXT, f.footer, CONTENT_W)
+        lines = _wrap(draw, text, f.footer, CONTENT_W)
         if paint:
             for i, line in enumerate(lines):
                 draw.text((MARGIN, y + i * 21), line, font=f.footer, fill=FAINT)
@@ -825,8 +1081,12 @@ def _blocks(fig):
     blocks = [_header(fig)]
     for t in fig['tenders']:
         blocks += [_tender_heading(t), _tiles(t), _no_update_line(t), _people(t),
-                   _no_use_band(t), _no_task_line(t), _attendance(t)]
-    return blocks + [_boxes(fig), _footer()]
+                   _no_use_band(t), _no_task_line(t)]
+        # PD-2 D7: after the no-task line, before Vendor attendance; absent on old rows.
+        if t['delayed'] is not None:
+            blocks += [_delayed_line(t), _deliveries_line(t), _pending_line(t)]
+        blocks.append(_attendance(t))
+    return blocks + [_boxes(fig), _footer(fig)]
 
 
 def render_pms_daily(payload):
