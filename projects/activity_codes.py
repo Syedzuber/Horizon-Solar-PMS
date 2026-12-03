@@ -89,6 +89,11 @@ NON_ACTIVITY_CODES = frozenset({
     # FIN-M-B5-5a (ruling Q6): the release-time marking of old Received milestones is a
     # data step on ~51 sites at once, not work on any of them.
     'milestone_legacy_marked',          # mark_legacy_received_milestones
+    # DW-13 (Zuber, Q-C3): the catch-up of open BOQs to the current formulas is a data step
+    # run by an admin on ~30 sites at once, not design work on any of them. Counted, it would
+    # show each site "Active today" and credit the admin with Design work in the Reports. The
+    # entry still shows on the site's overview feed and timeline, which do not read this set.
+    'boq_formula_catch_up',             # recalculate_open_boqs --apply
 })
 # 'milestone_amounts_imported' is deliberately NOT 'milestone_amounts_set': the Finance
 # Head check "Amount changed after Received" reads only the latter, so Finance's first
