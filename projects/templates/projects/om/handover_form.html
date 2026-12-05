@@ -14,7 +14,9 @@
    "date marked Done" label shows only while the box still holds that day (Alpine local
    state, no fetch, seeded through json_script — never typed text inside x-data); the
    server decides *_prefilled itself at submit, never from here.
-   AMC dates are shown only when the AMC type is not "none".{% endcomment %}
+   AMC dates are shown only when the AMC type is not "none".
+   `choose_files_again` is set when the form is drawn back after a POST: the browser has
+   dropped both chosen files, so the page asks for them again.{% endcomment %}
 <div class="mb-3">
   <a href="{% url 'project_overview' project.project_id %}#handover-card" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
 </div>
@@ -48,6 +50,9 @@
     {% else %}
       {% if form.non_field_errors %}
         <div class="alert alert-danger small"><ul class="mb-0">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+      {% endif %}
+      {% if choose_files_again %}
+        <div class="alert alert-warning small py-2" id="handover-choose-files-again">Choose both files again (net-meter document and customer signed sheet). Your browser cannot keep files when the form comes back; everything you typed is still here.</div>
       {% endif %}
       {% for w in warnings %}
         <div class="alert alert-warning small py-2 handover-warning">{{ w }} You can still record the handover.</div>

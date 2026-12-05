@@ -326,6 +326,44 @@ class HandoverRecordTests(OmFixture):
         self.assertEqual(len(removed), 2)
         self.assertEqual(self.task(self.project_a, CH).status, Task.NOT_STARTED)
 
+    def test_stored_content_type_is_the_checked_type_not_the_claim(self):
+        # The browser claims octet-stream (or nothing); the object must still be stored
+        # as the type its bytes were checked to be, so its signed link opens in place.
+        self.record(net_meter_document=SimpleUploadedFile(
+                        'net-meter.pdf', PDF, content_type='application/octet-stream'),
+                    customer_signed_sheet=SimpleUploadedFile('signed.png', PNG,
+                                                             content_type=''))
+        self.assertIsNotNone(self.active())
+        uploads = self.storage.return_value.storage.from_.return_value.upload.call_args_list
+        self.assertEqual([c.kwargs['file_options']['content-type'] for c in uploads],
+                         ['application/pdf', 'image/png'])
+
+    def test_store_handover_file_refuses_an_unchecked_file_itself(self):
+        # A caller that skipped the form still cannot store a file whose bytes are wrong.
+        bad = SimpleUploadedFile('x.pdf', b'not a pdf', content_type='application/pdf')
+        with self.assertRaises(om.DeliveryStorageError):
+            om.store_handover_file(self.project_a, bad)
+        self.storage.return_value.storage.from_.return_value.upload.assert_not_called()
+
+    def test_form_drawn_back_after_post_asks_for_both_files_again(self):
+        first = _client_for(self.pm_a).get(self.record_url())
+        self.assertNotContains(first, 'id="handover-choose-files-again"')
+        response = self.record(amc_type='paid')  # refused: AMC dates missing
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'id="handover-choose-files-again"')
+        self.assertContains(response, 'Choose both files again')
+        # Typed fields come back filled; only the files are lost.
+        self.assertContains(response, 'value="R. Kumar"')
+
+    def test_storage_refusal_also_asks_for_both_files_again(self):
+        self.storage.return_value.storage.from_.return_value.upload.side_effect = \
+            RuntimeError('bucket down')
+        response = self.record()
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Upload to storage failed')
+        self.assertContains(response, 'id="handover-choose-files-again"')
+        self.assertIsNone(self.active())
+
     def test_storage_off_offers_no_form_and_stores_nothing(self):
         with override_settings(SUPABASE_DELIVERY_BUCKET=''):
             page = _client_for(self.pm_a).get(self.record_url())

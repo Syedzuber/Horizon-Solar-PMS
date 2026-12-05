@@ -45,7 +45,7 @@ from django.utils import timezone
 from django.utils.html import format_html
 
 from .decorators import login_required
-from .delivery_storage import DeliveryStorageError, delivery_bucket
+from .delivery_storage import DeliveryStorageError, delivery_bucket, validate_dc_document
 from .design_storage import DesignStorageError, _client, get_design_file_url
 from .forms import ResidentialHandoverForm
 from .models import (
@@ -137,17 +137,26 @@ def store_handover_file(project, upload):
     """Store one already-validated handover file (ResidentialHandoverForm ran
     validate_dc_document) in the private delivery bucket. Returns a StoredFile; never a
     URL. Raises DeliveryStorageError — whose str() is the message for the person — when
-    the bucket is not configured, the file cannot be read, or the upload fails."""
+    the bucket is not configured, the file cannot be read, or the upload fails.
+
+    The object's content type is the CHECKED type validate_dc_document() returns for the
+    extension whose leading bytes it matched (application/pdf, image/jpeg, image/png),
+    never the type the browser claimed. A browser may claim application/octet-stream or
+    nothing (validate_dc_document accepts both), and an object stored under that claim
+    downloads instead of opening when its signed link is clicked. upload_dc_document()
+    stores the checked type for the same reason."""
     bucket = delivery_bucket()
     if not bucket:
         raise DeliveryStorageError(HANDOVER_STORAGE_OFF)
+    # Asked again here, not carried over from the form: it is a few bytes' read, and it
+    # keeps this function correct for a caller that did not go through the form.
+    content_type = validate_dc_document(upload)
     path = _handover_path(project.pk, upload.name)
     try:
         upload.seek(0)
         payload = upload.read()
     except Exception:
         raise DeliveryStorageError(f'{upload.name}: the file could not be read.')
-    content_type = getattr(upload, 'content_type', '') or 'application/octet-stream'
     try:
         _client().storage.from_(bucket).upload(
             path=path, file=payload, file_options={'content-type': content_type})
@@ -628,6 +637,11 @@ def handover_record(request, project_id):
             'today':          timezone.localdate(),
             'amc_choices':    ResidentialHandover.AMC_TYPE_CHOICES,
             'no_task':        handover_task(project) is None,
+            # A form drawn back after a POST (a field error, or storage refusing a file)
+            # has lost both files: a browser never refills a file input, and the server
+            # keeps nothing it has not stored. Typed fields come back; the files must be
+            # chosen again, and the page says so.
+            'choose_files_again': form.is_bound,
         }, status=status)
 
     if request.method != 'POST':
