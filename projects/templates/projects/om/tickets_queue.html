@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}O&amp;M tickets{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B3a (B3a-P10, answer 8). Every Residential ticket across sites
+   (om_tickets.ticket_queue; the O&M head and the Admin). Four tabs switched by ?tab= (a
+   plain link, no fetch): Open / Assigned, In progress, Late (not attended and past its
+   response due time), Closed (with Cancelled; the latest closed_limit). Unfinished tabs
+   are ordered by response due time, soonest first.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'om_residential_list' %}" class="text-decoration-none text-muted">&larr; O&amp;M — Residential</a>
+</div>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h4 class="mb-0">O&amp;M tickets</h4>
+  {% if can_targets %}<a href="{% url 'om_ticket_targets' %}" class="btn btn-outline-secondary btn-sm" id="queue-targets-link">Response targets</a>{% endif %}
+</div>
+
+<ul class="nav nav-tabs mb-3 flex-nowrap overflow-auto">
+  {% for key, label, count in tabs %}
+    <li class="nav-item">
+      <a class="nav-link text-nowrap {% if key == active_tab %}active{% endif %}" href="?tab={{ key }}" id="queue-tab-{{ key }}">
+        {{ label }} <span class="badge {% if key == active_tab %}bg-success{% elif key == 'late' and count %}bg-danger{% else %}bg-secondary{% endif %}">{{ count }}</span>
+      </a>
+    </li>
+  {% endfor %}
+</ul>
+
+{% if rows %}
+  <div class="list-group mb-3" id="queue-rows">
+    {% for t in rows %}
+      <a href="{% url 'om_ticket_detail' t.project.project_id t.pk %}" class="list-group-item list-group-item-action small" data-ticket="{{ t.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ t.project.project_id }} · #{{ t.pk }} · {{ t.get_category_display }}</span>
+          <span>{% include "projects/om/_ticket_badges.html" %}</span>
+        </div>
+        <div class="text-truncate">{{ t.project.customer_name }} — {{ t.description }}</div>
+        <div class="text-muted">
+          Due {{ t.response_due_at|date:"d M, H:i" }}
+          · {% if t.assigned_to %}{{ t.assigned_to.user.get_full_name|default:t.assigned_to.user.username }}{% else %}not assigned{% endif %}
+          {% if t.resolution_text %}· resolved in {{ t.resolution_text }}{% endif %}
+        </div>
+      </a>
+    {% endfor %}
+  </div>
+  {% if active_tab == 'closed' and rows|length >= closed_limit %}<p class="text-muted small">Showing the latest {{ closed_limit }}.</p>{% endif %}
+{% else %}
+  <p class="text-muted small" id="queue-empty">No tickets here.</p>
+{% endif %}
+{% endblock %}

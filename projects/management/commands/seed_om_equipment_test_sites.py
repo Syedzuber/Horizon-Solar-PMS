@@ -18,6 +18,13 @@ the ledger row is written with notify=False and the payment milestones activatio
 are not made (the register does not read them). Plant Commissioning is set Done directly —
 seed data, not a person's click.
 
+OM-R-B3a adds two Site Engineers who hold no task anywhere, "om_b3a_test_se1" and
+"om_b3a_test_se2" (no usable password), for the ticket walk: assigned a ticket on site A
+they must reach the ticket pages and nothing else. The normal seed makes them;
+`--ticket-ses` makes only them (idempotent), for a checkout whose sites already exist.
+`--teardown` also removes every ticket, event and photo on the test sites, the photos'
+storage objects (after the database commit) and the two engineers.
+
 REFUSES TO RUN unless the database host is local (_demo_support.database_is_local) AND the
 database name starts with "solarpms_" (the production database is neither), and while the
 email or WhatsApp master switch is on (the local .env carries live keys).
@@ -35,6 +42,7 @@ from projects.management.commands._demo_support import (
 
 SEED_PREFIX = 'O&M B2 TEST'
 SEED_PM_USERNAME = 'om_b2_test_pm'
+SEED_SE_USERNAMES = ('om_b3a_test_se1', 'om_b3a_test_se2')   # OM-R-B3a ticket walk
 DB_NAME_PREFIX = 'solarpms_'
 SITES = (
     # (letter, PC Done, dc_capacity_kw)
@@ -49,7 +57,10 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--teardown', action='store_true',
-                            help='Remove the sites, their O&M rows and the seed PM.')
+                            help='Remove the sites, their O&M rows, the seed PM and SEs.')
+        parser.add_argument('--ticket-ses', action='store_true',
+                            help='OM-R-B3a: only make the two test Site Engineers '
+                                 '(idempotent).')
 
     def _refuse_unless_safe(self):
         reasons = []
@@ -74,8 +85,27 @@ class Command(BaseCommand):
         self._refuse_unless_safe()
         if options['teardown']:
             self._teardown()
+        elif options['ticket_ses']:
+            with transaction.atomic():
+                self._seed_ticket_ses()
         else:
             self._seed()
+
+    def _seed_ticket_ses(self):
+        """OM-R-B3a: the two test Site Engineers, made or re-activated. They hold no task,
+        so a ticket assigned to one is their ONLY link to a site (answer Q1 (c))."""
+        for n, username in enumerate(SEED_SE_USERNAMES, start=1):
+            user, _ = User.objects.get_or_create(
+                username=username,
+                defaults={'first_name': 'O&M B3a', 'last_name': f'Test SE {n}',
+                          'email': f'{username.replace("_", "-")}@example.invalid'})
+            user.set_unusable_password()
+            user.is_active = True  # an earlier teardown may have switched it off
+            user.save()
+            se = user.profile  # made by the post_save signal on User
+            se.role, se.is_active = 'Site Engineer', True
+            se.save()
+            self.stdout.write(f'  Site Engineer {username} (profile {se.pk})')
 
     def _sites(self):
         # Lazy import, as above.
@@ -129,6 +159,7 @@ class Command(BaseCommand):
                     ).update(status=Task.DONE, completed_at=timezone.now())
                 self.stdout.write(f'  {project.project_id}  {project.customer_name}  '
                                   f'PC Done={commissioned}  DC={dc or "not set"}')
+            self._seed_ticket_ses()
         self.stdout.write(self.style.SUCCESS(f'Seeded 3 test sites; log in as '
                                              f'{SEED_PM_USERNAME}.'))
 
@@ -136,10 +167,21 @@ class Command(BaseCommand):
         # Lazy imports, as above.
         from projects.models import (
             ResidentialEquipment, ResidentialEquipmentChange, ResidentialEquipmentUpload,
-            ResidentialHandover, SitePmAssignment,
+            ResidentialHandover, ResidentialTicket, ResidentialTicketEvent,
+            ResidentialTicketPhoto, SitePmAssignment,
         )
+        from projects.om_tickets import discard_unrecorded_ticket_photos
         sites = list(self._sites())
+        # OM-R-B3a: the walk's ticket photos, read before their rows go so the storage
+        # objects can be removed once the deletion has committed (never before: a rolled
+        # back teardown must not leave rows pointing at removed files).
+        photos = list(ResidentialTicketPhoto.objects.filter(ticket__project__in=sites)
+                      .values('bucket', 'path'))
         with transaction.atomic():
+            # Every ticket foreign key is PROTECT: photos, then events, then tickets.
+            ResidentialTicketPhoto.objects.filter(ticket__project__in=sites).delete()
+            ResidentialTicketEvent.objects.filter(ticket__project__in=sites).delete()
+            ResidentialTicket.objects.filter(project__in=sites).delete()
             # The seat history change_site_pm() wrote at seed time PROTECTs the site; it is
             # the seed's own row on a test site, removed with the site.
             SitePmAssignment.objects.filter(site__in=sites).delete()
@@ -172,4 +214,20 @@ class Command(BaseCommand):
                     User.objects.filter(pk=seed_pm.pk).update(is_active=False)
                     self.stdout.write(f'  kept {SEED_PM_USERNAME} (inactive): rows still '
                                       f'name it')
+            for se_user in User.objects.filter(username__in=SEED_SE_USERNAMES):
+                try:
+                    with transaction.atomic():
+                        se_user.delete()
+                    self.stdout.write(f'  deleted {se_user.username}')
+                except ProtectedError:
+                    # A ticket on a real site (outside the seed) still names the engineer:
+                    # the login is switched off instead. Race: none — a seed-only user
+                    # with no usable password; nothing else writes this row.
+                    User.objects.filter(pk=se_user.pk).update(is_active=False)
+                    self.stdout.write(f'  kept {se_user.username} (inactive): rows still '
+                                      f'name it')
+        # After the commit: the rows are gone, so the product's guarded remover (bills
+        # bucket, om-ticket folders, unrecorded paths only) accepts each object.
+        removed = discard_unrecorded_ticket_photos(photos)
+        self.stdout.write(f'  removed {removed} of {len(photos)} ticket photo objects')
         self.stdout.write(self.style.SUCCESS(f'Removed {len(sites)} test sites.'))

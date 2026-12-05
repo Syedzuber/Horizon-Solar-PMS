@@ -1,0 +1,14 @@
+{% comment %}OM-R-B3a. One ticket's badges, shared by every ticket list and the ticket page:
+   status, priority, and the response state om_tickets.annotate_timing() set on the row —
+   "Response overdue by N h" (not attended, past due: the Late tab, answer 8), "Response
+   late by N h" (attended after the due time), and "Assigned SE inactive — reassign".
+   Expects `t` (a ResidentialTicket after annotate_timing).{% endcomment %}
+{% if t.status == 'open' %}<span class="badge bg-secondary">Open</span>
+{% elif t.status == 'assigned' %}<span class="badge bg-info text-dark">Assigned</span>
+{% elif t.status == 'in_progress' %}<span class="badge bg-primary">In progress</span>
+{% elif t.status == 'closed' %}<span class="badge bg-success">Closed</span>
+{% else %}<span class="badge bg-light text-muted border">Cancelled</span>{% endif %}
+<span class="badge {% if t.priority == 'high' %}bg-danger{% elif t.priority == 'medium' %}bg-warning text-dark{% else %}bg-light text-dark border{% endif %}">{{ t.get_priority_display }}</span>
+{% if t.response_overdue_h %}<span class="badge bg-danger" data-ticket-overdue>Response overdue by {{ t.response_overdue_h }} h</span>{% endif %}
+{% if t.response_late_h %}<span class="badge bg-warning text-dark" data-ticket-late>Response late by {{ t.response_late_h }} h</span>{% endif %}
+{% if t.assignee_inactive %}<span class="badge bg-danger" data-ticket-inactive>Assigned SE inactive — reassign</span>{% endif %}

@@ -12,6 +12,7 @@ from . import qaqc_views     # Closeout step 3 site QA/QC engineer screen — se
 from . import cod_views      # Closeout step 4 COD record screens — separate module, same pattern
 from . import om_residential  # OM-R-B1 Residential handover + O&M list — separate module, same pattern
 from . import om_equipment    # OM-R-B2 Residential equipment register — separate module, same pattern
+from . import om_tickets      # OM-R-B3a Residential O&M tickets — separate module, same pattern
 from . import site_drawings_views  # DR-2 site drawings card and drawing open — separate module, same pattern
 from . import design_boq_group_views  # B-5a design BOQ groups — separate module, same pattern
 from . import notify_views   # T2 notification template Admin screens — separate module, same pattern
@@ -338,6 +339,23 @@ urlpatterns = [
     path('om/residential/<str:project_id>/equipment/<int:item_pk>/void/', om_equipment.equipment_void, name='om_equipment_void'),
     path('om/residential/<str:project_id>/equipment/upload/', om_equipment.equipment_upload, name='om_equipment_upload'),
     path('om/residential/<str:project_id>/equipment/template/', om_equipment.equipment_template, name='om_equipment_template'),
+    # OM-R-B3a — Residential O&M tickets. The ticket pages are gated by the ticket
+    # helpers only (user_can_read_om_ticket and each action's own), never by a view of the
+    # site: an assigned Site Engineer works from here (answer Q1 (c)). The queue, My O&M
+    # tickets and the targets screen sit beside the O&M list.
+    path('om/residential/tickets/', om_tickets.ticket_queue, name='om_ticket_queue'),
+    path('om/residential/ticket-targets/', om_tickets.ticket_targets, name='om_ticket_targets'),
+    path('om/tickets/mine/', om_tickets.my_tickets, name='om_my_tickets'),
+    path('om/residential/<str:project_id>/tickets/', om_tickets.site_tickets, name='om_site_tickets'),
+    path('om/residential/<str:project_id>/tickets/raise/', om_tickets.ticket_raise, name='om_ticket_raise'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/', om_tickets.ticket_detail, name='om_ticket_detail'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/assign/', om_tickets.ticket_assign, name='om_ticket_assign'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/start/', om_tickets.ticket_start, name='om_ticket_start'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/update/', om_tickets.ticket_update, name='om_ticket_update'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/close/', om_tickets.ticket_close, name='om_ticket_close'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/reopen/', om_tickets.ticket_reopen, name='om_ticket_reopen'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/cancel/', om_tickets.ticket_cancel, name='om_ticket_cancel'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/photo/<int:photo_pk>/', om_tickets.ticket_photo, name='om_ticket_photo'),
     # TD-B2 tender documents (OPEX sites under a Program; 404 elsewhere) — Admin, or
     # anyone managing a site in the tender (403 for other viewers). Upload and void are
     # POST only and re-check the same gate.

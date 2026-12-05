@@ -9162,6 +9162,349 @@ class ResidentialEquipmentChange(models.Model):
         return self.FIELD_LABELS.get(self.field, self.field)
 
 
+# ---------------------------------------------------------------------------
+# OM-R-B3a — Residential O&M tickets (RR-4, RR-6; docs/om-r-b3a-preflight-answers.md)
+# ---------------------------------------------------------------------------
+
+#: The three priorities, shared by OMPriorityTarget and ResidentialTicket (B3a-P3).
+OM_PRIORITY_HIGH   = 'high'
+OM_PRIORITY_MEDIUM = 'medium'
+OM_PRIORITY_LOW    = 'low'
+OM_PRIORITY_CHOICES = [
+    (OM_PRIORITY_HIGH,   'High'),
+    (OM_PRIORITY_MEDIUM, 'Medium'),
+    (OM_PRIORITY_LOW,    'Low'),
+]
+
+
+class OMPriorityTarget(models.Model):
+    """The response-time target for one ticket priority (B3a-P3): how many hours after a
+    ticket is raised it must be attended. One row per priority, seeded by migration 0169
+    with the placeholder values High 24, Medium 72, Low 168 (7 days).
+
+    EDITED ON ONE SCREEN (om_tickets.ticket_targets) by the O&M head, role Admin and role
+    CEO (permissions.user_can_edit_om_targets). A seeded row has updated_by NULL, which the
+    screen shows as "placeholder" until someone saves a value.
+
+    A TICKET SNAPSHOTS ITS TARGET when raised (ResidentialTicket.target_hours and
+    response_due_at), so editing a row here never rewrites any ticket's history.
+
+    WRITTEN BY the seed migration and om_tickets.save_targets() only.
+    """
+    priority = models.CharField(max_length=10, choices=OM_PRIORITY_CHOICES, unique=True)
+    hours = models.PositiveIntegerField()  # response target in hours; > 0
+    updated_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_priority_targets_set')  # NULL = the seeded placeholder, never edited
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['hours', 'pk']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(hours__gt=0),
+                                   name='om_priority_target_hours_positive'),
+            models.CheckConstraint(
+                condition=models.Q(priority__in=['high', 'medium', 'low']),
+                name='om_priority_target_priority_valid'),
+        ]
+
+    def __str__(self):
+        return f"{self.get_priority_display()}: {self.hours} h"
+
+    @property
+    def is_placeholder(self):
+        return self.updated_by_id is None
+
+
+class ResidentialTicket(models.Model):
+    """One customer complaint on a Residential site after handover (OM-R-B3a, RR-6): what
+    is wrong, how urgent, who is attending it, and how it was closed.
+
+    STATES (B3a-P5). Open (unassigned) -> Assigned -> In progress -> Closed; Closed can be
+    reopened, back to Assigned with the same Site Engineer, or to Open when that person is
+    no longer an active Site Engineer (answer 6). Open, Assigned or In progress can be
+    Cancelled (raised in error, with a note). Nothing is hard-deleted.
+
+    RESPONSE (B3a-P4, answers 7-9). `target_hours` is the priority's OMPriorityTarget at
+    the moment of raising, and `response_due_at` = raised_at + target_hours, both
+    snapshots. `attended_at` is set ONCE: the first start, or a close before any start; a
+    reopen keeps it. Resolution is measured from raised_at to the latest closed_at.
+
+    AUTHORITY COMES FROM THE ASSIGNMENT (RR-4, answer Q1 (c)). An assigned Site Engineer
+    acts on this ticket through the ticket pages only; the assignment opens no view of the
+    site and no work gate (permissions.user_can_act_on_om_ticket).
+
+    WRITTEN BY om_tickets' writers only (raise, assign, start, add update, close, reopen,
+    cancel), each locking this row and writing a ResidentialTicketEvent in the same
+    transaction. No save() override, no signals; the constraints below are the database's
+    part, and the cross-row rules (the site is a candidate, who is acting) are the
+    writers'.
+    """
+
+    OPEN        = 'open'
+    ASSIGNED    = 'assigned'
+    IN_PROGRESS = 'in_progress'
+    CLOSED      = 'closed'
+    CANCELLED   = 'cancelled'
+    STATUS_CHOICES = [
+        (OPEN,        'Open'),
+        (ASSIGNED,    'Assigned'),
+        (IN_PROGRESS, 'In progress'),
+        (CLOSED,      'Closed'),
+        (CANCELLED,   'Cancelled'),
+    ]
+    #: Not yet finished: may be assigned, cancelled; counted as "open" on the card.
+    LIVE_STATUSES = (OPEN, ASSIGNED, IN_PROGRESS)
+    #: Held by a Site Engineer: assigned_to is required in these.
+    HELD_STATUSES = (ASSIGNED, IN_PROGRESS)
+
+    CATEGORY_NO_GENERATION  = 'no_generation'
+    CATEGORY_LOW_GENERATION = 'low_generation'
+    CATEGORY_DAMAGE         = 'damage'
+    CATEGORY_NET_METER      = 'net_meter_billing'
+    CATEGORY_OTHER          = 'other'
+    CATEGORY_CHOICES = [
+        (CATEGORY_NO_GENERATION,  'No generation'),
+        (CATEGORY_LOW_GENERATION, 'Low generation'),
+        (CATEGORY_DAMAGE,         'Damage'),
+        (CATEGORY_NET_METER,      'Net meter or billing'),
+        (CATEGORY_OTHER,          'Other'),
+    ]
+
+    # PROTECT throughout: an accountability record; projects soft-delete.
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name='om_tickets')
+    category = models.CharField(max_length=30, choices=CATEGORY_CHOICES)
+    priority = models.CharField(max_length=10, choices=OM_PRIORITY_CHOICES)
+    description = models.TextField()  # required; stored stripped
+    customer_contact_name = models.CharField(max_length=200, blank=True,
+                                             default='')  # as reported; optional
+    customer_contact_phone = models.CharField(max_length=20, blank=True,
+                                              default='')  # as reported; optional
+    reported_on = models.DateField()  # the day the customer reported it; may precede the handover
+    raised_on = models.DateField()  # IST date of raised_at, set by the writer (answer 10)
+    raised_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                                  related_name='om_tickets_raised')
+    raised_at = models.DateTimeField(default=timezone.now)
+    target_hours = models.PositiveIntegerField()  # OMPriorityTarget.hours when raised (snapshot)
+    response_due_at = models.DateTimeField()  # raised_at + target_hours (snapshot, answer 9)
+
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=OPEN)
+    assigned_to = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_tickets_assigned')  # the Site Engineer holding it; kept on close/cancel as history
+    attended_at = models.DateTimeField(null=True, blank=True)  # first start or close; never reset (answer 7)
+    attended_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_tickets_attended')
+
+    closed_at = models.DateTimeField(null=True, blank=True)  # the LATEST close; cleared on reopen
+    closed_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_tickets_closed')
+    close_remark = models.TextField(blank=True, default='')  # required while Closed
+
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_tickets_cancelled')
+    cancel_note = models.TextField(blank=True, default='')  # required while Cancelled
+
+    class Meta:
+        ordering = ['-raised_at', '-pk']
+        indexes = [
+            # The assigned Site Engineer's "My O&M tickets" and the per-ticket authority.
+            models.Index(fields=['assigned_to', 'status'], name='om_ticket_assignee_status'),
+            # The card's and the O&M list's per-site counts.
+            models.Index(fields=['project', 'status'], name='om_ticket_project_status'),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=['open', 'assigned', 'in_progress', 'closed',
+                                               'cancelled']),
+                name='om_ticket_status_valid'),
+            models.CheckConstraint(
+                condition=models.Q(category__in=['no_generation', 'low_generation', 'damage',
+                                                 'net_meter_billing', 'other']),
+                name='om_ticket_category_valid'),
+            models.CheckConstraint(
+                condition=models.Q(priority__in=['high', 'medium', 'low']),
+                name='om_ticket_priority_valid'),
+            models.CheckConstraint(condition=~models.Q(description=''),
+                                   name='om_ticket_description_required'),
+            models.CheckConstraint(condition=models.Q(target_hours__gt=0),
+                                   name='om_ticket_target_hours_positive'),
+            models.CheckConstraint(
+                condition=models.Q(response_due_at__gt=models.F('raised_at')),
+                name='om_ticket_due_after_raised'),
+            # Answer 10: a plain date comparison; the writer sets raised_on to the IST day.
+            models.CheckConstraint(
+                condition=models.Q(reported_on__lte=models.F('raised_on')),
+                name='om_ticket_reported_not_after_raised'),
+            # B3a-P5: Open means unassigned; Assigned and In progress name the holder.
+            models.CheckConstraint(
+                condition=(~models.Q(status='open') | models.Q(assigned_to__isnull=True)),
+                name='om_ticket_open_unassigned'),
+            models.CheckConstraint(
+                condition=(~models.Q(status__in=['assigned', 'in_progress'])
+                           | models.Q(assigned_to__isnull=False)),
+                name='om_ticket_held_has_assignee'),
+            # Attended is when and who together; never before the raise (B3a-P4).
+            models.CheckConstraint(
+                condition=((models.Q(attended_at__isnull=True)
+                            & models.Q(attended_by__isnull=True))
+                           | (models.Q(attended_at__isnull=False)
+                              & models.Q(attended_by__isnull=False)
+                              & models.Q(attended_at__gte=models.F('raised_at')))),
+                name='om_ticket_attended_fields'),
+            # Started or closed means attended (a close before any start counts, answer 15).
+            models.CheckConstraint(
+                condition=(~models.Q(status__in=['in_progress', 'closed'])
+                           | models.Q(attended_at__isnull=False)),
+                name='om_ticket_worked_is_attended'),
+            # Closed is when, who and the remark together, and only while Closed (a reopen
+            # clears them; the event rows keep every close).
+            models.CheckConstraint(
+                condition=((models.Q(status='closed')
+                            & models.Q(closed_at__isnull=False)
+                            & models.Q(closed_by__isnull=False)
+                            & ~models.Q(close_remark='')
+                            & models.Q(closed_at__gte=models.F('raised_at')))
+                           | (~models.Q(status='closed')
+                              & models.Q(closed_at__isnull=True)
+                              & models.Q(closed_by__isnull=True)
+                              & models.Q(close_remark=''))),
+                name='om_ticket_close_fields'),
+            # Cancelled is when, who and the note together, and only while Cancelled.
+            models.CheckConstraint(
+                condition=((models.Q(status='cancelled')
+                            & models.Q(cancelled_at__isnull=False)
+                            & models.Q(cancelled_by__isnull=False)
+                            & ~models.Q(cancel_note='')
+                            & models.Q(cancelled_at__gte=models.F('raised_at')))
+                           | (~models.Q(status='cancelled')
+                              & models.Q(cancelled_at__isnull=True)
+                              & models.Q(cancelled_by__isnull=True)
+                              & models.Q(cancel_note=''))),
+                name='om_ticket_cancel_fields'),
+        ]
+
+    def __str__(self):
+        return f"{self.project.project_id} — ticket {self.pk} ({self.status})"
+
+    @property
+    def is_live(self):
+        return self.status in self.LIVE_STATUSES
+
+
+class ResidentialTicketEvent(models.Model):
+    """One thing that happened to a ResidentialTicket (B3a-P5): its raise, every
+    assignment, start, update, close, reopen and cancel — from, to, who, when, the note,
+    and for (re)assignments the Site Engineer given it and the one it was taken from.
+
+    `assignee` on assign / reassign events is also what makes a ticket readable to every
+    Site Engineer who ever held it (answer 3: "assigned or any previous SE").
+
+    WRITTEN BY om_tickets' writers only, in the same transaction as the ticket change;
+    append-only.
+    """
+    RAISE    = 'raise'
+    ASSIGN   = 'assign'
+    REASSIGN = 'reassign'
+    START    = 'start'
+    UPDATE   = 'update'
+    CLOSE    = 'close'
+    REOPEN   = 'reopen'
+    CANCEL   = 'cancel'
+    KIND_CHOICES = [
+        (RAISE,    'Raised'),
+        (ASSIGN,   'Assigned'),
+        (REASSIGN, 'Reassigned'),
+        (START,    'Started'),
+        (UPDATE,   'Update'),
+        (CLOSE,    'Closed'),
+        (REOPEN,   'Reopened'),
+        (CANCEL,   'Cancelled'),
+    ]
+
+    ticket = models.ForeignKey(ResidentialTicket, on_delete=models.PROTECT,
+                               related_name='events')
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    from_status = models.CharField(max_length=20, blank=True, default='')  # '' on the raise event
+    to_status = models.CharField(max_length=20)  # equals from_status on an update
+    actor = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                              related_name='om_ticket_events_made')
+    at = models.DateTimeField(default=timezone.now)
+    note = models.TextField(blank=True, default='')  # required for update / close / reopen / cancel
+    assignee = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_ticket_events_assigned')  # the SE given the ticket (assign / reassign / reopen to them)
+    previous_assignee = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_ticket_events_unassigned')  # the SE it was taken from (reassign / reopen)
+
+    class Meta:
+        ordering = ['ticket', 'at', 'pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(kind__in=['raise', 'assign', 'reassign', 'start', 'update',
+                                             'close', 'reopen', 'cancel']),
+                name='om_ticket_event_kind_valid'),
+            models.CheckConstraint(
+                condition=(~models.Q(kind__in=['update', 'close', 'reopen', 'cancel'])
+                           | ~models.Q(note='')),
+                name='om_ticket_event_note_required'),
+            models.CheckConstraint(
+                condition=(~models.Q(kind__in=['assign', 'reassign'])
+                           | models.Q(assignee__isnull=False)),
+                name='om_ticket_event_assignee_required'),
+            models.CheckConstraint(
+                condition=(~models.Q(kind='reassign')
+                           | models.Q(previous_assignee__isnull=False)),
+                name='om_ticket_event_reassign_from'),
+        ]
+
+    def __str__(self):
+        return f"ticket {self.ticket_id} {self.kind} {self.from_status}->{self.to_status}"
+
+
+class ResidentialTicketPhoto(models.Model):
+    """One photo attached to a ticket event — the raise, an update or the close (B3a-P8,
+    answers 11-12: JPG/PNG, first bytes checked, at most 5 per action, at least one on
+    close). Private: the bills bucket under <site>/om-ticket/<uuid>.<ext>, opened through
+    om_tickets.ticket_photo, which signs a link at the click. No URL is stored.
+
+    WRITTEN BY om_tickets' writers only, in the same transaction as the event.
+    """
+    ticket = models.ForeignKey(ResidentialTicket, on_delete=models.PROTECT,
+                               related_name='photos')
+    event = models.ForeignKey(ResidentialTicketEvent, on_delete=models.PROTECT,
+                              related_name='photos')
+    file_name = models.CharField(max_length=255)  # original filename, as uploaded
+    bucket = models.CharField(max_length=100)  # the bills bucket at write time
+    path = models.CharField(max_length=500)  # <project_id>/om-ticket/<uuid4>.<ext>
+    content_type = models.CharField(max_length=20)  # the CHECKED type: image/jpeg or image/png
+    size_kb = models.PositiveIntegerField()
+    uploaded_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                                    related_name='om_ticket_photos_uploaded')
+    uploaded_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['event', 'pk']
+        constraints = [
+            models.UniqueConstraint(fields=['bucket', 'path'],
+                                    name='uniq_om_ticket_photo_object'),
+            models.CheckConstraint(
+                condition=models.Q(content_type__in=['image/jpeg', 'image/png']),
+                name='om_ticket_photo_type'),
+            models.CheckConstraint(
+                condition=(~models.Q(bucket='') & ~models.Q(path='') & ~models.Q(file_name='')),
+                name='om_ticket_photo_location'),
+        ]
+
+    def __str__(self):
+        return f"ticket {self.ticket_id} photo {self.file_name}"
+
+
 class QaqcVisit(models.Model):
     """One QA/QC spot-check visit to an OPEX site by its assigned QA/QC engineer
     (closeout step 7, CL-5, CL-B, CL-C; decisions V-1 to V-10).

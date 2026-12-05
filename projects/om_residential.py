@@ -52,11 +52,13 @@ from .models import (
     REASON_HANDOVER_WITHDRAWN, Project, ResidentialHandover, Task, UserProfile, log_activity,
 )
 from .permissions import (
-    om_residential_candidates_q, user_can_record_residential_handover,
+    om_residential_candidates_q, user_can_edit_om_targets,
+    user_can_record_residential_handover,
     user_can_view_om_residential, user_can_view_project,
     user_can_withdraw_residential_handover,
 )
 from .om_equipment import equipment_count_parts, equipment_counts
+from .om_tickets import open_ticket_counts, ticket_card_context
 from .punch_points import open_punch_points_for_project
 from .scheduling import schedule_site_safely, status_change_reschedules
 from .site_pm import refuse_site_view_404
@@ -348,6 +350,8 @@ def handover_card_context(project, user):
     only when a button could be drawn (an Active site with nothing recorded, or an active
     record to withdraw), and the open punch point count only for a viewer who may record.
     OM-R-B2 (T5) adds ONE grouped query for the equipment count line, for every viewer.
+    OM-R-B3a (T4) adds the ticket line for those who may read the site's tickets: ONE
+    aggregate query for them, none for anyone else (om_tickets.ticket_card_context).
     """
     if project.project_type != 'Residential' or project.status == 'Draft':
         return {'show_handover_card': False}
@@ -378,6 +382,17 @@ def handover_card_context(project, user):
         open_points = open_punch_points_for_project(project).count()
     # OM-R-B2 (T5): the equipment count line — ONE grouped query, the card's only B2 cost.
     equipment_parts = equipment_count_parts(equipment_counts(project))
+    # OM-R-B3a (T4): the ticket line. Whoever may record or withdraw the handover is O&M
+    # ticket staff on this site (the same people: Admin, the O&M head, the site's managers
+    # — tests_om_r_b3a pins it), so when one of those answers was computed above it is
+    # passed on and the reader check costs no second coordinator lookup.
+    if record_possible:
+        ticket_staff = may_record
+    elif active is not None:
+        ticket_staff = may_withdraw
+    else:
+        ticket_staff = None
+    ticket_context = ticket_card_context(project, user, is_staff=ticket_staff)
     if active is not None:
         state = 'recorded'
     elif task is not None and task.status == Task.DONE:
@@ -395,6 +410,7 @@ def handover_card_context(project, user):
         'handover_warnings':      warnings,
         'handover_open_points':   open_points,
         'equipment_parts':        equipment_parts,
+        **ticket_context,
     }
 
 
@@ -781,7 +797,8 @@ def om_residential_list(request):
     viewers' recording right apply, so no per-row permission query is needed.
 
     Three queries whatever the number of sites: the candidates (PM joined), their
-    Customer Handover tasks' statuses, and their active handovers.
+    Customer Handover tasks' statuses, and their active handovers. OM-R-B3a adds the
+    "Open tickets" column: ONE grouped query for the whole list.
     """
     # The list is the O&M head's work queue; see user_can_view_om_residential().
     if not user_can_view_om_residential(request.user):
@@ -799,9 +816,12 @@ def om_residential_list(request):
                ResidentialHandover.objects.filter(project__in=site_pks,
                                                   withdrawn_at__isnull=True)}
 
+    open_tickets = open_ticket_counts(site_pks)
+
     tabs = {key: [] for key, _ in LIST_TABS}
     for site in sites:
         site.handover = records.get(site.pk)
+        site.open_tickets = open_tickets.get(site.pk, 0)
         if site.handover is not None:
             tabs['handed'].append(site)
         elif task_status.get(site.pk) == Task.DONE:
@@ -816,4 +836,7 @@ def om_residential_list(request):
         'tabs':       [(key, label, len(tabs[key])) for key, label in LIST_TABS],
         'active_tab': active_tab,
         'rows':       tabs[active_tab],
+        # OM-R-B3a: both of this list's viewers may open the ticket queue; the targets
+        # link is drawn by its own helper (the O&M head and the Admin may both edit).
+        'can_targets': user_can_edit_om_targets(request.user),
     })

@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block title %}Ticket #{{ ticket.pk }} — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B3a. One ticket (om_tickets.ticket_detail), phone first.
+   Readers: O&M staff, the CEO, Admin, and the Site Engineer who holds or held it (answer 3).
+   THE SITE SUMMARY IS READ-ONLY AND SELF-CONTAINED (answer Q1 (c)): code, customer,
+   address, PM, DC capacity, handover state without files, active equipment. A Site
+   Engineer working from the ticket has no view of the site, so the overview link is drawn
+   only for show_site_link.
+   Actions are drawn per `can` (each action's permission helper) inside closed <details>
+   (no script); a refused action reopens its own box with the reason and the typed text.
+   Every action form posts the status the page showed (expected_status), so a ticket that
+   moved on meanwhile is refused rather than overwritten. Photos open through
+   om_ticket_photo, which signs a link at the click.{% endcomment %}
+<div class="mb-3">
+  {% if show_site_link %}
+    <a href="{% url 'om_site_tickets' project.project_id %}" class="text-decoration-none text-muted">&larr; Tickets on {{ project.project_id }}</a>
+  {% else %}
+    <a href="{% url 'om_my_tickets' %}" class="text-decoration-none text-muted">&larr; My O&amp;M tickets</a>
+  {% endif %}
+</div>
+
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+  <h5 class="mb-0">Ticket #{{ ticket.pk }} · {{ ticket.get_category_display }}</h5>
+  <div id="ticket-badges">{% with t=ticket %}{% include "projects/om/_ticket_badges.html" %}{% endwith %}</div>
+</div>
+
+<div class="card shadow-sm mb-3" id="ticket-facts">
+  <div class="card-body small">
+    <p class="mb-2" style="white-space:pre-line;">{{ ticket.description }}</p>
+    <div class="row g-2">
+      <div class="col-6 col-md-3"><div class="text-muted">Reported on</div><div>{{ ticket.reported_on|date:"d M Y" }}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">Raised</div><div>{{ ticket.raised_at|date:"d M Y, H:i" }}<br><span class="text-muted">by {{ ticket.raised_by.user.get_full_name|default:ticket.raised_by.user.username }}</span></div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">Response due</div><div id="ticket-due">{{ ticket.response_due_at|date:"d M Y, H:i" }}<br><span class="text-muted">target {{ ticket.target_hours }} h</span></div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">Attended</div><div id="ticket-attended">{% if ticket.attended_at %}{{ ticket.attended_at|date:"d M Y, H:i" }}<br><span class="text-muted">by {{ ticket.attended_by.user.get_full_name|default:ticket.attended_by.user.username }}</span>{% else %}—{% endif %}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">Site Engineer</div><div id="ticket-holder">{% if ticket.assigned_to %}{{ ticket.assigned_to.user.get_full_name|default:ticket.assigned_to.user.username }}{% else %}Not assigned{% endif %}</div></div>
+      {% if ticket.customer_contact_name or ticket.customer_contact_phone %}
+        <div class="col-6 col-md-3"><div class="text-muted">Customer contact</div><div>{{ ticket.customer_contact_name }}{% if ticket.customer_contact_phone %}<br><a href="tel:{{ ticket.customer_contact_phone }}">{{ ticket.customer_contact_phone }}</a>{% endif %}</div></div>
+      {% endif %}
+      {% if ticket.status == 'closed' %}
+        <div class="col-12" id="ticket-closed"><div class="text-muted">Closed by {{ ticket.closed_by.user.get_full_name|default:ticket.closed_by.user.username }}, {{ ticket.closed_at|date:"d M Y, H:i" }} · resolved in {{ ticket.resolution_text }}</div><div style="white-space:pre-line;">{{ ticket.close_remark }}</div></div>
+      {% elif ticket.status == 'cancelled' %}
+        <div class="col-12" id="ticket-cancelled"><div class="text-muted">Cancelled by {{ ticket.cancelled_by.user.get_full_name|default:ticket.cancelled_by.user.username }}, {{ ticket.cancelled_at|date:"d M Y, H:i" }}</div><div style="white-space:pre-line;">{{ ticket.cancel_note }}</div></div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{# ── Actions ─────────────────────────────────────────────────────────────── #}
+{% if can.start or can.update or can.close or can.assign or can.reopen or can.cancel %}
+<div class="mb-3" id="ticket-actions">
+  {% if can.start %}
+    <form method="post" action="{% url 'om_ticket_start' project.project_id ticket.pk %}" class="mb-2" id="ticket-start-form">
+      {% csrf_token %}<input type="hidden" name="expected_status" value="{{ ticket.status }}">
+      {% for e in forms.start.non_field_errors %}<div class="alert alert-danger small py-1 mb-1">{{ e }}</div>{% endfor %}
+      <button type="submit" class="btn btn-brand btn-sm">Start work</button>
+    </form>
+  {% endif %}
+
+  {% if can.update %}
+    <details class="card mb-2" id="ticket-update" {% if action_errors.update %}open{% endif %}>
+      <summary class="card-header small fw-semibold" style="cursor:pointer;">Add an update</summary>
+      <div class="card-body">
+        {% for e in forms.update.non_field_errors %}<div class="alert alert-danger small py-1">{{ e }}</div>{% endfor %}
+        <form method="post" action="{% url 'om_ticket_update' project.project_id ticket.pk %}" enctype="multipart/form-data">
+          {% csrf_token %}<input type="hidden" name="expected_status" value="{{ ticket.status }}">
+          <textarea name="note" rows="3" class="form-control form-control-sm" required placeholder="What was found or done">{{ forms.update.note.value|default:'' }}</textarea>
+          {% for e in forms.update.note.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          <label class="form-label small mt-2 mb-1">Photos <span class="text-muted">(optional, up to {{ photos_max }}, JPG or PNG)</span></label>
+          <input type="file" name="photos" class="form-control form-control-sm" accept="image/jpeg,image/png" multiple>
+          <button type="submit" class="btn btn-outline-secondary btn-sm mt-2">Add update</button>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
+  {% if can.close %}
+    <details class="card mb-2" id="ticket-close" {% if action_errors.close %}open{% endif %}>
+      <summary class="card-header small fw-semibold" style="cursor:pointer;">Close ticket</summary>
+      <div class="card-body">
+        {% for e in forms.close.non_field_errors %}<div class="alert alert-danger small py-1">{{ e }}</div>{% endfor %}
+        <form method="post" action="{% url 'om_ticket_close' project.project_id ticket.pk %}" enctype="multipart/form-data">
+          {% csrf_token %}<input type="hidden" name="expected_status" value="{{ ticket.status }}">
+          <label class="form-label small mb-1">What was done <span class="text-danger">*</span></label>
+          <textarea name="close_remark" rows="3" class="form-control form-control-sm" required>{{ forms.close.close_remark.value|default:'' }}</textarea>
+          {% for e in forms.close.close_remark.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          <label class="form-label small mt-2 mb-1">Photos <span class="text-danger">*</span> <span class="text-muted">(at least 1, up to {{ photos_max }}, JPG or PNG)</span></label>
+          <input type="file" name="photos" class="form-control form-control-sm" accept="image/jpeg,image/png" multiple required>
+          <button type="submit" class="btn btn-brand btn-sm mt-2">Close ticket</button>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
+  {% if can.assign %}
+    <details class="card mb-2" id="ticket-assign" {% if action_errors.assign or not ticket.assigned_to or ticket.assignee_inactive %}open{% endif %}>
+      <summary class="card-header small fw-semibold" style="cursor:pointer;">{% if ticket.status == 'open' %}Assign to a Site Engineer{% else %}Reassign{% endif %}</summary>
+      <div class="card-body">
+        {% for e in forms.assign.non_field_errors %}<div class="alert alert-danger small py-1">{{ e }}</div>{% endfor %}
+        <form method="post" action="{% url 'om_ticket_assign' project.project_id ticket.pk %}" class="d-flex flex-wrap gap-2 align-items-start">
+          {% csrf_token %}<input type="hidden" name="expected_status" value="{{ ticket.status }}">
+          <div class="flex-grow-1">
+            <select name="assignee" class="form-select form-select-sm" required>
+              {% for value, label in forms.assign.fields.assignee.choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+            </select>
+            {% for e in forms.assign.assignee.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <button type="submit" class="btn btn-outline-secondary btn-sm">{% if ticket.status == 'open' %}Assign{% else %}Reassign{% endif %}</button>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
+  {% if can.reopen %}
+    <details class="card mb-2" id="ticket-reopen" {% if action_errors.reopen %}open{% endif %}>
+      <summary class="card-header small fw-semibold" style="cursor:pointer;">Reopen</summary>
+      <div class="card-body">
+        {% for e in forms.reopen.non_field_errors %}<div class="alert alert-danger small py-1">{{ e }}</div>{% endfor %}
+        <form method="post" action="{% url 'om_ticket_reopen' project.project_id ticket.pk %}">
+          {% csrf_token %}<input type="hidden" name="expected_status" value="{{ ticket.status }}">
+          <textarea name="reason" rows="2" class="form-control form-control-sm" required placeholder="Why is it being reopened?">{{ forms.reopen.reason.value|default:'' }}</textarea>
+          {% for e in forms.reopen.reason.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          <button type="submit" class="btn btn-outline-warning btn-sm mt-2">Reopen ticket</button>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
+  {% if can.cancel %}
+    <details class="card mb-2" id="ticket-cancel" {% if action_errors.cancel %}open{% endif %}>
+      <summary class="card-header small fw-semibold" style="cursor:pointer;">Cancel (raised in error)</summary>
+      <div class="card-body">
+        {% for e in forms.cancel.non_field_errors %}<div class="alert alert-danger small py-1">{{ e }}</div>{% endfor %}
+        <form method="post" action="{% url 'om_ticket_cancel' project.project_id ticket.pk %}">
+          {% csrf_token %}<input type="hidden" name="expected_status" value="{{ ticket.status }}">
+          <textarea name="note" rows="2" class="form-control form-control-sm" required placeholder="Why is it being cancelled?">{{ forms.cancel.note.value|default:'' }}</textarea>
+          {% for e in forms.cancel.note.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          <button type="submit" class="btn btn-outline-danger btn-sm mt-2">Cancel ticket</button>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+</div>
+{% endif %}
+
+{# ── Site summary (read-only, answer Q1 (c)) ─────────────────────────────── #}
+<details class="card shadow-sm mb-3" id="ticket-site" open>
+  <summary class="card-header small fw-semibold" style="cursor:pointer;">Site</summary>
+  <div class="card-body small">
+    <div class="row g-2">
+      <div class="col-6 col-md-3"><div class="text-muted">Site</div><div class="fw-semibold">{{ project.project_id }}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">Customer</div><div>{{ project.customer_name }}</div></div>
+      <div class="col-12 col-md-6"><div class="text-muted">Address</div><div>{{ project.site_address }}{% if project.city %}, {{ project.city }}{% endif %}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">PM</div><div>{% if project.assigned_pm %}{{ project.assigned_pm.user.get_full_name|default:project.assigned_pm.user.username }}{% else %}—{% endif %}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">DC capacity</div><div>{% if project.dc_capacity_kw %}{{ project.dc_capacity_kw|floatformat:"-2" }} kWp{% else %}Not set{% endif %}</div></div>
+      <div class="col-12 col-md-6"><div class="text-muted">Handover</div><div id="ticket-site-handover">{% if handover %}Recorded {{ handover.recorded_at|date:"d M Y" }} · commissioned {{ handover.commissioning_date|date:"d M Y" }}{% else %}Not recorded{% endif %}</div></div>
+    </div>
+    {% if show_site_link %}<a href="{% url 'project_overview' project.project_id %}" class="d-inline-block mt-2">Open the site</a>{% endif %}
+
+    <div class="mt-3">
+      <div class="text-muted mb-1">Equipment ({{ equipment|length }})</div>
+      {% if equipment %}
+        <div class="table-responsive" style="max-height:18rem;overflow-y:auto;">
+          <table class="table table-sm mb-0" id="ticket-site-equipment">
+            <thead class="table-light" style="position:sticky;top:0;"><tr><th>Type</th><th>Make / model</th><th>Serial</th><th>Warranty from</th></tr></thead>
+            <tbody>
+              {% for item in equipment %}
+                <tr>
+                  <td>{{ item.type_label }}</td>
+                  <td>{{ item.make|default:'—' }}{% if item.model %} {{ item.model }}{% endif %}</td>
+                  <td class="font-monospace">{{ item.serial }}</td>
+                  <td class="text-nowrap">{% if item.warranty_start_date %}{{ item.warranty_start_date|date:"d M Y" }}{% else %}<span class="text-muted">not started</span>{% endif %}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <span class="text-muted">No equipment recorded.</span>
+      {% endif %}
+    </div>
+  </div>
+</details>
+
+{# ── History ─────────────────────────────────────────────────────────────── #}
+<div class="card shadow-sm mb-4" id="ticket-events">
+  <div class="card-header small fw-semibold">History</div>
+  <ul class="list-group list-group-flush small">
+    {% for ev in events %}
+      <li class="list-group-item" data-event-kind="{{ ev.kind }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ ev.get_kind_display }}{% if ev.assignee and ev.kind != 'raise' %} — {{ ev.assignee.user.get_full_name|default:ev.assignee.user.username }}{% endif %}{% if ev.previous_assignee %} <span class="text-muted fw-normal">(from {{ ev.previous_assignee.user.get_full_name|default:ev.previous_assignee.user.username }})</span>{% endif %}</span>
+          <span class="text-muted">{{ ev.actor.user.get_full_name|default:ev.actor.user.username }} · {{ ev.at|date:"d M Y, H:i" }}</span>
+        </div>
+        {% if ev.note %}<div style="white-space:pre-line;">{{ ev.note }}</div>{% endif %}
+        {% if ev.photos.all %}
+          <div class="d-flex flex-wrap gap-2 mt-1">
+            {% for photo in ev.photos.all %}
+              <a href="{% url 'om_ticket_photo' project.project_id ticket.pk photo.pk %}" target="_blank" rel="noopener" title="{{ photo.file_name }}">
+                <img src="{% url 'om_ticket_photo' project.project_id ticket.pk photo.pk %}" alt="{{ photo.file_name }}" loading="lazy" style="width:72px;height:72px;object-fit:cover;" class="rounded border">
+              </a>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+</div>
+{% endblock %}

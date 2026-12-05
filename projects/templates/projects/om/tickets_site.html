@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Tickets — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B3a (B3a-P10). A Residential site's tickets, newest first
+   (om_tickets.site_tickets). Readers: O&M staff and the CEO (answer 3). "Raise ticket" is
+   drawn for can_raise (O&M staff on an O&M candidate); "Response targets" for
+   can_targets. Phone first: one card per ticket, no table.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'project_overview' project.project_id %}#handover-card" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
+</div>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+  <h5 class="mb-0">Tickets</h5>
+  <div class="d-flex gap-2">
+    {% if can_targets %}<a href="{% url 'om_ticket_targets' %}" class="btn btn-outline-secondary btn-sm" id="tickets-targets-link">Response targets</a>{% endif %}
+    {% if can_raise %}<a href="{% url 'om_ticket_raise' project.project_id %}" class="btn btn-brand btn-sm" id="tickets-raise-btn">Raise ticket</a>{% endif %}
+  </div>
+</div>
+<p class="text-muted small mb-3">{{ project.project_id }} · {{ project.customer_name }}</p>
+
+{% if tickets %}
+  <div class="list-group mb-4" id="site-tickets">
+    {% for t in tickets %}
+      <a href="{% url 'om_ticket_detail' project.project_id t.pk %}" class="list-group-item list-group-item-action small" data-ticket="{{ t.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">#{{ t.pk }} · {{ t.get_category_display }}</span>
+          <span>{% include "projects/om/_ticket_badges.html" %}</span>
+        </div>
+        <div class="text-truncate">{{ t.description }}</div>
+        <div class="text-muted">
+          Raised {{ t.raised_at|date:"d M Y, H:i" }} · due {{ t.response_due_at|date:"d M, H:i" }}
+          · {% if t.assigned_to %}{{ t.assigned_to.user.get_full_name|default:t.assigned_to.user.username }}{% else %}not assigned{% endif %}
+          {% if t.resolution_text %}· resolved in {{ t.resolution_text }}{% endif %}
+        </div>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="text-muted small" id="site-tickets-empty">No tickets on this site.</p>
+{% endif %}
+{% endblock %}

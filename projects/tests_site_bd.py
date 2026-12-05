@@ -400,8 +400,11 @@ class OverviewQueryCountTests(TestCase):
         # the three Residential tasks (one query) and the viewer's record permission
         # (om_residential.handover_card_context). Draft draws no card, so is unchanged.
         # +1 more since OM-R-B2: the card's equipment count line (one grouped query).
-        ('Active', 'Residential', 'CEO'): 35, ('Active', 'Residential', 'Admin'): 35,
-        ('Active', 'Residential', 'System Admin'): 35, ('Active', 'Residential', 'PM'): 40,
+        # +1 more since OM-R-B3a for the ticket readers only (CEO, Admin, the PM): the
+        # card's "Tickets: N open · N late" line (one aggregate). System Admin, BD and
+        # Finance may not read tickets and draw no line, so pay nothing.
+        ('Active', 'Residential', 'CEO'): 36, ('Active', 'Residential', 'Admin'): 36,
+        ('Active', 'Residential', 'System Admin'): 35, ('Active', 'Residential', 'PM'): 41,
         ('Active', 'Residential', 'BD'): 36, ('Active', 'Residential', 'Finance'): 36,
         ('Active', 'OPEX', 'CEO'): 46, ('Active', 'OPEX', 'PM'): 54,
     }

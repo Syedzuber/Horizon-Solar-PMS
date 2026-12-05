@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}My O&amp;M tickets{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B3a (B3a-P10, answer 4). A Site Engineer's own tickets
+   (om_tickets.my_tickets): those they hold now, then every other ticket they ever held
+   (closed, cancelled or reassigned away), each opening the ticket page only — never the
+   site (answer Q1 (c)). Visits join this page with B6.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'dashboard_site_engineer' %}" class="text-decoration-none text-muted">&larr; Dashboard</a>
+</div>
+<h5 class="mb-3">My O&amp;M tickets</h5>
+
+<h6 class="text-muted small text-uppercase">With me now ({{ current|length }})</h6>
+{% if current %}
+  <div class="list-group mb-4" id="my-tickets-current">
+    {% for t in current %}
+      <a href="{% url 'om_ticket_detail' t.project.project_id t.pk %}" class="list-group-item list-group-item-action small" data-ticket="{{ t.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ t.project.project_id }} · #{{ t.pk }} · {{ t.get_category_display }}</span>
+          <span>{% include "projects/om/_ticket_badges.html" %}</span>
+        </div>
+        <div class="text-truncate">{{ t.project.customer_name }}, {{ t.project.city }} — {{ t.description }}</div>
+        <div class="text-muted">Respond by {{ t.response_due_at|date:"d M, H:i" }}</div>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="text-muted small mb-4" id="my-tickets-none">No tickets with you right now.</p>
+{% endif %}
+
+{% if past %}
+  <h6 class="text-muted small text-uppercase">Earlier ({{ past|length }})</h6>
+  <div class="list-group mb-4" id="my-tickets-past">
+    {% for t in past %}
+      <a href="{% url 'om_ticket_detail' t.project.project_id t.pk %}" class="list-group-item list-group-item-action small" data-ticket="{{ t.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ t.project.project_id }} · #{{ t.pk }} · {{ t.get_category_display }}</span>
+          <span>{% include "projects/om/_ticket_badges.html" %}</span>
+        </div>
+        <div class="text-muted">{% if t.assigned_to_id != request.user.profile.pk and t.status != 'closed' and t.status != 'cancelled' %}Now with {% if t.assigned_to %}{{ t.assigned_to.user.get_full_name|default:t.assigned_to.user.username }}{% else %}no one{% endif %}{% else %}{{ t.get_status_display }}{% endif %}</div>
+      </a>
+    {% endfor %}
+  </div>
+{% endif %}
+{% endblock %}

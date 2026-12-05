@@ -1269,3 +1269,28 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
 - **The Excel template writes the meter kind into the Type column** ("Net meter" / "Generation meter"), so B2-P7's nine columns stay as ruled while answer 8 (every meter has a kind) holds. A bare "Meter" row is refused with that hint.
 - **The seed command creates no payment milestones** (activation does). The register does not read them; a walk that also needs the Finance card would.
 - **The equipment count line costs the overview one query for every viewer** (`om_equipment.equipment_counts`, grouped). The overview pins in `tests_site_bd`, `tests_milestone_invoice` and `tests_readers_follow_receipts` were raised by exactly 1. The card now costs 4 (5 for a coordinator). B3/B4 card data should join an existing query.
+
+## From OM-R-B3a — Residential O&M tickets (2026-12-05)
+
+- **Pre-existing: these site writers check only `user_can_view_project` (answer Q1, log only, do not fix).** So anyone with a view-only grant can already use them on a site they only view: the site's QA/QC engineer, and the O&M head on every O&M candidate. That covers uploading documents and attachments, raising, starting, resolving and reassigning issues, and commenting. The B3a ticket assignment adds no view grant (Q1 (c)), so a ticket-holding Site Engineer does not get these. The answers doc says "11 writers"; counted by view function there are 12, because both delete views are listed:
+  - `projects/views.py:16522` upload_project_document
+  - `projects/views.py:16624` delete_project_document
+  - `projects/views.py:16670` upload_task_attachment
+  - `projects/views.py:16771` delete_task_attachment
+  - `projects/views.py:17172` create_project_issue
+  - `projects/views.py:17285` create_task_issue
+  - `projects/views.py:17401` create_delivery_issue
+  - `projects/views.py:17541` update_issue_status
+  - `projects/views.py:17594` resolve_issue
+  - `projects/views.py:17768` assign_issue
+  - `projects/views.py:17818` create_task_comment
+  - `projects/views.py:17883` create_issue_comment
+
+  (The line given is each view's `user_can_view_project` check.) Fixing this needs a ruling for each writer, because a QA/QC engineer raising an issue may be wanted. It needs its own audit. For Zuber.
+- **A signed link can keep serving a deleted file** until the link expires or the storage cache drops it. This applies to ticket photos, handover files and every other signed-link file (`bill_pdf_url` / `get_design_file_url`). It is a property of Supabase signed URLs, not of B3a. Log only.
+- **The Closed tab of the ticket queue shows the latest 200 closed and cancelled tickets** (`om_tickets.QUEUE_CLOSED_LIMIT`), with "Showing the latest 200" under the list. There is no paging or search yet. Revisit when the closed count nears that.
+- **Staff close only from Assigned or In progress** (B3a-P5's diagram). An Open ticket, with no one assigned, cannot be closed. It is assigned first, or cancelled. Confirm with Sayan whether an "attended on the phone, closed without a visit" path is wanted.
+- **Saving the response targets confirms all three rows.** The form posts all three priorities, and each row gets `updated_by` / `updated_at` even if its hours did not change. So the "placeholder" badge goes from all three at once, on the first save. The form caps a target at 8,760 h (one year). Log only.
+- **The "Assigned SE inactive — reassign" flag shows on the ticket page and in the queue, not in the O&M list's Open tickets column.** That column is one grouped count. Log only.
+- **The card's ticket line costs the overview one query for ticket readers only** (the O&M head, the site's PM and coordinators, Admin, CEO). It reuses the card's record or withdraw permission answer as the ticket-staff answer; `tests_om_r_b3a` pins that the two are equal. Finance, BD and System Admin draw no line and pay nothing. The pins in `tests_site_bd`, `tests_milestone_invoice` and `tests_readers_follow_receipts` were raised by exactly 1, for readers only.
+- **The placeholder targets are 24 h (High), 72 h (Medium) and 168 h (Low)**, seeded by migration 0169. They are the only production data B3a writes. Sayan sets the real ones on the Response targets page. For Sayan.

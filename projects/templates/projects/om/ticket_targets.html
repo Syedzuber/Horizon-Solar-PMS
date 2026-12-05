@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Ticket response targets{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B3a (B3a-P3). The per-priority response targets in hours
+   (om_tickets.ticket_targets; the O&M head, Admin and CEO). A row never saved since the
+   seed is labelled "placeholder"; saving confirms all three. Every ticket keeps the
+   target it was raised with.{% endcomment %}
+<div class="card shadow-sm mb-4" style="max-width:520px;">
+  <div class="card-header"><h5 class="mb-0">Ticket response targets</h5></div>
+  <div class="card-body small">
+    <p class="text-muted">How many hours after a ticket is raised it must be attended (first started or closed). A change applies to tickets raised afterwards; existing tickets keep the target they were raised with.</p>
+    {% if form.non_field_errors %}
+      <div class="alert alert-danger"><ul class="mb-0">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+    {% endif %}
+    <form method="post">
+      {% csrf_token %}
+      {% for row, field in rows %}
+        <div class="row g-2 align-items-center mb-2" data-target="{{ row.priority }}">
+          <label for="tg-{{ row.priority }}" class="col-4 col-form-label fw-semibold">{{ row.get_priority_display }}</label>
+          <div class="col-4">
+            <div class="input-group input-group-sm">
+              <input type="number" name="{{ row.priority }}" id="tg-{{ row.priority }}" min="1" max="8760" step="1" class="form-control" value="{{ field.value|default:row.hours }}" required>
+              <span class="input-group-text">h</span>
+            </div>
+          </div>
+          <div class="col-4 text-muted">
+            {% if row.is_placeholder %}<span class="badge bg-warning text-dark" data-placeholder>placeholder</span>{% else %}set by {{ row.updated_by.user.get_full_name|default:row.updated_by.user.username }}, {{ row.updated_at|date:"d M Y" }}{% endif %}
+          </div>
+          {% for e in field.errors %}<div class="col-12 text-danger">{{ e }}</div>{% endfor %}
+        </div>
+      {% endfor %}
+      <button type="submit" class="btn btn-brand btn-sm mt-2">Save targets</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

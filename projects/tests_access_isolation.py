@@ -57,18 +57,26 @@ from django.urls import reverse
 
 from .models import (
     Checklist, ChecklistItem, ChecklistItemCompletion, ChecklistTaskLink,
-    DCLineItem, DeliveryChallan, Issue, PaymentRequest, Project, PunchPoint, Task,
+    DCLineItem, DeliveryChallan, Issue, PaymentRequest, Project, PunchPoint,
+    ResidentialEquipment, ResidentialHandover, ResidentialTicket, Task,
     UserProfile, Vendor, VendorOrder, VendorOrderSite,
 )
 from .permissions import (
-    user_can_approve_task, user_can_edit_project_boq, user_can_view_project,
-    user_can_view_project_boq, user_works_on_site,
+    user_can_act_on_om_ticket, user_can_approve_task, user_can_edit_project_boq,
+    user_can_edit_residential_equipment, user_can_manage_project,
+    user_can_mark_task_not_applicable, user_can_open_damage_photo, user_can_read_om_ticket,
+    user_can_record_residential_handover, user_can_view_design, user_can_view_project,
+    user_can_view_project_boq, user_can_withdraw_residential_handover, user_works_on_site,
 )
 # Closeout step 3: two activated OPEX sites and the QA/QC cast, shared with the positive
 # suite. The fixture class holds no test methods, so importing it here runs nothing twice.
 from .tests_grn_damage import stub_delivery_storage, with_grn_photo
 from .tests_qaqc_assignment import QaqcFixture
+# OM-R-B3a: the ticket fixture (project A an O&M candidate, the O&M head, two Site
+# Engineers with no task). It holds no test methods, so importing it runs nothing twice.
+from .tests_om_r_b3a import TicketFixture
 from .utils import RESIDENTIAL_FINANCE_ASSIGNEE_EMAIL, assign_task_to, assign_tasks_to
+from .views import _user_can_complete_checklist_item
 
 
 def _profile(username, role, email='', **flags):
@@ -1001,3 +1009,165 @@ class ViewOnlyGrantNeverOpensWorkTripwireTests(QaqcFixture):
                     reverse('delivery_challan_detail', args=[self.site_a.project_id, challan.pk]))
                 self.assertEqual(page.status_code, 200)
                 self.assertFalse(page.context['can_confirm_grn'])
+
+
+# ---------------------------------------------------------------------------
+# OM-R-B3a — a ticket assignment grants nothing on the site (answer Q1 (c))
+# ---------------------------------------------------------------------------
+
+class OmTicketGrantsNoSiteTripwireTests(TicketFixture):
+    """OM-R-B3a, answer Q1 (c): assigning a Residential O&M ticket to a Site Engineer
+    adds NO grant to _project_visibility / view_grants. The engineer works the ticket
+    through the ticket pages alone (user_can_read_om_ticket / user_can_act_on_om_ticket);
+    the SITE stays exactly as closed to them as to a Site Engineer with no ticket.
+
+    Every test compares `se_t` (holding a started ticket on project A, and no task
+    anywhere) with `se_2`, an identical Site Engineer with no ticket: the two must get
+    the SAME answer from every page, helper and work gate, and that answer must be a
+    refusal. A difference means the ticket reopened something — fix the gate, not this
+    test. The positive half (the ticket pages themselves) lives in tests_om_r_b3a.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # A handover record on project A, so its file link is a real URL to refuse.
+        response = self.record()
+        self.assertEqual(response.status_code, 302)
+        self.handover = self.active()
+        self.se_task = Task.objects.filter(phase__project=self.project_a,
+                                           assigned_role=Task.SITE_ENGINEER).first()
+        self.assertIsNotNone(self.se_task.assigned_to_id, 'fixture: SE task unassigned')
+        self.challan = DeliveryChallan.objects.create(
+            project=self.project_a, dc_number='DC-OM-TRIP', dc_date=date.today(),
+            status=DeliveryChallan.EXPECTED, created_by=self.scm)
+        checklist = Checklist.objects.create(name='O&M tripwire', code='om-tripwire',
+                                             version_no=1)
+        self.item = ChecklistItem.objects.create(checklist=checklist, label='Done right',
+                                                 order=1)
+        checklist.activate()
+
+    def _hold_ticket(self):
+        """se_t is assigned a ticket on project A and starts it — the most authority a
+        ticket ever gives. Asserts the ticket side works, or the refusals below would
+        prove nothing."""
+        ticket = self.assigned()
+        self.assertEqual(self.ticket_act('start', self.se_t, ticket).status_code, 302)
+        ticket.refresh_from_db()
+        self.assertEqual(ticket.status, ResidentialTicket.IN_PROGRESS)
+        self.assertTrue(user_can_read_om_ticket(self.se_t.user, ticket))
+        self.assertTrue(user_can_act_on_om_ticket(self.se_t.user, ticket))
+        self.assertFalse(Task.objects.filter(assigned_to=self.se_t).exists())
+        return ticket
+
+    def _pages(self):
+        p = self.project_a.project_id
+        return {
+            'overview': reverse('project_overview', args=[p]),
+            'task_detail': reverse('task_detail', args=[p, self.se_task.pk]),
+            'timeline': reverse('project_timeline', args=[p]),
+            'attendance': reverse('attendance_today', args=[p]),
+            'challan': reverse('delivery_challan_detail', args=[p, self.challan.pk]),
+            'handover_file': reverse('om_handover_file',
+                                     args=[p, self.handover.pk, 'net-meter']),
+            'equipment': reverse('om_equipment_register', args=[p]),
+            'design_workspace': reverse('design_site_workspace', args=[p]),
+            'design_survey': reverse('design_survey_download', args=[p]),
+        }
+
+    def _work_posts(self):
+        p, t = self.project_a.project_id, self.se_task.pk
+        future = (date.today() + timedelta(days=9)).isoformat()
+        return {
+            'task_status': (reverse('task_status_update', args=[p, t]),
+                            {'status': Task.IN_PROGRESS, 'due_date': future}),
+            'due_date': (reverse('task_set_due_date', args=[p, t]), {'due_date': future}),
+            'checklist_answer': (reverse('checklist_item_complete', args=[p, t, self.item.pk]),
+                                 {'answer': 'yes', 'photo': _photo()}),
+            'confirm_grn': (reverse('confirm_grn', args=[p, self.challan.pk]), {}),
+            'handover_record': (reverse('om_handover_record', args=[p]), self.form_data()),
+            'handover_withdraw': (reverse('om_handover_withdraw', args=[p, self.handover.pk]),
+                                  {'reason': 'Tripwire'}),
+            'equipment_add': (reverse('om_equipment_add', args=[p]),
+                              {'item_type': 'panel', 'serial': 'TRIP-1', 'make': 'X',
+                               'model': 'Y', 'rating': '545', 'warranty_years': '12',
+                               'performance_warranty_years': '25'}),
+            'submit_for_approval': (reverse('task_submit_for_approval', args=[p, t]), {}),
+            'approve': (reverse('task_approve', args=[p, t]), {}),
+            'not_applicable': (reverse('task_set_not_applicable', args=[p, t]),
+                               {'not_applicable': '1', 'reason': 'Tripwire'}),
+        }
+
+    def _state(self):
+        """Everything the work gates above could change on project A."""
+        self.se_task.refresh_from_db()
+        self.challan.refresh_from_db()
+        return (self.se_task.status, self.se_task.due_date, self.se_task.is_not_applicable,
+                self.challan.status,
+                ChecklistItemCompletion.objects.filter(item=self.item).count(),
+                ResidentialHandover.objects.filter(project=self.project_a).count(),
+                ResidentialHandover.objects.filter(withdrawn_at__isnull=False).count(),
+                ResidentialEquipment.objects.filter(project=self.project_a).count())
+
+    def test_view_and_work_answers_unchanged_for_everyone(self):
+        people = [self.finance, self.pm_a, self.coord_a, self.se_a, self.design_a, self.pm_b,
+                  self.scm, self.bd, self.ceo, self.admin, self.sysadmin, self.sayan,
+                  self.se_t, self.se_2]
+
+        def answers():
+            return {(p.pk, s.pk): (user_can_view_project(p.user, s),
+                                   user_works_on_site(p.user, s),
+                                   user_can_manage_project(p.user, s),
+                                   user_can_view_design(p.user, s))
+                    for p in people for s in (self.project_a, self.project_b)}
+
+        before = answers()
+        self._hold_ticket()
+        self.assertEqual(answers(), before)
+
+    def test_site_pages_are_404_exactly_as_without_a_ticket(self):
+        self._hold_ticket()
+        holder, twin = _client_for(self.se_t), _client_for(self.se_2)
+        for name, url in self._pages().items():
+            with self.subTest(page=name):
+                code = holder.get(url).status_code
+                self.assertEqual(code, twin.get(url).status_code)
+                self.assertEqual(code, 404)
+
+    def test_helpers_refuse_the_ticket_holder(self):
+        self._hold_ticket()
+        stub_photo = type('Photo', (), {'withdrawn_at': None})()
+        for profile in (self.se_t, self.se_2):
+            user = profile.user
+            with self.subTest(person=user.username):
+                self.assertFalse(user_can_view_project(user, self.project_a))
+                self.assertFalse(user_works_on_site(user, self.project_a))
+                self.assertFalse(user_can_view_design(user, self.project_a))
+                self.assertFalse(user_can_open_damage_photo(user, self.project_a, stub_photo))
+                self.assertFalse(user_can_record_residential_handover(user, self.project_a))
+                self.assertFalse(user_can_withdraw_residential_handover(user, self.project_a))
+                self.assertFalse(user_can_edit_residential_equipment(user, self.project_a))
+                self.assertFalse(user_can_approve_task(user, self.project_a))
+                self.assertFalse(user_can_mark_task_not_applicable(user, self.se_task,
+                                                                   self.project_a))
+                self.assertFalse(_user_can_complete_checklist_item(user, self.se_task,
+                                                                   self.project_a))
+
+    def test_every_work_gate_refuses_exactly_as_without_a_ticket(self):
+        self._hold_ticket()
+        before = self._state()
+        for name, (url, data) in self._work_posts().items():
+            with self.subTest(gate=name):
+                code = _client_for(self.se_t).post(url, data).status_code
+                twin = _client_for(self.se_2).post(url, self._work_posts()[name][1]).status_code
+                self.assertEqual(code, twin)
+                self.assertIn(code, (403, 404))
+        self.assertEqual(self._state(), before)
+
+    def test_the_site_is_on_none_of_the_engineers_lists(self):
+        self._hold_ticket()
+        client = _client_for(self.se_t)
+        for name in ('dashboard_site_engineer', 'tasks_due_today', 'tasks_due_soon',
+                     'tasks_overdue'):
+            with self.subTest(page=name):
+                html = client.get(reverse(name)).content.decode()
+                self.assertNotIn(self.project_a.project_id, html)

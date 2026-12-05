@@ -2940,6 +2940,207 @@ def user_can_edit_residential_equipment(user, project):
     return allowed and om_residential_candidate(project)
 
 
+# ---------------------------------------------------------------------------
+# O&M Residential tickets (OM-R-B3a, RR-4, RR-6, docs/om-r-b3a-preflight-answers.md)
+#
+# THE ASSIGNMENT GRANTS NO SITE VIEW (answer Q1 (c)). A Site Engineer holding a ticket
+# acts on THAT TICKET through the ticket pages, which ask the helpers below and nothing
+# else; _project_visibility() is untouched, so user_can_view_project() and
+# user_works_on_site() answer exactly as before for everyone, and no execution gate can
+# open from a ticket (CL-G). The ticket page carries its own read-only site summary.
+#
+# Ticket statuses are spelled as literals (ResidentialTicket.OPEN etc.) because this
+# module imports no models (see the note at the top).
+# ---------------------------------------------------------------------------
+
+#: The one role a ticket is assigned to (RR-4, B3a-P6).
+OM_TICKET_ASSIGNEE_ROLE = 'Site Engineer'
+#: Not finished: may be assigned or cancelled (ResidentialTicket.LIVE_STATUSES).
+OM_TICKET_LIVE_STATUSES = ('open', 'assigned', 'in_progress')
+#: Held by a Site Engineer (ResidentialTicket.HELD_STATUSES).
+OM_TICKET_HELD_STATUSES = ('assigned', 'in_progress')
+#: Read every ticket of a site without managing it: the Admin and the CEO (answer 3).
+OM_TICKET_READER_ROLES = frozenset({'Admin', 'CEO'})
+#: Edit the response targets besides the O&M head (B3a-P3).
+OM_TARGET_EDITOR_ROLES = frozenset({'Admin', 'CEO'})
+
+
+def user_is_om_ticket_staff(user, project):
+    """Return True if `user` runs O&M tickets on `project`: the O&M head (user_is_om, on
+    any site — answer 5, no site-view term), role Admin (not System Admin, B3a-P2), or the
+    site's PM or a coordinator (user_can_manage_project), with an active login and profile.
+
+    These are the people who assign, add updates, close and reopen (B3a-P6/P8/P9) and who
+    raise (B3a-P2, plus the candidate rule). Blocked: Site Engineers (they act only on a
+    ticket assigned to them), BD, Finance, SCM, Design, the CEO (reads only) and every
+    manager of another site.
+
+    OM-R-B3a's card reuses user_can_record_residential_handover()'s answer for this, which
+    is the same people on a site the viewer can see; tests_om_r_b3a pins the two equal.
+    """
+    profile = _user_and_profile_active(user)
+    if profile is None or project is None:
+        return False
+    if profile.role == 'Admin' or user_is_om(user):
+        return True
+    return user_can_manage_project(user, project)
+
+
+def user_can_raise_om_ticket(user, project):
+    """Return True if `user` may raise a ticket on `project` (B3a-P1, B3a-P2): O&M ticket
+    staff (user_is_om_ticket_staff) on a Residential O&M candidate (om_residential_candidate:
+    Active, not deleted, commissioned or handed over). Blocked: Site Engineers, BD,
+    Finance, SCM and the CEO in v1, and every site that is Draft, Cancelled, deleted, not
+    Residential or not yet commissioned. The person is asked first, so a refused viewer
+    pays no candidate query."""
+    if project is None or project.project_type != 'Residential':
+        return False
+    return user_is_om_ticket_staff(user, project) and om_residential_candidate(project)
+
+
+def om_ticket_holder_ok(profile):
+    """Return True if `profile` may hold a ticket (B3a-P6): an active profile and login,
+    role Site Engineer. Read by the assign writer (who may be given a ticket), by reopen
+    (whether the ticket goes back to its Site Engineer or to Open, answer 6) and by the
+    lists' "Assigned SE inactive — reassign" flag. No query when `profile.user` is loaded
+    (callers select_related it)."""
+    return (profile is not None and profile.is_active and profile.user.is_active
+            and profile.role == OM_TICKET_ASSIGNEE_ROLE)
+
+
+def om_ticket_assignees_q():
+    """The Q() over UserProfile selecting everyone om_ticket_holder_ok() admits — the
+    assign form's choices. The two are one rule; change both in the same edit."""
+    return Q(role=OM_TICKET_ASSIGNEE_ROLE, is_active=True, user__is_active=True)
+
+
+def user_can_view_om_site_tickets(user, project, *, is_staff=None):
+    """Return True if `user` may open `project`'s ticket list (answer 3): O&M ticket staff
+    and the CEO and Admin by role. Blocked: Finance, BD, SCM, Design — the tickets carry
+    the customer's contact details — and Site Engineers, who read only their own tickets
+    from "My O&M tickets" (answer 4).
+
+    `is_staff` is the caller's already-computed user_is_om_ticket_staff() answer, when it
+    has one (the Handover & AMC card does), so the coordinator lookup is not paid twice."""
+    if project is None or project.project_type != 'Residential':
+        return False
+    profile = _user_and_profile_active(user)
+    if profile is None:
+        return False
+    if profile.role in OM_TICKET_READER_ROLES:
+        return True
+    if is_staff is not None:
+        return is_staff
+    return user_is_om_ticket_staff(user, project)
+
+
+def user_can_read_om_ticket(user, ticket):
+    """Return True if `user` may open `ticket`'s page and photos (answer 3): whoever may
+    read the site's ticket list, the Site Engineer it is assigned to, and any Site
+    Engineer who held it before (an assign / reassign event names them) — the ticket page
+    only, never the site. Blocked: Finance, BD, SCM, Design and every other Site Engineer.
+    The past-holder check is one query, paid only by someone no other term admitted."""
+    profile = _user_and_profile_active(user)
+    if profile is None or ticket is None:
+        return False
+    if ticket.assigned_to_id == profile.pk:
+        return True
+    if user_can_view_om_site_tickets(user, ticket.project):
+        return True
+    return ticket.events.filter(assignee=profile).exists()
+
+
+def user_can_assign_om_ticket(user, ticket):
+    """Return True if `user` may assign or reassign `ticket` to a Site Engineer (B3a-P6):
+    O&M ticket staff, while the ticket is not Closed or Cancelled. Blocked: the assigned
+    Site Engineer and everyone else."""
+    return (ticket is not None and ticket.status in OM_TICKET_LIVE_STATUSES
+            and user_is_om_ticket_staff(user, ticket.project))
+
+
+def user_can_act_on_om_ticket(user, ticket):
+    """Return True if `user` is the Site Engineer `ticket` is assigned to and may act on it
+    now (B3a-P7 as replaced by answer Q1 (c)): an active login and profile, role Site
+    Engineer, the ticket's assignee, and the ticket Assigned or In progress. This is the
+    whole of an SE's authority from the assignment — start, add an update, close — on this
+    ticket only; it opens nothing on the site. Ends at once on close, cancel, reassignment,
+    deactivation or a role change."""
+    profile = _user_and_profile_active(user)
+    return (profile is not None and ticket is not None
+            and om_ticket_holder_ok(profile)
+            and ticket.assigned_to_id == profile.pk
+            and ticket.status in OM_TICKET_HELD_STATUSES)
+
+
+def user_can_start_om_ticket(user, ticket):
+    """Return True if `user` may move `ticket` to In progress (answer 15): the assigned
+    Site Engineer only (user_can_act_on_om_ticket), from Assigned. Staff do not start a
+    ticket for the engineer; a staff close counts as attended instead."""
+    return (ticket is not None and ticket.status == 'assigned'
+            and user_can_act_on_om_ticket(user, ticket))
+
+
+def user_can_update_om_ticket(user, ticket):
+    """Return True if `user` may add an update (note, optional photos) to `ticket` (answer
+    15): the assigned Site Engineer, or O&M ticket staff, while it is Assigned or In
+    progress."""
+    if user_can_act_on_om_ticket(user, ticket):
+        return True
+    return (ticket is not None and ticket.status in OM_TICKET_HELD_STATUSES
+            and user_is_om_ticket_staff(user, ticket.project))
+
+
+def user_can_close_om_ticket(user, ticket):
+    """Return True if `user` may close `ticket` with a remark and photos (B3a-P8): the
+    assigned Site Engineer or O&M ticket staff, while it is Assigned or In progress (the
+    B3a-P5 path: an Open ticket is assigned or cancelled, not closed). Same people as an
+    update; a separate name so the two can diverge without a call site changing."""
+    return user_can_update_om_ticket(user, ticket)
+
+
+def user_can_reopen_om_ticket(user, ticket):
+    """Return True if `user` may reopen a Closed `ticket` with a reason (B3a-P9): O&M
+    ticket staff. Blocked: the Site Engineer who closed it, and everyone else."""
+    return (ticket is not None and ticket.status == 'closed'
+            and user_is_om_ticket_staff(user, ticket.project))
+
+
+def user_can_cancel_om_ticket(user, ticket):
+    """Return True if `user` may cancel `ticket` as raised in error (B3a-P5): its raiser,
+    the O&M head or role Admin, with an active login and profile, while it is not Closed or
+    Cancelled. Blocked: the site's PM and coordinators unless they raised it, the assigned
+    Site Engineer and everyone else — a cancel removes the ticket from the response
+    figures, so it stays with the raiser and O&M."""
+    profile = _user_and_profile_active(user)
+    if profile is None or ticket is None or ticket.status not in OM_TICKET_LIVE_STATUSES:
+        return False
+    return (ticket.raised_by_id == profile.pk or profile.role == 'Admin'
+            or user_is_om(user))
+
+
+def user_can_view_om_ticket_queue(user):
+    """Return True if `user` may open the all-sites ticket queue (B3a-P10): the O&M head
+    and the Admin — the O&M Residential list's audience (user_can_view_om_residential).
+    Blocked: everyone else; site managers and the CEO read tickets per site."""
+    return user_can_view_om_residential(user)
+
+
+def user_can_view_my_om_tickets(user):
+    """Return True if `user` may open "My O&M tickets" (B3a-P10): an active Site Engineer.
+    Blocked: every other role, who reach tickets per site or through the queue."""
+    return om_ticket_holder_ok(_user_and_profile_active(user))
+
+
+def user_can_edit_om_targets(user):
+    """Return True if `user` may edit the per-priority response targets (B3a-P3): the O&M
+    head, role Admin and role CEO, with an active login and profile. Blocked: everyone
+    else, PMs and coordinators included — the targets are company-wide."""
+    if user_is_om(user):
+        return True
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in OM_TARGET_EDITOR_ROLES
+
+
 def user_can_conduct_qaqc_visit(user, project):
     """
     Return True if `user` may start, answer and submit QA/QC visits on `project`

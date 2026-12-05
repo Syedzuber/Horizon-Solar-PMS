@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Raise ticket — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B3a (B3a-P2). Raise a ticket (om_tickets.ticket_raise; O&M staff on an
+   O&M candidate). The reported date defaults to today and may not be in the future;
+   photos are optional, at most photos_max, JPG or PNG. Phone first: the photo input
+   offers the camera.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'om_site_tickets' project.project_id %}" class="text-decoration-none text-muted">&larr; Tickets</a>
+</div>
+
+<div class="card shadow-sm mb-4" style="max-width:640px;">
+  <div class="card-header"><h5 class="mb-0">Raise ticket</h5><div class="small text-muted">{{ project.project_id }} · {{ project.customer_name }}</div></div>
+  <div class="card-body">
+    {% if form.non_field_errors %}
+      <div class="alert alert-danger small" id="ticket-raise-errors"><ul class="mb-0">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+    {% endif %}
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      <div class="row g-2">
+        <div class="col-12 col-md-6">
+          <label for="tkCategory" class="form-label small fw-semibold">Category <span class="text-danger">*</span></label>
+          <select name="category" id="tkCategory" class="form-select form-select-sm" required>
+            {% for value, label in form.fields.category.choices %}<option value="{{ value }}" {% if form.category.value == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+          {% for e in form.category.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-12 col-md-6">
+          <label for="tkPriority" class="form-label small fw-semibold">Priority <span class="text-danger">*</span></label>
+          <select name="priority" id="tkPriority" class="form-select form-select-sm" required>
+            {% for value, label in form.fields.priority.choices %}<option value="{{ value }}" {% if form.priority.value == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+          {% for e in form.priority.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-12">
+          <label for="tkDescription" class="form-label small fw-semibold">What is wrong <span class="text-danger">*</span></label>
+          <textarea name="description" id="tkDescription" rows="3" class="form-control form-control-sm" required>{{ form.description.value|default:'' }}</textarea>
+          {% for e in form.description.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-12 col-md-6">
+          <label for="tkContactName" class="form-label small fw-semibold">Customer contact name</label>
+          <input type="text" name="customer_contact_name" id="tkContactName" maxlength="200" class="form-control form-control-sm" value="{{ form.customer_contact_name.value|default:'' }}">
+          {% for e in form.customer_contact_name.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-12 col-md-6">
+          <label for="tkContactPhone" class="form-label small fw-semibold">Customer contact phone</label>
+          <input type="tel" name="customer_contact_phone" id="tkContactPhone" maxlength="20" class="form-control form-control-sm" value="{{ form.customer_contact_phone.value|default:'' }}">
+          {% for e in form.customer_contact_phone.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-12 col-md-6">
+          <label for="tkReportedOn" class="form-label small fw-semibold">Reported on <span class="text-danger">*</span></label>
+          <input type="date" name="reported_on" id="tkReportedOn" max="{{ today|date:'Y-m-d' }}" class="form-control form-control-sm" value="{% if form.reported_on.value %}{{ form.reported_on.value|date:'Y-m-d'|default:form.reported_on.value }}{% endif %}" required>
+          {% for e in form.reported_on.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+        </div>
+        <div class="col-12">
+          <label for="tkPhotos" class="form-label small fw-semibold">Photos <span class="text-muted fw-normal">(optional, up to {{ photos_max }}, JPG or PNG)</span></label>
+          <input type="file" name="photos" id="tkPhotos" class="form-control form-control-sm" accept="image/jpeg,image/png" multiple>
+        </div>
+      </div>
+      <button type="submit" class="btn btn-brand btn-sm mt-3">Raise ticket</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

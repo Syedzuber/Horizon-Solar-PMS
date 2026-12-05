@@ -593,7 +593,9 @@ class ProjectPageTests(InvoiceBase):
         # tasks, then the record permission and, for whoever may record, the open punch
         # count); +4 for the coordinator, whose permission check costs one query more.
         # +1 each since OM-R-B2: the card's equipment count line (one grouped query).
-        expected = {'Finance': 46, 'PM': 49, 'Project Coordinator': 55, 'BD': 46, 'CEO': 45}
+        # +1 since OM-R-B3a for the ticket readers only (PM, coordinator, CEO): the card's
+        # ticket line (one aggregate). Finance and BD may not read tickets: unchanged.
+        expected = {'Finance': 46, 'PM': 50, 'Project Coordinator': 56, 'BD': 46, 'CEO': 46}
         counts = {}
         for who in (self.finance, self.pm, self.coordinator, self.bd, self.ceo):
             client = _client(who)

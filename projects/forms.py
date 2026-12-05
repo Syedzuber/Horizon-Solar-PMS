@@ -11,13 +11,14 @@ from django.utils.functional import cached_property
 from .models import UserProfile, Project, ProjectPhase, Task, Vendor, VendorCategory, Program, BOQItemMaster, StockLocation, VENDOR_KIND_SUPPLIER
 from .models import ActivityLog, BOQFormulaRule, BOQItem, DesignSettings, log_activity
 from .models import ResidentialEquipment, ResidentialHandover
+from .models import OM_PRIORITY_CHOICES, ResidentialTicket
 # B-3a: the configured-ACCB catalogue code is locked on every catalogue form.
 from .accb import ACCB_CONFIGURED_CODE, ACCB_CATALOGUE_LOCKED_MESSAGE
 from .units import UNIT_CHOICES, canonical_unit
 from .utils import roles_for_phase
 from .delivery_storage import DeliveryStorageError, validate_dc_document
 from .permissions import (
-    FINANCE_HEAD_HOLDER_ROLES, OM_HOLDER_ROLES,
+    FINANCE_HEAD_HOLDER_ROLES, OM_HOLDER_ROLES, om_ticket_assignees_q,
     PAYMENT_APPROVER_ROLES, active_bd_profiles, profile_is_active_bd,
     qaqc_engineer_assignment_refusal, reserved_task_names,
 )
@@ -2135,3 +2136,136 @@ class ResidentialEquipmentUploadForm(forms.Form):
             raise forms.ValidationError('Upload an Excel .xlsx file — download the template '
                                         'below if you need one.')
         return upload
+
+
+# ---------------------------------------------------------------------------
+# OM-R-B3a — Residential O&M tickets. Photos are not form fields: each screen reads
+# request.FILES.getlist('photos') and om_tickets.check_ticket_photos() checks them (the
+# QA/QC visit photo rules plus the first-bytes check, answer 11), because that check lives
+# beside the storage code that would import this module back.
+# ---------------------------------------------------------------------------
+
+#: Characters a reported phone number may carry (stored as typed, trimmed).
+_TICKET_PHONE = re.compile(r'^[0-9+()\- ]+$')
+#: The most a response target may be: one year in hours, a typing guard only.
+OM_TARGET_HOURS_MAX = 24 * 365
+
+
+def _required_text(form, field, message):
+    """Strip and require a text field. The field's own 'required' message (the same words)
+    answers a blank box first; this answers anything that strips to nothing after it."""
+    value = (form.cleaned_data.get(field) or '').strip()
+    if not value:
+        raise forms.ValidationError(message)
+    return value
+
+
+class _ExpectedStatusMixin(forms.Form):
+    """The ticket status the person saw when the page was drawn. Each writer refuses when
+    the ticket has moved on since (T3), so two people acting on the same page state cannot
+    both win."""
+    expected_status = forms.ChoiceField(choices=ResidentialTicket.STATUS_CHOICES,
+                                        widget=forms.HiddenInput)
+
+
+class ResidentialTicketRaiseForm(forms.Form):
+    """Raise a ticket (B3a-P2): category, priority, description, the customer's contact as
+    reported (optional) and the day it was reported (default today, not in the future;
+    earlier than the handover is allowed). Photos (optional, at most 5) are the screen's."""
+    category = forms.ChoiceField(label='Category', choices=ResidentialTicket.CATEGORY_CHOICES)
+    priority = forms.ChoiceField(label='Priority', choices=OM_PRIORITY_CHOICES)
+    description = forms.CharField(label='What is wrong', widget=forms.Textarea,
+                                  error_messages={'required': 'Describe the complaint.'})
+    customer_contact_name = forms.CharField(label='Customer contact name', max_length=200,
+                                            required=False)
+    customer_contact_phone = forms.CharField(label='Customer contact phone', max_length=20,
+                                             required=False)
+    reported_on = forms.DateField(label='Reported on')
+
+    def clean_description(self):
+        return _required_text(self, 'description', 'Describe the complaint.')
+
+    def clean_customer_contact_name(self):
+        return (self.cleaned_data.get('customer_contact_name') or '').strip()
+
+    def clean_customer_contact_phone(self):
+        value = (self.cleaned_data.get('customer_contact_phone') or '').strip()
+        if value and not _TICKET_PHONE.match(value):
+            raise forms.ValidationError('Use digits, spaces, +, - or brackets only.')
+        return value
+
+    def clean_reported_on(self):
+        value = _clean_typed_date(self.cleaned_data.get('reported_on'))
+        # The writer compares with the IST raise date again under its lock (answer 10).
+        if value and value > timezone.localdate():
+            raise forms.ValidationError('The reported date cannot be in the future.')
+        return value
+
+
+class ResidentialTicketAssignForm(_ExpectedStatusMixin):
+    """Assign or reassign to one active Site Engineer (B3a-P6)."""
+    assignee = forms.ModelChoiceField(label='Site Engineer', queryset=UserProfile.objects.none(),
+                                      empty_label='Choose a Site Engineer')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # permissions.om_ticket_assignees_q: active Site Engineers only (B3a-P6); the
+        # assign writer asks om_ticket_holder_ok() again under its lock.
+        self.fields['assignee'].queryset = (
+            UserProfile.objects.filter(om_ticket_assignees_q())
+            .select_related('user').order_by('user__first_name', 'user__last_name', 'pk'))
+        self.fields['assignee'].label_from_instance = (
+            lambda p: p.user.get_full_name() or p.user.username)
+
+
+class ResidentialTicketStartForm(_ExpectedStatusMixin):
+    """Start (answer 15): the assigned Site Engineer moves the ticket to In progress."""
+
+
+class ResidentialTicketUpdateForm(_ExpectedStatusMixin):
+    """Add an update (answer 15): a note is required; photos are optional (at most 5)."""
+    note = forms.CharField(label='Update', widget=forms.Textarea,
+                           error_messages={'required': 'Write the update.'})
+
+    def clean_note(self):
+        return _required_text(self, 'note', 'Write the update.')
+
+
+class ResidentialTicketCloseForm(_ExpectedStatusMixin):
+    """Close (B3a-P8): a remark is required here, and at least one photo by the screen."""
+    close_remark = forms.CharField(
+        label='What was done', widget=forms.Textarea,
+        error_messages={'required': 'Say what was done to close the ticket.'})
+
+    def clean_close_remark(self):
+        return _required_text(self, 'close_remark', 'Say what was done to close the ticket.')
+
+
+class ResidentialTicketReopenForm(_ExpectedStatusMixin):
+    """Reopen (B3a-P9): the reason is required."""
+    reason = forms.CharField(
+        label='Why reopen', widget=forms.Textarea,
+        error_messages={'required': 'Say why the ticket is being reopened.'})
+
+    def clean_reason(self):
+        return _required_text(self, 'reason', 'Say why the ticket is being reopened.')
+
+
+class ResidentialTicketCancelForm(_ExpectedStatusMixin):
+    """Cancel a ticket raised in error (B3a-P5): the note is required."""
+    note = forms.CharField(
+        label='Why cancel', widget=forms.Textarea,
+        error_messages={'required': 'Say why the ticket is being cancelled.'})
+
+    def clean_note(self):
+        return _required_text(self, 'note', 'Say why the ticket is being cancelled.')
+
+
+class OMPriorityTargetsForm(forms.Form):
+    """The three response targets in whole hours (B3a-P3), 1 to OM_TARGET_HOURS_MAX."""
+    def __init__(self, *args, targets=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        for row in targets:
+            self.fields[row.priority] = forms.IntegerField(
+                label=row.get_priority_display(), min_value=1, max_value=OM_TARGET_HOURS_MAX,
+                initial=row.hours)
