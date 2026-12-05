@@ -2903,6 +2903,43 @@ def user_can_withdraw_residential_handover(user, project):
     return user_can_record_residential_handover(user, project)
 
 
+def user_can_view_residential_equipment(user, project):
+    """Return True if `user` may open `project`'s equipment register (OM-R-B2, B2-P4):
+    a Residential site the user can see through user_can_view_project. Viewing adds no
+    new route: whoever sees the site sees what is installed there, a Site Engineer with a
+    task there included (answer 5: read-only). Blocked: anyone who cannot see the site,
+    and every non-Residential site, where the register does not exist."""
+    if project is None or project.project_type != 'Residential':
+        return False
+    return user_can_view_project(user, project)
+
+
+def user_can_edit_residential_equipment(user, project):
+    """Return True if `user` may add, edit, void or upload items on `project`'s equipment
+    register (OM-R-B2, B2-P4, B2-P1, answer 4).
+
+    Allowed, with an active login and profile: the Admin (role 'Admin' only — no System
+    Admin, answer P4), the O&M head (user_is_om) on a site they can see, and the site's PM
+    or a coordinator (user_can_manage_project) — the people who may record the handover,
+    since the register is what was handed over. Blocked: Site Engineers (RR-4: no rights
+    here; they view only), BD, Finance, the CEO, SCM, Design, and every manager of another
+    site.
+
+    THE SITE MUST BE AN O&M CANDIDATE (B2-P1: Residential, not deleted, Active, and
+    commissioned or handed over — om_residential_candidate). Anywhere else the register is
+    read-only (answer 4): a site not yet commissioned has nothing to register, and one that
+    has left Active or been deleted keeps its items as they were. The person is asked
+    first, so a viewer who may never edit pays no candidate query.
+    """
+    profile = _user_and_profile_active(user)
+    if profile is None or project is None or project.project_type != 'Residential':
+        return False
+    allowed = (profile.role == 'Admin'
+               or (user_is_om(user) and user_can_view_project(user, project))
+               or user_can_manage_project(user, project))
+    return allowed and om_residential_candidate(project)
+
+
 def user_can_conduct_qaqc_visit(user, project):
     """
     Return True if `user` may start, answer and submit QA/QC visits on `project`

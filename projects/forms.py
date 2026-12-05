@@ -1,5 +1,6 @@
 import re
 from datetime import date
+from decimal import Decimal, InvalidOperation
 
 from django import forms
 from django.db.models import Q
@@ -9,7 +10,7 @@ from django.utils.dateparse import parse_date
 from django.utils.functional import cached_property
 from .models import UserProfile, Project, ProjectPhase, Task, Vendor, VendorCategory, Program, BOQItemMaster, StockLocation, VENDOR_KIND_SUPPLIER
 from .models import ActivityLog, BOQFormulaRule, BOQItem, DesignSettings, log_activity
-from .models import ResidentialHandover
+from .models import ResidentialEquipment, ResidentialHandover
 # B-3a: the configured-ACCB catalogue code is locked on every catalogue form.
 from .accb import ACCB_CONFIGURED_CODE, ACCB_CATALOGUE_LOCKED_MESSAGE
 from .units import UNIT_CHOICES, canonical_unit
@@ -1920,3 +1921,217 @@ class ResidentialHandoverForm(forms.Form):
             if start and end and end <= start:
                 self.add_error('amc_end', 'The AMC end date must be after its start date.')
         return cleaned
+
+
+# ---------------------------------------------------------------------------
+# OM-R-B2 — Residential equipment register. The field rules below are SHARED by the
+# add / edit forms and om_equipment's Excel upload, so a value refused on one screen is
+# refused in the file with the same words.
+# ---------------------------------------------------------------------------
+
+#: Largest rating numeric(8,2) holds (ResidentialEquipment.rating). objects.create() runs
+#: no full_clean(), so an out-of-range number would reach Postgres as a DataError; it is
+#: refused here instead, where the message can name the field or row.
+EQUIPMENT_RATING_MAX = Decimal('999999.99')
+
+
+def parse_equipment_rating(text):
+    """One rating value -> (Decimal or None, message or None). Blank is None. Refused: not
+    a number, zero or negative, more than two decimals, above EQUIPMENT_RATING_MAX."""
+    text = (text or '').strip() if isinstance(text, str) else ('' if text is None else str(text))
+    if not text:
+        return None, None
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return None, f'Rating "{text}" is not a number.'
+    if not value.is_finite() or value <= 0:
+        return None, f'Rating "{text}" must be a number above 0.'
+    if value > EQUIPMENT_RATING_MAX:
+        return None, f'Rating "{text}" is larger than {EQUIPMENT_RATING_MAX}.'
+    if value.as_tuple().exponent < -2:
+        return None, f'Rating "{text}" has more than two decimal places.'
+    return value, None
+
+
+def parse_warranty_years(text, label='Warranty years'):
+    """One warranty period -> (int or None, message or None). Blank is None. A whole number
+    of years from WARRANTY_YEARS_MIN to WARRANTY_YEARS_MAX (answer 9)."""
+    text = (text or '').strip() if isinstance(text, str) else ('' if text is None else str(text))
+    if not text:
+        return None, None
+    low, high = (ResidentialEquipment.WARRANTY_YEARS_MIN,
+                 ResidentialEquipment.WARRANTY_YEARS_MAX)
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return None, f'{label} "{text}" is not a number.'
+    if not value.is_finite() or value != value.to_integral_value():
+        return None, f'{label} "{text}" must be a whole number of years.'
+    if not low <= value <= high:
+        return None, f'{label} must be between {low} and {high}.'
+    return int(value), None
+
+
+def check_warranty_start(value, today=None):
+    """Answer 10: a warranty start override lies between 1 Jan 2020 and today. Returns the
+    message, or None when `value` is fine (or empty)."""
+    if value is None:
+        return None
+    today = today or timezone.localdate()
+    if value < TYPED_DATE_FLOOR or value > today:
+        return (f'Enter a warranty start between {TYPED_DATE_FLOOR:%d %b %Y} and today '
+                f'({today:%d %b %Y}).')
+    return None
+
+
+def residential_equipment_type_errors(item_type, *, meter_kind='', rating=None,
+                                      performance_warranty_years=None, note=''):
+    """{field: message} for the rules that depend on the item's type (B2-P3, answers 6-8):
+    a meter names its kind; meters and "other" take no rating; only a panel has a
+    performance warranty; "other" is described in the note. The model's CHECKs say the same
+    — this is where the person gets words instead of an IntegrityError."""
+    E = ResidentialEquipment
+    errors = {}
+    label = dict(E.TYPE_CHOICES).get(item_type, item_type).lower()
+    if item_type == E.METER and meter_kind not in (E.METER_NET, E.METER_GENERATION):
+        errors['meter_kind'] = 'Say whether the meter is a net meter or a generation meter.'
+    if rating is not None and item_type not in E.RATING_UNITS:
+        errors['rating'] = f'Leave the rating blank for a {label}.'
+    if performance_warranty_years is not None and item_type != E.PANEL:
+        errors['performance_warranty_years'] = 'Only a panel has a performance warranty.'
+    if item_type == E.OTHER and not note:
+        errors['note'] = 'Describe the item in the note (required for "Other").'
+    return errors
+
+
+class ResidentialEquipmentForm(forms.Form):
+    """Add one item to a Residential site's equipment register (OM-R-B2, B2-P3).
+
+    Numbers are typed as text and parsed by the shared helpers above, so the form and the
+    Excel upload refuse the same values with the same words. Fields the chosen type does
+    not use (meter kind, rating, performance warranty) are hidden on the page and DROPPED
+    here when posted anyway — the handover form's AMC-dates reasoning: switching type after
+    typing must not refuse the form for a box the person can no longer see.
+    """
+    item_type = forms.ChoiceField(label='Type', choices=ResidentialEquipment.TYPE_CHOICES)
+    meter_kind = forms.ChoiceField(
+        label='Meter kind', required=False,
+        choices=[('', '—')] + ResidentialEquipment.METER_KIND_CHOICES)
+    serial = forms.CharField(label='Serial', max_length=100)
+    make = forms.CharField(label='Make', max_length=120, required=False)
+    model = forms.CharField(label='Model', max_length=120, required=False)
+    rating = forms.CharField(label='Rating', max_length=30, required=False)
+    warranty_years = forms.CharField(label='Warranty years', max_length=10, required=False)
+    performance_warranty_years = forms.CharField(label='Performance warranty years',
+                                                 max_length=10, required=False)
+    warranty_start_override = forms.DateField(label='Warranty start', required=False)
+    note = forms.CharField(label='Note', required=False, widget=forms.Textarea)
+
+    def clean_serial(self):
+        value = self.cleaned_data['serial'].strip()
+        if not ResidentialEquipment.normalise_serial(value):
+            raise forms.ValidationError('Enter the serial.')
+        return value
+
+    def clean_make(self):
+        return self.cleaned_data.get('make', '').strip()
+
+    def clean_model(self):
+        return self.cleaned_data.get('model', '').strip()
+
+    def clean_note(self):
+        return self.cleaned_data.get('note', '').strip()
+
+    def clean_rating(self):
+        value, error = parse_equipment_rating(self.cleaned_data.get('rating'))
+        if error:
+            raise forms.ValidationError(error)
+        return value
+
+    def clean_warranty_years(self):
+        value, error = parse_warranty_years(self.cleaned_data.get('warranty_years'))
+        if error:
+            raise forms.ValidationError(error)
+        return value
+
+    def clean_performance_warranty_years(self):
+        value, error = parse_warranty_years(self.cleaned_data.get('performance_warranty_years'),
+                                            'Performance warranty years')
+        if error:
+            raise forms.ValidationError(error)
+        return value
+
+    def clean_warranty_start_override(self):
+        value = self.cleaned_data.get('warranty_start_override')
+        error = check_warranty_start(value)
+        if error:
+            raise forms.ValidationError(error)
+        return value
+
+    def _item_type(self):
+        return self.cleaned_data.get('item_type')
+
+    def clean(self):
+        cleaned = super().clean()
+        item_type = self._item_type()
+        if not item_type:
+            return cleaned
+        E = ResidentialEquipment
+        # Hidden for this type on the page: dropped, not refused (see the class docstring).
+        if 'meter_kind' in self.fields and item_type != E.METER:
+            cleaned['meter_kind'] = ''
+        if item_type not in E.RATING_UNITS:
+            cleaned['rating'] = None
+        if item_type != E.PANEL:
+            cleaned['performance_warranty_years'] = None
+        errors = residential_equipment_type_errors(
+            item_type, meter_kind=cleaned.get('meter_kind', ''),
+            rating=cleaned.get('rating'),
+            performance_warranty_years=cleaned.get('performance_warranty_years'),
+            note=cleaned.get('note', ''))
+        if 'meter_kind' not in self.fields:
+            errors.pop('meter_kind', None)  # the edit form: the kind is fixed on the item
+        for field, message in errors.items():
+            if field not in self.errors:
+                self.add_error(field, message)
+        return cleaned
+
+
+class ResidentialEquipmentEditForm(ResidentialEquipmentForm):
+    """Edit one item in place (B2-P8): make, model, rating, both warranty periods, the
+    warranty start override and the note. Type, meter kind and serial are not fields —
+    those are corrected by voiding the item and adding it again."""
+
+    def __init__(self, *args, item_type, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fixed_item_type = item_type
+        for name in ('item_type', 'meter_kind', 'serial'):
+            del self.fields[name]
+
+    def _item_type(self):
+        return self.fixed_item_type
+
+
+class ResidentialEquipmentVoidForm(forms.Form):
+    """Void one item (B2-P8): the note is mandatory and kept on the item."""
+    void_note = forms.CharField(label='Why is this item being voided?', widget=forms.Textarea)
+
+    def clean_void_note(self):
+        value = self.cleaned_data['void_note'].strip()
+        if not value:
+            raise forms.ValidationError('Say why the item is being voided.')
+        return value
+
+
+class ResidentialEquipmentUploadForm(forms.Form):
+    """The Excel serial upload (B2-P6). Only the extension is checked here; size, sheet,
+    header and every row are om_equipment.parse_equipment_workbook()'s."""
+    file = forms.FileField(label='Excel file (.xlsx)')
+
+    def clean_file(self):
+        upload = self.cleaned_data['file']
+        if not (upload.name or '').lower().endswith('.xlsx'):
+            raise forms.ValidationError('Upload an Excel .xlsx file — download the template '
+                                        'below if you need one.')
+        return upload

@@ -592,7 +592,8 @@ class ProjectPageTests(InvoiceBase):
         # +3 each since OM-R-B1's Handover & AMC card (history, the three Residential
         # tasks, then the record permission and, for whoever may record, the open punch
         # count); +4 for the coordinator, whose permission check costs one query more.
-        expected = {'Finance': 45, 'PM': 48, 'Project Coordinator': 54, 'BD': 45, 'CEO': 44}
+        # +1 each since OM-R-B2: the card's equipment count line (one grouped query).
+        expected = {'Finance': 46, 'PM': 49, 'Project Coordinator': 55, 'BD': 46, 'CEO': 45}
         counts = {}
         for who in (self.finance, self.pm, self.coordinator, self.bd, self.ceo):
             client = _client(who)

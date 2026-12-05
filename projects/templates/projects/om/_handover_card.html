@@ -5,7 +5,9 @@
    the click (nothing is signed on this page). Record / Withdraw are drawn per
    handover_can_record / handover_can_withdraw; om_residential refuses everyone else on
    GET and POST. B1-P2's warnings and the open punch point count are computed only for a
-   viewer who may record while nothing is recorded.{% endcomment %}
+   viewer who may record while nothing is recorded.
+   OM-R-B2 (T5): one line of equipment counts (equipment_parts, one grouped query) and
+   the link to the register, for every viewer of the card.{% endcomment %}
 <details class="card shadow-sm mb-4" id="handover-card">
   <summary class="card-header d-flex justify-content-between align-items-center" style="cursor:pointer;">
     <span class="fw-semibold small"><i data-lucide="key-round" class="lucide-icon me-1"></i>Handover &amp; AMC</span>
@@ -35,6 +37,11 @@
     {% else %}
       <p class="mb-2"><em>Not recorded.</em></p>
     {% endif %}
+
+    <p class="mb-2" id="handover-card-equipment">
+      {% if equipment_parts %}Equipment: {{ equipment_parts|join:", " }}{% else %}<span class="text-muted">No equipment recorded yet</span>{% endif %}
+      · <a href="{% url 'om_equipment_register' project.project_id %}" id="handover-card-equipment-link">Equipment register</a>
+    </p>
 
     {% if not handover_task %}
       <p class="text-muted mb-2" id="handover-card-no-task">This site has no Customer Handover task, so a record completes no task.</p>

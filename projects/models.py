@@ -1,5 +1,6 @@
 import logging
 import re
+from datetime import date
 
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
@@ -8900,6 +8901,265 @@ class ResidentialHandover(models.Model):
     @property
     def has_amc(self):
         return self.amc_type != self.AMC_NONE
+
+
+class ResidentialEquipmentUpload(models.Model):
+    """One accepted Excel upload to a Residential site's equipment register (OM-R-B2,
+    B2-P6): who, when, the file's name and how many items it added. The file itself is
+    parsed in memory and never stored.
+
+    A REFUSED FILE LEAVES NO ROW. The upload is all-or-nothing in one transaction, so a
+    row here always means `rows_added` items exist with upload pointing at it.
+
+    WRITTEN BY om_equipment.import_equipment() only; append-only, no save() override.
+    """
+    # PROTECT throughout: an accountability record. Projects soft-delete.
+    project = models.ForeignKey(
+        Project, on_delete=models.PROTECT, related_name='residential_equipment_uploads')
+    uploaded_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT,
+        related_name='residential_equipment_uploads_made')
+    uploaded_at = models.DateTimeField(default=timezone.now)
+    filename = models.CharField(max_length=255)  # as uploaded, for the person reading the register
+    rows_added = models.PositiveIntegerField()  # items created by this file; never 0 (refused files write nothing)
+
+    class Meta:
+        ordering = ['project', '-uploaded_at', '-pk']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(rows_added__gte=1),
+                                   name='residential_equipment_upload_rows_added'),
+            models.CheckConstraint(condition=~models.Q(filename=''),
+                                   name='residential_equipment_upload_filename'),
+        ]
+
+    def __str__(self):
+        return f"{self.project.project_id} — {self.filename} ({self.rows_added})"
+
+
+class ResidentialEquipment(models.Model):
+    """One installed item at a Residential site — a panel, inverter, meter, battery or
+    other item, by serial (OM-R-B2; rulings RR-5, B2-P1 to B2-P8). B3's warranty tickets
+    claim against a row here.
+
+    ANCHORED ON THE PROJECT, NOT THE HANDOVER (B2-P1). The register is filled before or
+    after the handover is recorded, and a withdrawn and re-recorded handover leaves every
+    row untouched.
+
+    WARRANTY START IS COMPUTED, NOT COPIED (B2-P2). Only `warranty_start_override` is
+    stored. The effective start is the override if set, else the site's ACTIVE
+    ResidentialHandover.commissioning_date, else none — om_equipment.warranty_start().
+    Recording, withdrawing or re-recording a handover therefore changes every item's start
+    at once with no write here.
+
+    SERIALS (B2-P5). `serial` keeps what was typed (trimmed); `serial_normalised` is the
+    writer's normalise_serial() of it (upper-case, every space removed) and is what the
+    partial unique below compares: among ACTIVE items of the same type, across all sites.
+    A voided item's serial is free again.
+
+    CORRECTIONS (B2-P8). Make, model, rating, the two warranty periods, the override and
+    the note are edited in place, each changed field writing a ResidentialEquipmentChange.
+    Type, meter kind and serial are not editable: the item is voided (note required) and
+    added again. Never hard-deleted.
+
+    WRITTEN BY om_equipment's writers only (add_equipment, import_equipment,
+    edit_equipment, void_equipment). No save() override; the constraints below are the
+    database's part, and the cross-row rules (the site may take items, who is acting) are
+    the writers'.
+    """
+
+    PANEL    = 'panel'
+    INVERTER = 'inverter'
+    METER    = 'meter'
+    BATTERY  = 'battery'
+    OTHER    = 'other'
+    TYPE_CHOICES = [
+        (PANEL,    'Panel'),
+        (INVERTER, 'Inverter'),
+        (METER,    'Meter'),
+        (BATTERY,  'Battery'),
+        (OTHER,    'Other'),
+    ]
+    METER_NET        = 'net'
+    METER_GENERATION = 'generation'
+    METER_KIND_CHOICES = [
+        (METER_NET,        'Net meter'),
+        (METER_GENERATION, 'Generation meter'),
+    ]
+    #: B2-P3: the types that carry a rating, and its unit. Meters and "other" carry none.
+    RATING_UNITS = {PANEL: 'Wp', INVERTER: 'kW', BATTERY: 'kWh'}
+    #: Answer 9: both warranty periods are whole years in this range.
+    WARRANTY_YEARS_MIN = 1
+    WARRANTY_YEARS_MAX = 40
+
+    # PROTECT throughout: an accountability record; projects soft-delete.
+    project = models.ForeignKey(
+        Project, on_delete=models.PROTECT, related_name='residential_equipment')
+    item_type = models.CharField(max_length=20, choices=TYPE_CHOICES)
+    meter_kind = models.CharField(max_length=20, choices=METER_KIND_CHOICES, blank=True,
+                                  default='')  # set exactly when item_type is meter (answer 8)
+    make = models.CharField(max_length=120, blank=True, default='')
+    model = models.CharField(max_length=120, blank=True, default='')
+    serial = models.CharField(max_length=100)  # as typed, trimmed; required for every type (answer 6)
+    serial_normalised = models.CharField(max_length=100)  # normalise_serial(serial); the uniqueness key
+    rating = models.DecimalField(max_digits=8, decimal_places=2, null=True,
+                                 blank=True)  # panel Wp, inverter kW, battery kWh (RATING_UNITS); blank for meter/other
+    warranty_years = models.PositiveSmallIntegerField(null=True, blank=True)  # NULL shows "Warranty period not entered"
+    performance_warranty_years = models.PositiveSmallIntegerField(
+        null=True, blank=True)  # panels only
+    warranty_start_override = models.DateField(
+        null=True, blank=True)  # NULL = start at the active handover's commissioning date (B2-P2)
+    note = models.TextField(blank=True, default='')  # required for "other", where it is the description (answer 7)
+    created_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, related_name='residential_equipment_added')
+    created_at = models.DateTimeField(default=timezone.now)
+    upload = models.ForeignKey(
+        ResidentialEquipmentUpload, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='items')  # NULL = added one at a time
+    voided_at = models.DateTimeField(null=True, blank=True)  # NULL = active
+    voided_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='residential_equipment_voided')
+    void_note = models.TextField(blank=True, default='')  # mandatory once voided
+
+    class Meta:
+        ordering = ['project', 'item_type', 'serial_normalised', 'pk']
+        constraints = [
+            # B2-P5: one ACTIVE item per (type, normalised serial) across ALL sites. The
+            # writers pre-check to name the other site; this is the backstop for two
+            # people adding the same serial at once.
+            models.UniqueConstraint(
+                fields=['item_type', 'serial_normalised'],
+                condition=models.Q(voided_at__isnull=True),
+                name='uniq_residential_equipment_active_serial'),
+            models.CheckConstraint(
+                condition=models.Q(item_type__in=['panel', 'inverter', 'meter', 'battery',
+                                                  'other']),
+                name='residential_equipment_type_valid'),
+            models.CheckConstraint(
+                condition=~models.Q(serial='') & ~models.Q(serial_normalised=''),
+                name='residential_equipment_serial_required'),
+            # Void is when, who and why together, or none of them (B2-P8).
+            models.CheckConstraint(
+                condition=((models.Q(voided_at__isnull=True)
+                            & models.Q(voided_by__isnull=True)
+                            & models.Q(void_note=''))
+                           | (models.Q(voided_at__isnull=False)
+                              & models.Q(voided_by__isnull=False)
+                              & ~models.Q(void_note=''))),
+                name='residential_equipment_void_fields'),
+            # Answer 8: a meter names its kind; nothing else has one.
+            models.CheckConstraint(
+                condition=((models.Q(item_type='meter')
+                            & models.Q(meter_kind__in=['net', 'generation']))
+                           | (~models.Q(item_type='meter') & models.Q(meter_kind=''))),
+                name='residential_equipment_meter_kind'),
+            # B2-P3: a performance warranty is a panel's.
+            models.CheckConstraint(
+                condition=(models.Q(performance_warranty_years__isnull=True)
+                           | models.Q(item_type='panel')),
+                name='residential_equipment_performance_panels_only'),
+            # Answer 7: "other" says what it is in the note.
+            models.CheckConstraint(
+                condition=~models.Q(item_type='other') | ~models.Q(note=''),
+                name='residential_equipment_other_described'),
+            # B2-P3: meters and "other" carry no rating; a rating is positive.
+            models.CheckConstraint(
+                condition=(models.Q(rating__isnull=True)
+                           | (models.Q(item_type__in=['panel', 'inverter', 'battery'])
+                              & models.Q(rating__gt=0))),
+                name='residential_equipment_rating'),
+            # Answer 9: whole years 1..40 when entered.
+            models.CheckConstraint(
+                condition=(models.Q(warranty_years__isnull=True)
+                           | models.Q(warranty_years__gte=1, warranty_years__lte=40)),
+                name='residential_equipment_warranty_years'),
+            models.CheckConstraint(
+                condition=(models.Q(performance_warranty_years__isnull=True)
+                           | models.Q(performance_warranty_years__gte=1,
+                                      performance_warranty_years__lte=40)),
+                name='residential_equipment_performance_years'),
+            # "Not in the future" for the override is the writers' (a CHECK against the
+            # current date is non-deterministic); the 2020 floor is fixed, so it is here.
+            models.CheckConstraint(
+                condition=(models.Q(warranty_start_override__isnull=True)
+                           | models.Q(warranty_start_override__gte=date(2020, 1, 1))),
+                name='residential_equipment_override_floor'),
+        ]
+
+    def __str__(self):
+        return f"{self.project.project_id} — {self.item_type} {self.serial}"
+
+    @staticmethod
+    def normalise_serial(text):
+        """B2-P5: trimmed, upper-case, every whitespace character removed — so 'ab 12',
+        ' AB12 ' and 'Ab\\t12' are one serial."""
+        return ''.join((text or '').split()).upper()
+
+    @property
+    def is_active(self):
+        return self.voided_at is None
+
+    @property
+    def type_label(self):
+        """'Net meter' / 'Generation meter' for a meter, else the type's label."""
+        if self.item_type == self.METER:
+            return self.get_meter_kind_display()
+        return self.get_item_type_display()
+
+    @property
+    def rating_unit(self):
+        return self.RATING_UNITS.get(self.item_type, '')
+
+
+class ResidentialEquipmentChange(models.Model):
+    """One field of a ResidentialEquipment row edited in place (B2-P8): which field, the
+    old and new value as text, who and when. Void is not a change row (answer 12): it
+    lives on the item itself.
+
+    WRITTEN BY om_equipment.edit_equipment() only, one row per field that changed, in the
+    same transaction as the edit; append-only.
+    """
+    #: The fields an edit may change (B2-P8). Type, meter kind and serial are not here:
+    #: those are corrected by voiding and adding again.
+    EDITABLE_FIELDS = ('make', 'model', 'rating', 'warranty_years',
+                       'performance_warranty_years', 'warranty_start_override', 'note')
+
+    equipment = models.ForeignKey(ResidentialEquipment, on_delete=models.PROTECT,
+                                  related_name='changes')
+    field = models.CharField(max_length=40)  # one of EDITABLE_FIELDS
+    old_value = models.TextField(blank=True, default='')  # '' = was blank; dates ISO, numbers as stored
+    new_value = models.TextField(blank=True, default='')
+    changed_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT,
+        related_name='residential_equipment_changes_made')
+    changed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['equipment', '-changed_at', '-pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(field__in=['make', 'model', 'rating', 'warranty_years',
+                                              'performance_warranty_years',
+                                              'warranty_start_override', 'note']),
+                name='residential_equipment_change_field'),
+            # A row records a change; an unchanged value is not one.
+            models.CheckConstraint(
+                condition=~models.Q(old_value=models.F('new_value')),
+                name='residential_equipment_change_differs'),
+        ]
+
+    #: The words the register shows for each field.
+    FIELD_LABELS = {'make': 'Make', 'model': 'Model', 'rating': 'Rating',
+                    'warranty_years': 'Warranty years',
+                    'performance_warranty_years': 'Performance warranty years',
+                    'warranty_start_override': 'Warranty start', 'note': 'Note'}
+
+    def __str__(self):
+        return f"{self.equipment_id} {self.field}: {self.old_value!r} -> {self.new_value!r}"
+
+    @property
+    def field_label(self):
+        return self.FIELD_LABELS.get(self.field, self.field)
 
 
 class QaqcVisit(models.Model):

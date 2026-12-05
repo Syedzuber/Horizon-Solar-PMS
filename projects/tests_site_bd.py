@@ -399,9 +399,10 @@ class OverviewQueryCountTests(TestCase):
         # Active Residential +3 since OM-R-B1: the Handover & AMC card reads its history,
         # the three Residential tasks (one query) and the viewer's record permission
         # (om_residential.handover_card_context). Draft draws no card, so is unchanged.
-        ('Active', 'Residential', 'CEO'): 34, ('Active', 'Residential', 'Admin'): 34,
-        ('Active', 'Residential', 'System Admin'): 34, ('Active', 'Residential', 'PM'): 39,
-        ('Active', 'Residential', 'BD'): 35, ('Active', 'Residential', 'Finance'): 35,
+        # +1 more since OM-R-B2: the card's equipment count line (one grouped query).
+        ('Active', 'Residential', 'CEO'): 35, ('Active', 'Residential', 'Admin'): 35,
+        ('Active', 'Residential', 'System Admin'): 35, ('Active', 'Residential', 'PM'): 40,
+        ('Active', 'Residential', 'BD'): 36, ('Active', 'Residential', 'Finance'): 36,
         ('Active', 'OPEX', 'CEO'): 46, ('Active', 'OPEX', 'PM'): 54,
     }
 

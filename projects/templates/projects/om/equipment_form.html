@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% block title %}{% if item %}Edit{% else %}Add{% endif %} equipment — {{ project.project_id }}{% endblock %}
+
+{% block extra_head %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B2 (T3, B2-P3, B2-P8). Add one item (item is None) or edit one (item set).
+   Reached only by user_can_edit_residential_equipment; om_equipment refuses everyone else.
+   On edit, type and serial are shown, not fields: they are corrected by voiding and adding
+   again. Meter kind, rating and performance warranty show only for the types that use
+   them — Alpine local state seeded through json_script (never typed text inside x-data),
+   no fetch; the server drops a hidden field's value rather than refusing it. A voided
+   item is shown with no form.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'om_equipment_register' project.project_id %}" class="text-decoration-none text-muted">&larr; Equipment register</a>
+</div>
+
+<div class="card shadow-sm mb-4" style="max-width:720px;">
+  <div class="card-header"><h5 class="mb-0">{% if item %}Edit {{ item.type_label|lower }}{% else %}Add equipment{% endif %}</h5></div>
+  <div class="card-body">
+    {% if item %}
+      <p class="small mb-3">
+        <span class="text-muted">Type</span> {{ item.type_label }} ·
+        <span class="text-muted">Serial</span> <span class="font-monospace">{{ item.serial }}</span><br>
+        <span class="text-muted">Type and serial cannot be changed. If either is wrong, void this item and add it again.</span>
+      </p>
+    {% endif %}
+
+    {% if item and item.voided_at %}
+      <div class="alert alert-secondary small" id="equipment-voided-item">Voided by {{ item.voided_by.user.get_full_name|default:item.voided_by.user.username }} on {{ item.voided_at|date:"d M Y" }}: {{ item.void_note }}</div>
+    {% else %}
+      {% if form.non_field_errors %}
+        <div class="alert alert-danger small" id="equipment-form-refusal"><ul class="mb-0">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+      {% endif %}
+      {{ alpine_state|json_script:"equipment-form-state" }}
+      <form method="post" x-data="JSON.parse(document.getElementById('equipment-form-state').textContent)">
+        {% csrf_token %}
+        <div class="row g-3">
+          {% if not item %}
+            <div class="col-12 col-md-6">
+              <label for="eqType" class="form-label small fw-semibold">Type <span class="text-danger">*</span></label>
+              <select name="item_type" id="eqType" class="form-select form-select-sm" x-model="type" required>
+                {% for value, label in type_choices %}
+                  <option value="{{ value }}" {% if form.item_type.value == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              {% for e in form.item_type.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+            </div>
+            <div class="col-12 col-md-6" x-show="type === 'meter'">
+              <label for="eqKind" class="form-label small fw-semibold">Meter kind <span class="text-danger">*</span></label>
+              <select name="meter_kind" id="eqKind" class="form-select form-select-sm">
+                <option value="">—</option>
+                {% for value, label in meter_kinds %}
+                  <option value="{{ value }}" {% if form.meter_kind.value == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              {% for e in form.meter_kind.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+            </div>
+            <div class="col-12">
+              <label for="eqSerial" class="form-label small fw-semibold">Serial <span class="text-danger">*</span></label>
+              <input type="text" name="serial" id="eqSerial" class="form-control form-control-sm font-monospace" maxlength="100" value="{{ form.serial.value|default:'' }}" required autocomplete="off">
+              {% for e in form.serial.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+            </div>
+          {% endif %}
+          <div class="col-6">
+            <label for="eqMake" class="form-label small fw-semibold">Make</label>
+            <input type="text" name="make" id="eqMake" class="form-control form-control-sm" maxlength="120" value="{{ form.make.value|default:'' }}">
+            {% for e in form.make.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-6">
+            <label for="eqModel" class="form-label small fw-semibold">Model</label>
+            <input type="text" name="model" id="eqModel" class="form-control form-control-sm" maxlength="120" value="{{ form.model.value|default:'' }}">
+            {% for e in form.model.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-6 col-md-4" x-show="['panel', 'inverter', 'battery'].includes(type)">
+            <label for="eqRating" class="form-label small fw-semibold">Rating
+              <span class="text-muted fw-normal" x-text="({panel: '(Wp)', inverter: '(kW)', battery: '(kWh)'})[type] || ''"></span></label>
+            <input type="text" inputmode="decimal" name="rating" id="eqRating" class="form-control form-control-sm" value="{{ form.rating.value|default:'' }}">
+            {% for e in form.rating.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-6 col-md-4">
+            <label for="eqYears" class="form-label small fw-semibold">Warranty years</label>
+            <input type="text" inputmode="numeric" name="warranty_years" id="eqYears" class="form-control form-control-sm" value="{{ form.warranty_years.value|default:'' }}">
+            {% for e in form.warranty_years.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-6 col-md-4" x-show="type === 'panel'">
+            <label for="eqPerf" class="form-label small fw-semibold">Performance warranty years</label>
+            <input type="text" inputmode="numeric" name="performance_warranty_years" id="eqPerf" class="form-control form-control-sm" value="{{ form.performance_warranty_years.value|default:'' }}">
+            {% for e in form.performance_warranty_years.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-12 col-md-6">
+            <label for="eqStart" class="form-label small fw-semibold">Warranty start (only if not the commissioning date)</label>
+            <input type="date" name="warranty_start_override" id="eqStart" class="form-control form-control-sm" min="2020-01-01" max="{{ today|date:'Y-m-d' }}" value="{% if form.warranty_start_override.value %}{% if form.warranty_start_override.value.isoformat %}{{ form.warranty_start_override.value.isoformat }}{% else %}{{ form.warranty_start_override.value }}{% endif %}{% endif %}">
+            <div class="form-text">Blank: the warranty starts on the handover's commissioning date.</div>
+            {% for e in form.warranty_start_override.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-12">
+            <label for="eqNote" class="form-label small fw-semibold">Note <span class="text-danger" x-show="type === 'other'">* (what the item is)</span></label>
+            <textarea name="note" id="eqNote" rows="2" class="form-control form-control-sm">{{ form.note.value|default:'' }}</textarea>
+            {% for e in form.note.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+        </div>
+        <div class="mt-3">
+          <button type="submit" class="btn btn-brand btn-sm">{% if item %}Save changes{% else %}Add item{% endif %}</button>
+        </div>
+      </form>
+    {% endif %}
+
+    {% if item %}
+      <div class="mt-4" id="equipment-changes">
+        <div class="text-muted small mb-1">Changes</div>
+        {% if changes %}
+          <div class="table-responsive">
+            <table class="table table-sm small mb-0">
+              <thead><tr><th>Field</th><th>Was</th><th>Now</th><th>By</th></tr></thead>
+              <tbody>
+                {% for c in changes %}
+                  <tr>
+                    <td>{{ c.field_label }}</td><td>{{ c.old_value|default:"—" }}</td><td>{{ c.new_value|default:"—" }}</td>
+                    <td class="text-nowrap">{{ c.changed_by.user.get_full_name|default:c.changed_by.user.username }}, {{ c.changed_at|date:"d M Y H:i" }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p class="small text-muted mb-0">No changes since it was added.</p>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

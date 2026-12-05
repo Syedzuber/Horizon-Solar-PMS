@@ -51,8 +51,9 @@ TOKEN = re.compile(r'[A-Za-z0-9]{64}')
 #: running OffTests.test_switch_off_query_counts against the ce373d4 tree (J1).
 #: The overview's four counts are +3 since OM-R-B1: the Residential Handover & AMC card
 #: reads its history, the three Residential tasks and the viewer's record permission.
+#: +1 each since OM-R-B2: the card's equipment count line (one grouped query).
 OFF_COUNTS = {
-    'overview_finance': 42, 'overview_manager': 47, 'overview_bd': 42, 'overview_read': 42,
+    'overview_finance': 43, 'overview_manager': 48, 'overview_bd': 43, 'overview_read': 43,
     'bd_dashboard': 10, 'ceo_residential': 14, 'finance_work': 13, 'task_detail': 21,
     'digest_metrics': 5,
 }

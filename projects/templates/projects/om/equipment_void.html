@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Void equipment — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B2 (B2-P8). Void one item with a mandatory note
+   (om_equipment.equipment_void; edit permission only). Nothing is deleted: the item stays
+   under "Show voided" with who, when and why, and its serial can be added again.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'om_equipment_register' project.project_id %}" class="text-decoration-none text-muted">&larr; Equipment register</a>
+</div>
+
+<div class="card shadow-sm mb-4" style="max-width:600px;">
+  <div class="card-header"><h5 class="mb-0">Void {{ item.type_label|lower }} <span class="font-monospace">{{ item.serial }}</span></h5></div>
+  <div class="card-body">
+    {% if item.voided_at %}
+      <div class="alert alert-secondary small" id="equipment-already-voided">Already voided by {{ item.voided_by.user.get_full_name|default:item.voided_by.user.username }} on {{ item.voided_at|date:"d M Y" }}: {{ item.void_note }}</div>
+    {% else %}
+      <p class="small text-muted">The item stays on the register under "Show voided", with your note. Its serial becomes free, so the item can be added again with the right type or serial.</p>
+      {% if form.non_field_errors %}
+        <div class="alert alert-danger small"><ul class="mb-0">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+      {% endif %}
+      <form method="post">
+        {% csrf_token %}
+        <label for="eqVoidNote" class="form-label small fw-semibold">Why is this item being voided? <span class="text-danger">*</span></label>
+        <textarea name="void_note" id="eqVoidNote" rows="3" class="form-control form-control-sm" required>{{ form.void_note.value|default:'' }}</textarea>
+        {% for e in form.void_note.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+        <button type="submit" class="btn btn-outline-danger btn-sm mt-3">Void item</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

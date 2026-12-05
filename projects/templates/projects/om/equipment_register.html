@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Equipment — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B2 (T3). A Residential site's equipment register, phone first
+   (om_equipment.equipment_register). Every viewer of the site reads it; the Add / Upload /
+   Edit / Void links are drawn only for can_edit (the site's PM or coordinator, the O&M
+   head, the Admin, on an O&M candidate) and each screen re-checks. Warranty start is
+   computed per item (B2-P2): own date, else the active handover's commissioning date, else
+   "Starts at handover — not recorded yet". Search is a plain GET (?q=), matched on the
+   normalised serial. Panels sit in a closed <details>, open while searching; above
+   eleven rows the table scrolls in its own box with a sticky header (the BOQ box's
+   rule). Voided items are behind "Show voided (n)".{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'project_overview' project.project_id %}#handover-card" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
+</div>
+
+<h5 class="mb-1">Equipment register</h5>
+<p class="text-muted small mb-3">{{ project.project_id }} · {{ project.customer_name }}</p>
+
+{% if read_only_reason %}
+  <div class="alert alert-secondary small py-2" id="equipment-read-only">{{ read_only_reason }}</div>
+{% endif %}
+
+<div class="card shadow-sm mb-3" id="equipment-summary">
+  <div class="card-body small">
+    <div class="d-flex flex-wrap gap-2 mb-2">
+      {% for label, n in counts %}
+        <span class="badge {% if n %}bg-success{% else %}bg-light text-muted border{% endif %}">{{ label }}: {{ n }}</span>
+      {% endfor %}
+    </div>
+    <div class="mb-1" id="equipment-capacity">
+      {% if capacity.state == 'no_panels' %}
+        <span class="text-muted">No panels recorded.</span>
+      {% else %}
+        Panels:
+        {% for n, rating in capacity.groups %}{% if not forloop.first %} + {% endif %}{{ n }} × {{ rating|floatformat:"-2" }} Wp{% endfor %}
+        {% if capacity.total is not None %} = {{ capacity.total }} kWp{% endif %}
+        {% if capacity.state == 'unrated' %}
+          <span class="text-warning-emphasis">· {{ capacity.unrated }} panel{{ capacity.unrated|pluralize }} {{ capacity.unrated|pluralize:"has,have" }} no rating, so the total is not compared</span>
+        {% elif capacity.state == 'dc_not_set' %}
+          <span class="text-muted">· DC capacity not set</span>
+        {% elif capacity.state == 'differs' %}
+          <span class="badge bg-warning text-dark">differs</span> <span class="text-muted">from the site's DC capacity of {{ capacity.dc|floatformat:"-2" }} kWp</span>
+        {% else %}
+          <span class="text-success">· matches the site's DC capacity of {{ capacity.dc|floatformat:"-2" }} kWp</span>
+        {% endif %}
+      {% endif %}
+    </div>
+    <div id="equipment-warranty-source">
+      {% if handover %}
+        Warranty starts on the handover's commissioning date, {{ handover.commissioning_date|date:"d M Y" }}{% if own_start_count %}, except {{ own_start_count }} item{{ own_start_count|pluralize }} with {{ own_start_count|pluralize:"its,their" }} own date{% endif %}.
+      {% else %}
+        <span class="text-warning-emphasis">Warranty starts at handover — not recorded yet</span>{% if own_start_count %} ({{ own_start_count }} item{{ own_start_count|pluralize }} with {{ own_start_count|pluralize:"its,their" }} own date){% endif %}.
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{% if can_edit %}
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    <a href="{% url 'om_equipment_add' project.project_id %}" class="btn btn-brand btn-sm" id="equipment-add-btn">Add item</a>
+    <a href="{% url 'om_equipment_upload' project.project_id %}" class="btn btn-outline-secondary btn-sm" id="equipment-upload-btn">Upload Excel</a>
+    <a href="{% url 'om_equipment_template' project.project_id %}" class="btn btn-outline-secondary btn-sm">Download template</a>
+  </div>
+{% endif %}
+
+<form method="get" class="d-flex gap-2 mb-3" role="search">
+  <input type="search" name="q" value="{{ query }}" class="form-control form-control-sm" placeholder="Search by serial" aria-label="Search by serial" id="equipment-search">
+  <button type="submit" class="btn btn-outline-secondary btn-sm">Search</button>
+  {% if query %}<a href="{% url 'om_equipment_register' project.project_id %}" class="btn btn-link btn-sm">Clear</a>{% endif %}
+</form>
+
+<h6 class="small fw-semibold text-muted text-uppercase mb-2">Inverters, meters, batteries and other</h6>
+{% if others %}
+  <ul class="list-group small mb-3" id="equipment-others">
+    {% for i in others %}
+      <li class="list-group-item">
+        <div class="d-flex justify-content-between gap-2">
+          <div>
+            <span class="fw-semibold">{{ i.type_label }}</span>{% if i.make or i.model %} · {{ i.make }} {{ i.model }}{% endif %}
+            <div class="font-monospace">{{ i.serial }}</div>
+          </div>
+          {% if can_edit %}
+            <div class="text-nowrap">
+              <a href="{% url 'om_equipment_edit' project.project_id i.pk %}">Edit</a> ·
+              <a href="{% url 'om_equipment_void' project.project_id i.pk %}" class="text-danger">Void</a>
+            </div>
+          {% endif %}
+        </div>
+        <div class="text-muted">
+          {% if i.rating is not None %}{{ i.rating|floatformat:"-2" }} {{ i.rating_unit }} · {% endif %}
+          {% if i.warranty_years %}{{ i.warranty_years }}-year warranty{% else %}Warranty period not entered{% endif %} ·
+          {% if i.warranty_start_date %}from {{ i.warranty_start_date|date:"d M Y" }} ({% if i.warranty_source == 'override' %}own date{% else %}handover{% endif %}){% else %}{{ starts_at_handover }}{% endif %}
+        </div>
+        {% if i.note %}<div class="small" style="white-space:pre-line;">{{ i.note }}</div>{% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+{% else %}
+  <p class="small text-muted mb-3">{% if query %}No match.{% else %}None recorded.{% endif %}</p>
+{% endif %}
+
+<details class="card shadow-sm mb-3" id="equipment-panels"{% if query %} open{% endif %}>
+  <summary class="card-header small fw-semibold" style="cursor:pointer;">Panels ({{ panels|length }})</summary>
+  {% if panels %}
+    <div class="table-responsive{% if panels_scroll %} border rounded{% endif %}"
+         {% if panels_scroll %}id="equipment-panels-scroll" style="max-height:22.5rem; overflow-y:auto;"{% endif %}>
+      <table class="table table-sm small mb-0">
+        <thead class="table-light"{% if panels_scroll %} style="position:sticky; top:0; z-index:1;"{% endif %}>
+          <tr><th>Serial</th><th>Make / model</th><th>Wp</th><th>Warranty</th><th>Starts</th>{% if can_edit %}<th></th>{% endif %}</tr>
+        </thead>
+        <tbody>
+          {% for i in panels %}
+            <tr>
+              <td class="font-monospace text-nowrap">{{ i.serial }}</td>
+              <td>{{ i.make }} {{ i.model }}</td>
+              <td>{% if i.rating is not None %}{{ i.rating|floatformat:"-2" }}{% else %}—{% endif %}</td>
+              <td class="text-nowrap">{% if i.warranty_years %}{{ i.warranty_years }} y{% else %}<span class="text-muted">not entered</span>{% endif %}{% if i.performance_warranty_years %} · perf. {{ i.performance_warranty_years }} y{% endif %}</td>
+              <td class="text-nowrap">{% if i.warranty_start_date %}{{ i.warranty_start_date|date:"d M Y" }}{% if i.warranty_source == 'override' %} <span class="text-muted">(own)</span>{% endif %}{% else %}<span class="text-muted">at handover</span>{% endif %}</td>
+              {% if can_edit %}
+                <td class="text-nowrap"><a href="{% url 'om_equipment_edit' project.project_id i.pk %}">Edit</a> · <a href="{% url 'om_equipment_void' project.project_id i.pk %}" class="text-danger">Void</a></td>
+              {% endif %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="card-body small text-muted">{% if query %}No match.{% else %}None recorded.{% endif %}</div>
+  {% endif %}
+</details>
+
+{% if voided %}
+  <details class="mb-3" id="equipment-voided">
+    <summary class="small text-muted" style="cursor:pointer;">Show voided ({{ voided|length }})</summary>
+    <div class="table-responsive mt-2">
+      <table class="table table-sm small mb-0">
+        <thead><tr><th>Type</th><th>Serial</th><th>Voided</th><th>Why</th></tr></thead>
+        <tbody>
+          {% for i in voided %}
+            <tr>
+              <td>{{ i.type_label }}</td>
+              <td class="font-monospace">{{ i.serial }}</td>
+              <td class="text-nowrap">{{ i.voided_by.user.get_full_name|default:i.voided_by.user.username }}, {{ i.voided_at|date:"d M Y" }}</td>
+              <td style="white-space:pre-line;">{{ i.void_note }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+{% endif %}
+{% endblock %}

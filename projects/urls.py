@@ -11,6 +11,7 @@ from . import approval_views  # Approvals S2a material approval screens — sepa
 from . import qaqc_views     # Closeout step 3 site QA/QC engineer screen — separate module, same pattern
 from . import cod_views      # Closeout step 4 COD record screens — separate module, same pattern
 from . import om_residential  # OM-R-B1 Residential handover + O&M list — separate module, same pattern
+from . import om_equipment    # OM-R-B2 Residential equipment register — separate module, same pattern
 from . import site_drawings_views  # DR-2 site drawings card and drawing open — separate module, same pattern
 from . import design_boq_group_views  # B-5a design BOQ groups — separate module, same pattern
 from . import notify_views   # T2 notification template Admin screens — separate module, same pattern
@@ -329,6 +330,14 @@ urlpatterns = [
     path('projects/<str:project_id>/handover/<int:record_pk>/withdraw/', om_residential.handover_withdraw, name='om_handover_withdraw'),
     path('projects/<str:project_id>/handover/<int:record_pk>/file/<str:which>/', om_residential.handover_file, name='om_handover_file'),
     path('om/residential/', om_residential.om_residential_list, name='om_residential_list'),
+    # OM-R-B2 — Residential equipment register (RR-5): page, add / edit / void, the Excel
+    # upload and its template. Keyed by the project_id string, as every site URL is.
+    path('om/residential/<str:project_id>/equipment/', om_equipment.equipment_register, name='om_equipment_register'),
+    path('om/residential/<str:project_id>/equipment/add/', om_equipment.equipment_add, name='om_equipment_add'),
+    path('om/residential/<str:project_id>/equipment/<int:item_pk>/edit/', om_equipment.equipment_edit, name='om_equipment_edit'),
+    path('om/residential/<str:project_id>/equipment/<int:item_pk>/void/', om_equipment.equipment_void, name='om_equipment_void'),
+    path('om/residential/<str:project_id>/equipment/upload/', om_equipment.equipment_upload, name='om_equipment_upload'),
+    path('om/residential/<str:project_id>/equipment/template/', om_equipment.equipment_template, name='om_equipment_template'),
     # TD-B2 tender documents (OPEX sites under a Program; 404 elsewhere) — Admin, or
     # anyone managing a site in the tender (403 for other viewers). Upload and void are
     # POST only and re-check the same gate.

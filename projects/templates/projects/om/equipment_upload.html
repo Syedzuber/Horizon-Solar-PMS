@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Upload equipment — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B2 (T4, B2-P6, B2-P7). The Excel serial upload (om_equipment.equipment_upload;
+   edit permission only). All or nothing: a refused file lists every bad row with all its
+   reasons and adds nothing (row_errors), or the whole file is refused with one reason
+   (file_error). A successful upload redirects here with ?done=<upload pk>, shown as
+   "N items added" (done). The file is read in memory and never stored.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'om_equipment_register' project.project_id %}" class="text-decoration-none text-muted">&larr; Equipment register</a>
+</div>
+
+<div class="card shadow-sm mb-4" style="max-width:760px;">
+  <div class="card-header"><h5 class="mb-0">Upload equipment from Excel</h5></div>
+  <div class="card-body small">
+    {% if done %}
+      <div class="alert alert-success" id="equipment-upload-done">{{ done.rows_added }} item{{ done.rows_added|pluralize }} added from {{ done.filename }}. <a href="{% url 'om_equipment_register' project.project_id %}">Open the register</a></div>
+    {% endif %}
+
+    {% if file_error %}
+      <div class="alert alert-danger" id="equipment-upload-file-error"><strong>{{ filename }} was not uploaded.</strong> {{ file_error }} Nothing was added.</div>
+    {% endif %}
+    {% if row_errors %}
+      <div class="alert alert-danger" id="equipment-upload-row-errors">
+        <strong>{{ filename }} was not uploaded: {{ row_errors|length }} row{{ row_errors|length|pluralize }} need{{ row_errors|length|pluralize:"s," }} fixing.</strong> Nothing was added. Fix every row below and upload the file again.
+        <ul class="mb-0 mt-2">
+          {% for row, reasons in row_errors %}
+            <li class="equipment-upload-bad-row">Row {{ row }}: {{ reasons|join:"; " }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+
+    <p class="mb-2">Use the template: one row per item, headings in this order — {{ columns|join:", " }}. At most {{ max_rows }} rows and {{ max_mb }} MB. The upload only adds items; it never changes or removes what is already on the register.</p>
+    <p class="mb-3"><a href="{% url 'om_equipment_template' project.project_id %}" id="equipment-template-link">Download the template (.xlsx)</a> — its Instructions sheet explains each column.</p>
+
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      <label for="eqFile" class="form-label fw-semibold">Excel file (.xlsx) <span class="text-danger">*</span></label>
+      <input type="file" name="file" id="eqFile" class="form-control form-control-sm" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+      {% for e in form.file.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+      <button type="submit" class="btn btn-brand btn-sm mt-3">Upload</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

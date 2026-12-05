@@ -56,6 +56,7 @@ from .permissions import (
     user_can_view_om_residential, user_can_view_project,
     user_can_withdraw_residential_handover,
 )
+from .om_equipment import equipment_count_parts, equipment_counts
 from .punch_points import open_punch_points_for_project
 from .scheduling import schedule_site_safely, status_change_reschedules
 from .site_pm import refuse_site_view_404
@@ -346,6 +347,7 @@ def handover_card_context(project, user):
     Installation together (the card's state and the B1-P2 warnings), then the permission
     only when a button could be drawn (an Active site with nothing recorded, or an active
     record to withdraw), and the open punch point count only for a viewer who may record.
+    OM-R-B2 (T5) adds ONE grouped query for the equipment count line, for every viewer.
     """
     if project.project_type != 'Residential' or project.status == 'Draft':
         return {'show_handover_card': False}
@@ -374,6 +376,8 @@ def handover_card_context(project, user):
                                       for code, t in tasks.items()
                                       if code != ResidentialHandover.TASK_CODE})
         open_points = open_punch_points_for_project(project).count()
+    # OM-R-B2 (T5): the equipment count line — ONE grouped query, the card's only B2 cost.
+    equipment_parts = equipment_count_parts(equipment_counts(project))
     if active is not None:
         state = 'recorded'
     elif task is not None and task.status == Task.DONE:
@@ -390,6 +394,7 @@ def handover_card_context(project, user):
         'handover_can_withdraw':  may_withdraw,
         'handover_warnings':      warnings,
         'handover_open_points':   open_points,
+        'equipment_parts':        equipment_parts,
     }
 
 
