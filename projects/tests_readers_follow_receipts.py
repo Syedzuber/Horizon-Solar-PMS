@@ -49,8 +49,10 @@ TOKEN = re.compile(r'[A-Za-z0-9]{64}')
 
 #: Switch-off query counts of every changed page on CaseBase's fixture, measured by
 #: running OffTests.test_switch_off_query_counts against the ce373d4 tree (J1).
+#: The overview's four counts are +3 since OM-R-B1: the Residential Handover & AMC card
+#: reads its history, the three Residential tasks and the viewer's record permission.
 OFF_COUNTS = {
-    'overview_finance': 39, 'overview_manager': 44, 'overview_bd': 39, 'overview_read': 39,
+    'overview_finance': 42, 'overview_manager': 47, 'overview_bd': 42, 'overview_read': 42,
     'bd_dashboard': 10, 'ceo_residential': 14, 'finance_work': 13, 'task_detail': 21,
     'digest_metrics': 5,
 }

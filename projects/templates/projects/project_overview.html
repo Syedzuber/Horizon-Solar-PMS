@@ -982,6 +982,10 @@ label (get_status_display) — never a two-state branch.
 </div>
 {% endif %}
 
+{% comment %}OM-R-B1 — the Handover & AMC card, Residential sites only (show_handover_card,
+   om_residential.handover_card_context). The card's own comment says who sees what.{% endcomment %}
+{% if show_handover_card %}{% include 'projects/om/_handover_card.html' %}{% endif %}
+
 {% comment %}Closeout step 7 — the QA/QC visits card, RESCO (OPEX) sites only
    (show_qaqc_visit_card). Every viewer sees coverage (V-6) and the submitted visits,
    each linking to its read-only page. The open visit is in the context only for its

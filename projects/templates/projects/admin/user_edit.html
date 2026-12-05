@@ -151,6 +151,20 @@
           </div>
           {% if form.is_finance_head.errors %}<p class="col-span-2 text-xs text-red-600">{{ form.is_finance_head.errors|join:", " }}</p>{% endif %}
 
+          <!-- O&M (OM-R-B1) -- PM or Project Coordinator only. Rendered unconditionally
+               like every flag here: an unrendered box would post nothing and clear the
+               flag on save. -->
+          <div class="col-span-2 flex items-center gap-2 pt-1">
+            <input type="checkbox" name="is_om" id="id_is_om"
+                   {% if form.is_om.value %}checked{% endif %}
+                   class="form-check-input">
+            <label for="id_is_om" class="text-sm text-gray-700">
+              O&amp;M — sees handed-over and commissioned Residential sites and records
+              handovers. PM or Project Coordinator only.
+            </label>
+          </div>
+          {% if form.is_om.errors %}<p class="col-span-2 text-xs text-red-600">{{ form.is_om.errors|join:", " }}</p>{% endif %}
+
           <!-- Design QC (Part 9) — the FIRST of the two OPEX design review gates -->
           <div class="col-span-2 flex items-center gap-2 pt-1">
             <input type="checkbox" name="is_design_qc" id="id_is_design_qc"

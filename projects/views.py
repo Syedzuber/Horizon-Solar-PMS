@@ -80,6 +80,8 @@ from .models import (
     REASON_CREATED, REASON_BLOCKED, REASON_UNBLOCKED, REASON_MILESTONE_SYNC,
     REASON_GRN_CONFIRMED, REASON_GRN_OVERRIDDEN, REASON_REVISION_REQUESTED,
     REASON_RESUBMITTED, REASON_ZOHO_WEBHOOK, REASON_EXECUTION_STARTED,
+    # OM-R-B1 — the Customer Handover task follows the ResidentialHandover record.
+    REASON_HANDOVER_RECORDED, ResidentialHandover,
 )
 from .number_input import decimal_field_max, parse_decimal_input
 # DW-5 — modules by wattage: the picker's Modules pop-up and the module messages.
@@ -7142,7 +7144,7 @@ def _not_applicable_refusal(task):
 
 
 def _apply_task_status_change(task, new_status, profile, request, project, *,
-                              from_milestone=False):
+                              from_milestone=False, from_handover=False):
     """
     Apply a user-initiated change to a Task's status: validation, the field writes,
     the StatusTransition row, the ActivityLog row, and the downstream milestone sync
@@ -7180,6 +7182,15 @@ def _apply_task_status_change(task, new_status, profile, request, project, *,
     the activity line, the reschedule check and the payment alert run as for any move.
     Keyword-only so no positional caller can set it by accident; the default leaves both
     screens' behaviour unchanged.
+
+    `from_handover` (OM-R-B1, go-ahead answer 2) is True only when
+    om_residential.record_handover() completes a Residential site's Customer Handover task
+    because its ResidentialHandover was just recorded. It skips rung 0c (the record IS the
+    source), lets a Blocked task reach Done (answer 4; blocked_since is cleared as on any
+    un-block), and stamps the ledger row REASON_HANDOVER_RECORDED. Everything else runs as
+    for any Done — the activity line, the reschedule and the M3 "Invoice due" alert, which
+    Finance relies on (answer 2). Refused with ValueError on any other task: a programming
+    error, never a person's.
     """
     # A MIRROR IS READ-ONLY TO EVERY HUMAN. This is rung 0 of the refusal ladder and
     # belongs nowhere else (R-18, R-20; OPEX spec §2.2). Prompt B22.
@@ -7243,6 +7254,31 @@ def _apply_task_status_change(task, new_status, profile, request, project, *,
     if _task_follows_receipts(task, project):
         messages.error(request, FOLLOWS_RECEIPTS_REFUSAL)
         return _TASK_STATUS_REFUSED
+
+    # RUNG 0c — CUSTOMER HANDOVER FOLLOWS THE HANDOVER RECORD (OM-R-B1, RR-2; scope as
+    # amended in the go-ahead). Who is blocked: every person, Admin included, on a
+    # Residential site's Customer Handover task, for any move TO Done and any move OUT of
+    # Done. Moves among Not Started / In Progress / Blocked stay allowed by hand. Why: the
+    # ResidentialHandover record is the handover; the task reaches Done only when one is
+    # recorded and leaves it only when it is withdrawn, so the two cannot disagree. Like
+    # rungs 0 and 0a a question about the TASK, asked above every write. The name test is
+    # free and comes first, so no other task pays anything; the template code is then
+    # confirmed by om_residential (one query). Lazy import: om_residential imports this
+    # module (for this function and _active_project), so a top-level import here would be
+    # circular.
+    if from_handover and task.task_name != ResidentialHandover.TASK_NAME:
+        raise ValueError(
+            f'_apply_task_status_change(from_handover=True): task {task.pk} '
+            f'({task.task_name!r}) is not a Customer Handover task.')
+    if (not from_handover and project.project_type == 'Residential'
+            and task.task_name == ResidentialHandover.TASK_NAME
+            and (new_status == Task.DONE or task.status == Task.DONE)
+            and new_status != task.status):
+        from .om_residential import handover_task_refusal
+        _handover_refusal = handover_task_refusal(task, project)
+        if _handover_refusal:
+            messages.error(request, _handover_refusal)
+            return _TASK_STATUS_REFUSED
 
     # RUNG 0b — A NOT APPLICABLE TASK DOES NOT MOVE (FIN-M-RN2). Who is blocked: everyone,
     # on every path that reaches here — both status screens, approve and
@@ -7322,6 +7358,11 @@ def _apply_task_status_change(task, new_status, profile, request, project, *,
     }
 
     allowed = VALID_TRANSITIONS.get(task.status, set())
+    # OM-R-B1 (answer 4): a recorded handover completes the task even from Blocked — the
+    # record is the source, and rung 0c would otherwise leave a Blocked Customer Handover
+    # with no way to Done (nobody may complete it by hand, and the handover could not).
+    if from_handover and new_status == Task.DONE:
+        allowed = allowed | {Task.DONE}
     if new_status not in allowed:
         messages.error(
             request,
@@ -7535,6 +7576,7 @@ def _apply_task_status_change(task, new_status, profile, request, project, *,
             # people will later group by. A move caused by a milestone receipt
             # says so (FIN-M-B9a): nobody touched the task directly.
             reason_code=(REASON_MILESTONE_SYNC if from_milestone
+                         else REASON_HANDOVER_RECORDED if from_handover
                          else REASON_UNBLOCKED if task.status == Task.BLOCKED else ''),
         )
         phase_rule_rows = record_phase_rule_overrides(
@@ -8741,6 +8783,21 @@ def task_set_not_applicable(request, project_id, task_id):
     if _task_follows_receipts(task, project):
         messages.error(request, FOLLOWS_RECEIPTS_REFUSAL)
         return back
+
+    # OM-R-B1 (go-ahead answer 5): a Residential site's Customer Handover task is never
+    # MARKED Not Applicable — by anyone, Admin and the PM included — because the
+    # ResidentialHandover record drives it (RR-2) and an N/A task cannot be driven (rung
+    # 0b). Un-marking stays allowed: it only puts the task back on the record's path.
+    # Asked before the PM-only gate so every person gets the real reason. The name test is
+    # free; the template code is confirmed by om_residential (one query). Lazy import:
+    # om_residential imports this module, so a top-level import here would be circular.
+    if (request.POST.get('not_applicable') == '1' and project.project_type == 'Residential'
+            and task.task_name == ResidentialHandover.TASK_NAME):
+        from .om_residential import handover_na_refusal
+        _na_refusal = handover_na_refusal(task, project)
+        if _na_refusal:
+            messages.error(request, _na_refusal)
+            return back
 
     if not user_can_mark_task_not_applicable(request.user, task, project):
         return HttpResponseForbidden()
@@ -15863,6 +15920,11 @@ def project_overview(request, project_id):
     # module for _active_project.
     from .cod_views import cod_card_context
     cod_context = cod_card_context(project, request.user)
+    # OM-R-B1 — the Handover & AMC card (Residential only; no query elsewhere). Import
+    # inside the function to avoid a circular import: om_residential imports this module
+    # for _active_project and _apply_task_status_change.
+    from .om_residential import handover_card_context
+    handover_context = handover_card_context(project, request.user)
     # Closeout step 7 — the QA/QC visits card (OPEX only; no query elsewhere). Lazy for
     # the same circular-import reason as site_qaqc_card_context above.
     from .qaqc_views import qaqc_visit_card_context
@@ -16021,6 +16083,7 @@ def project_overview(request, project_id):
         **qaqc_context,
         # show_cod_card / cod_active / cod_history / cod_activated / can_record_cod
         **cod_context,
+        **handover_context,
         # show_qaqc_visit_card / qaqc_visits_recent / qaqc_visit_open / qaqc_visit_coverage ...
         **qaqc_visit_context,
         # show_started_early_card / started_early_rows / ..._count / ..._awaiting /
@@ -19903,6 +19966,10 @@ def admin_user_edit(request, user_id):
             # save, so unticked is a real "off". The form has already refused it on a
             # non-Finance role. Independent of is_payment_approver above.
             profile.is_finance_head = cd['is_finance_head']
+            # OM-R-B1 (RR-4), the same reading again: user_edit.html renders this box on
+            # every save, so unticked is a real "off". The form has already refused it on
+            # a role outside OM_HOLDER_ROLES.
+            profile.is_om = cd['is_om']
             profile.save()
 
             log_activity(
@@ -19938,6 +20005,7 @@ def admin_user_edit(request, user_id):
                 'is_warehouse_keeper': profile.is_warehouse_keeper,
                 'is_payment_approver': profile.is_payment_approver,
                 'is_finance_head':     profile.is_finance_head,
+                'is_om':               profile.is_om,
             },
             instance_user=target_user,
         )

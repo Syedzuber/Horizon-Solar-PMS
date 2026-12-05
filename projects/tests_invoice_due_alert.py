@@ -87,11 +87,20 @@ class InvoiceDueBase(GoldenBase):
             reverse('task_status_update', args=[project.project_id, task.pk]),
             {'status': status}))
 
-    def apply_directly(self, name, profile, *, project=None, from_milestone=False):
+    def complete_handover(self, actor=None, project=None):
+        """Customer Handover reaches Done. Since OM-R-B1 a person cannot tick it on a
+        Residential site: recording the handover (om_residential.record_handover) moves
+        it through the chokepoint with from_handover=True, and this is that same door.
+        The alert itself is unchanged (go-ahead answer 2)."""
+        return self.apply_directly(HANDOVER, actor or self.pm_a, project=project,
+                                   from_handover=True)
+
+    def apply_directly(self, name, profile, *, project=None, from_milestone=False,
+                       from_handover=False):
         """Call the chokepoint itself, for the cases the screens never reach (another
-        project type, a deleted site, a Finance actor, from_milestone). Returns the
-        outcome; the task must really reach Done for a "nothing sent" test to mean
-        anything, so each caller asserts it."""
+        project type, a deleted site, a Finance actor, from_milestone, from_handover).
+        Returns the outcome; the task must really reach Done for a "nothing sent" test
+        to mean anything, so each caller asserts it."""
         from .views import _apply_task_status_change
 
         project = project or Project.objects.get(pk=self.project_a.pk)
@@ -101,7 +110,8 @@ class InvoiceDueBase(GoldenBase):
         request.session = {}
         request._messages = FallbackStorage(request)
         outcome = self.act(lambda: _apply_task_status_change(
-            task, Task.DONE, profile, request, project, from_milestone=from_milestone))
+            task, Task.DONE, profile, request, project, from_milestone=from_milestone,
+            from_handover=from_handover))
         task.refresh_from_db()
         self.assertEqual(task.status, Task.DONE)
         return outcome
@@ -204,7 +214,7 @@ class AlertSentTests(InvoiceDueBase):
 
     def test_customer_handover_done_with_m3_pending_alerts_every_finance_user(self):
         self.switch_email_on()
-        self.post_status(HANDOVER)
+        self.complete_handover()
         # M3 has no agreed amount: the page's wording, never ₹0.
         self.assert_alert('M3', HANDOVER, self.pm_a, 'amount not set',
                           {self.finance, self.finance_2}, email=True)
@@ -256,7 +266,7 @@ class SendOnceTests(InvoiceDueBase):
 
     def test_m2_alert_does_not_block_m3_or_another_site(self):
         self.post_status(PO_BC)
-        self.post_status(HANDOVER)
+        self.complete_handover()
         self.assertEqual({r.template_name for r in self.alert_rows()}, {'invoice_due_m3'})
         # Project B: its own M2 alert still goes out.
         trig_b = self._task(self.project_b, PO_BC)
@@ -277,7 +287,7 @@ class NothingSentTests(InvoiceDueBase):
 
     def test_milestone_received(self):
         PaymentMilestone.objects.filter(pk=self.m3.pk).update(status='Received')
-        self.post_status(HANDOVER)
+        self.complete_handover()
         self.assert_nothing_sent()
 
     def test_task_not_a_trigger(self):
@@ -317,7 +327,7 @@ class NothingSentTests(InvoiceDueBase):
 
     def test_cancelled_project(self):
         Project.objects.filter(pk=self.project_a.pk).update(status='Cancelled')
-        self.apply_directly(HANDOVER, self.pm_a)
+        self.complete_handover()
         self.assert_nothing_sent()
 
     def test_from_milestone_path(self):

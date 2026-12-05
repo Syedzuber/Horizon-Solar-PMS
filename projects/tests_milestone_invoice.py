@@ -589,7 +589,10 @@ class ProjectPageTests(InvoiceBase):
     def test_query_counts_per_role(self):
         """Pinned. The invoice controls are built from rows the page already loads, so
         these counts are the same on the code before FIN-M-B3."""
-        expected = {'Finance': 42, 'PM': 45, 'Project Coordinator': 50, 'BD': 42, 'CEO': 41}
+        # +3 each since OM-R-B1's Handover & AMC card (history, the three Residential
+        # tasks, then the record permission and, for whoever may record, the open punch
+        # count); +4 for the coordinator, whose permission check costs one query more.
+        expected = {'Finance': 45, 'PM': 48, 'Project Coordinator': 54, 'BD': 45, 'CEO': 44}
         counts = {}
         for who in (self.finance, self.pm, self.coordinator, self.bd, self.ceo):
             client = _client(who)

@@ -933,6 +933,21 @@ class UserProfile(models.Model):
         help_text='Finance Head: sees the Finance Head dashboard. Finance role only. '
                   'Does not grant payment approval.',
     )
+    # OM-R-B1 (RR-4) — the O&M head's capability flag. A FLAG, NOT A ROLE, for the same
+    # 6.5a reasons as every flag above: the holder (Sayan, a PM) keeps every PM role gate.
+    # Set by the Admin only (Admin Panel user edit + Django admin), never the System Admin
+    # screen. PM AND PROJECT COORDINATOR ONLY (OM_HOLDER_ROLES), re-checked on every read:
+    # the Admin form refuses the tick on any other role, and permissions.user_is_om()
+    # ignores a flag left on after a role change.
+    #
+    # ON ITS OWN IT GRANTS NOTHING (the rule above): permissions.py pairs it with a
+    # view-only grant on Residential O&M candidate sites and the O&M screens. It never
+    # opens an execution work gate — user_works_on_site() stays False through it (CL-G).
+    is_om                   = models.BooleanField(
+        default=False,
+        help_text='O&M: sees handed-over and commissioned Residential sites and records '
+                  'handovers. PM or Project Coordinator only.',
+    )
 
     email_notifications     = models.BooleanField(default=True)
     whatsapp_notifications  = models.BooleanField(default=True)
@@ -3627,6 +3642,14 @@ REASON_DESIGN_HEAD_RETURNED_TO_PM = 'head_returned_to_pm'   # pm_rejected -> awa
 # awaiting_pm_approval, and a ledger reader must be able to tell a first handover from the
 # Head overruling a rejection. No migration, for the reason stated above.
 REASON_DESIGN_HEAD_PASSED = 'head_passed'          # awaiting_head_qc -> awaiting_pm_approval
+# OM-R-B1 (RR-2, B1-P3). A Residential site's Customer Handover task follows its
+# ResidentialHandover record: recording one moves the task to Done, withdrawing it moves the
+# task back to In Progress. Two values, never one with a flag, so a ledger reader can count
+# withdrawals alone. Neither is a person moving the task: the human status path refuses
+# Customer Handover to and from Done. No migration, for the reason stated above:
+# reason_code carries no choices=.
+REASON_HANDOVER_RECORDED  = 'handover_recorded'   # -> Done, the record was written
+REASON_HANDOVER_WITHDRAWN = 'handover_withdrawn'  # Done -> In Progress, the record was withdrawn
 
 # Written into actor_role_code when no human performed the change. The Zoho
 # webhook creates projects with created_by=None and no request user at all;
@@ -8734,6 +8757,149 @@ class CodRecord(models.Model):
     def delete(self, *args, **kwargs):
         raise AppendOnlyViolation(
             'CodRecord is append-only — a withdrawn COD stays in history.')
+
+
+class ResidentialHandover(models.Model):
+    """One Residential site's handover to its customer (OM-R-B1, rulings RR-2 and RR-3):
+    the typed commissioning and net-meter dates, the net-meter document, the customer's
+    sign-off and the AMC type. O&M equipment, tickets, AMC dues and visits hang off it in
+    later batches.
+
+    THE RECORD DRIVES THE CUSTOMER HANDOVER TASK (RR-2). Recording an active row moves the
+    site's Customer Handover task (template code CUSTOMER_HANDOVER) to Done; withdrawing it
+    moves the task back to In Progress. The human status path refuses that task to and from
+    Done for everyone, Admin included, so the task and the record cannot disagree.
+
+    ONE ACTIVE ROW PER SITE, HISTORY KEPT — the CodRecord pattern. Withdrawing stamps
+    withdrawn_at / _by / reason; a new handover can then be recorded as a new row. Rows are
+    never edited or deleted.
+
+    WRITTEN BY om_residential.record_handover() and withdraw_handover() only; withdrawing is
+    that module's single filter().update(). No save() override (OM-R-B1 prompt T2): the
+    append-only rule is the writers', and the constraints below are the database's part.
+    The rules that depend on other rows — Residential, Active, no open punch point, the
+    task not Not Applicable, who is acting — are the writer's, re-checked under its lock.
+
+    BOTH FILES ARE PRIVATE, in the delivery bucket under handover/<project pk>/ (go-ahead
+    answer 8). No URL is stored: om_residential.handover_file opens a link signed at the
+    click. The bucket is stored per file so a later bucket rename never redirects it.
+    """
+
+    # The task the record drives (RR-2): found by its template code, the stable identity;
+    # the name is only the views.py rung's zero-query pre-filter. The name is reserved
+    # (permissions.reserved_task_names: INVOICE_DUE_TRIGGERS), so no task can be renamed
+    # to it or added under it, and the Customer Handover task cannot be renamed away.
+    TASK_CODE = 'CUSTOMER_HANDOVER'
+    TASK_NAME = 'Customer Handover'
+
+    AMC_NONE          = 'none'
+    AMC_PAID          = 'paid'
+    AMC_COMPLIMENTARY = 'complimentary'
+    AMC_TYPE_CHOICES = [
+        (AMC_NONE,          'No AMC'),
+        (AMC_PAID,          'Paid AMC'),
+        (AMC_COMPLIMENTARY, 'Complimentary AMC'),
+    ]
+
+    # PROTECT throughout: an accountability record, the CodRecord reasoning. Projects
+    # soft-delete, so the project FK never fires in normal operation.
+    project = models.ForeignKey(
+        Project, on_delete=models.PROTECT, related_name='residential_handovers',
+    )
+    commissioning_date = models.DateField()  # typed by the recorder; never in the future (writer rule)
+    net_meter_date     = models.DateField()  # the DISCOM net-meter installation date; never in the future
+    # True when the date was submitted unchanged from the RR-3 pre-fill — the day someone
+    # clicked the task Done, not a confirmed date. Decided on the server at submit time by
+    # comparing with the pre-fill it computes itself; no hidden field is trusted.
+    commissioning_date_prefilled = models.BooleanField(default=False)
+    net_meter_date_prefilled     = models.BooleanField(default=False)
+
+    net_meter_document_name   = models.CharField(max_length=255)  # original filename, as uploaded
+    net_meter_document_bucket = models.CharField(max_length=100)  # SUPABASE_DELIVERY_BUCKET at write time
+    net_meter_document_path   = models.CharField(max_length=500)  # handover/<project pk>/<uuid>.<ext>
+
+    customer_rep_name = models.CharField(max_length=200)  # who signed for the customer; stored stripped
+    customer_signed_sheet_name   = models.CharField(max_length=255)  # original filename, as uploaded
+    customer_signed_sheet_bucket = models.CharField(max_length=100)  # SUPABASE_DELIVERY_BUCKET at write time
+    customer_signed_sheet_path   = models.CharField(max_length=500)  # handover/<project pk>/<uuid>.<ext>
+
+    amc_type  = models.CharField(max_length=20, choices=AMC_TYPE_CHOICES)
+    amc_start = models.DateField(null=True, blank=True)  # set exactly when amc_type is not 'none'
+    amc_end   = models.DateField(null=True, blank=True)  # after amc_start; set exactly when amc_type is not 'none'
+
+    note = models.TextField(blank=True, default='')  # optional; stored stripped
+    recorded_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, related_name='residential_handovers_made',
+    )
+    recorded_at = models.DateTimeField(default=timezone.now)
+
+    withdrawn_at = models.DateTimeField(null=True, blank=True)  # NULL = the active row
+    withdrawn_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='residential_handovers_withdrawn',
+    )
+    withdraw_reason = models.TextField(blank=True, default='')  # mandatory once withdrawn
+
+    class Meta:
+        ordering = ['project', '-recorded_at', '-pk']
+        constraints = [
+            # One ACTIVE record per site; withdrawn rows are history and unlimited.
+            # Backstop for two people recording at once: the writer also locks the
+            # project row, so this fires only if that lock is ever bypassed.
+            models.UniqueConstraint(
+                fields=['project'],
+                condition=models.Q(withdrawn_at__isnull=True),
+                name='uniq_residential_handover_active'),
+            # Withdrawal is when, who and why together, or none of them.
+            models.CheckConstraint(
+                condition=((models.Q(withdrawn_at__isnull=True)
+                            & models.Q(withdrawn_by__isnull=True)
+                            & models.Q(withdraw_reason=''))
+                           | (models.Q(withdrawn_at__isnull=False)
+                              & models.Q(withdrawn_by__isnull=False)
+                              & ~models.Q(withdraw_reason=''))),
+                name='residential_handover_withdraw_fields'),
+            models.CheckConstraint(
+                condition=(models.Q(withdrawn_at__isnull=True)
+                           | models.Q(withdrawn_at__gte=models.F('recorded_at'))),
+                name='residential_handover_withdrawn_after_recorded'),
+            # RR-2: no AMC means no dates; a paid or complimentary AMC has both, and the
+            # end is after the start.
+            models.CheckConstraint(
+                condition=((models.Q(amc_type='none')
+                            & models.Q(amc_start__isnull=True)
+                            & models.Q(amc_end__isnull=True))
+                           | (models.Q(amc_type__in=['paid', 'complimentary'])
+                              & models.Q(amc_start__isnull=False)
+                              & models.Q(amc_end__isnull=False)
+                              & models.Q(amc_end__gt=models.F('amc_start')))),
+                name='residential_handover_amc_dates'),
+            # RR-2: both files and the customer's representative are mandatory (B1-P5).
+            models.CheckConstraint(
+                condition=(~models.Q(net_meter_document_name='')
+                           & ~models.Q(net_meter_document_bucket='')
+                           & ~models.Q(net_meter_document_path='')
+                           & ~models.Q(customer_signed_sheet_name='')
+                           & ~models.Q(customer_signed_sheet_bucket='')
+                           & ~models.Q(customer_signed_sheet_path='')),
+                name='residential_handover_files_required'),
+            models.CheckConstraint(
+                condition=~models.Q(customer_rep_name=''),
+                name='residential_handover_customer_rep_required'),
+            # "Not in the future" is NOT here, as on CodRecord: a CHECK against the
+            # current date is non-deterministic, so the writer holds it.
+        ]
+
+    def __str__(self):
+        return f"{self.project.project_id} — handover {self.commissioning_date}"
+
+    @property
+    def is_active(self):
+        return self.withdrawn_at is None
+
+    @property
+    def has_amc(self):
+        return self.amc_type != self.AMC_NONE
 
 
 class QaqcVisit(models.Model):

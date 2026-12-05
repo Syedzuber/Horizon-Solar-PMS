@@ -9,12 +9,14 @@ from django.utils.dateparse import parse_date
 from django.utils.functional import cached_property
 from .models import UserProfile, Project, ProjectPhase, Task, Vendor, VendorCategory, Program, BOQItemMaster, StockLocation, VENDOR_KIND_SUPPLIER
 from .models import ActivityLog, BOQFormulaRule, BOQItem, DesignSettings, log_activity
+from .models import ResidentialHandover
 # B-3a: the configured-ACCB catalogue code is locked on every catalogue form.
 from .accb import ACCB_CONFIGURED_CODE, ACCB_CATALOGUE_LOCKED_MESSAGE
 from .units import UNIT_CHOICES, canonical_unit
 from .utils import roles_for_phase
+from .delivery_storage import DeliveryStorageError, validate_dc_document
 from .permissions import (
-    FINANCE_HEAD_HOLDER_ROLES,
+    FINANCE_HEAD_HOLDER_ROLES, OM_HOLDER_ROLES,
     PAYMENT_APPROVER_ROLES, active_bd_profiles, profile_is_active_bd,
     qaqc_engineer_assignment_refusal, reserved_task_names,
 )
@@ -212,6 +214,15 @@ class AdminUserEditForm(forms.Form):
                    'Does not grant payment approval.'),
         widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}),
     )
+    # OM-R-B1 (RR-4, go-ahead answer 7). The O&M head's flag; PM or Project Coordinator
+    # only, refused in clean() below on any other role.
+    is_om = forms.BooleanField(
+        required=False,
+        label='O&M',
+        help_text=('O&M: sees handed-over and commissioned Residential sites and records '
+                   'handovers. PM or Project Coordinator only.'),
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input'}),
+    )
     new_password = forms.CharField(
         min_length=8,
         required=False,
@@ -283,6 +294,13 @@ class AdminUserEditForm(forms.Form):
         if cleaned.get('is_finance_head') and role and role not in FINANCE_HEAD_HOLDER_ROLES:
             self.add_error('is_finance_head',
                            'Finance Head can only be set on a Finance user.')
+        # OM-R-B1 (answer 7): only a PM or Project Coordinator may hold O&M. Checked
+        # against the role being SAVED, as the two flags above are, so moving the O&M
+        # head to another role is refused until the box is cleared. Site Engineers are
+        # refused by ruling (RR-4: SEs act on assigned O&M work only, never by flag).
+        if cleaned.get('is_om') and role and role not in OM_HOLDER_ROLES:
+            self.add_error('is_om',
+                           'O&M can only be set on a PM or Project Coordinator.')
         if role == 'Admin' and self._instance_user:
             already_exists = UserProfile.objects.filter(role='Admin').exclude(
                 user=self._instance_user
@@ -1818,3 +1836,87 @@ class StockLocationForm(forms.ModelForm):
         keeper.label_from_instance = (
             lambda p: p.user.get_full_name() or p.user.username)
         keeper.empty_label = '— No keeper —'
+
+
+# ---------------------------------------------------------------------------
+# OM-R-B1 — Residential handover (RR-2, RR-3)
+# ---------------------------------------------------------------------------
+
+class ResidentialHandoverForm(forms.Form):
+    """The handover form (RR-2). Everything a ResidentialHandover row needs except the
+    files' storage location, which om_residential stores only after this form is valid,
+    so nothing reaches the bucket for a form that will be refused.
+
+    Dates are typed (check_typed_date's 2020..today+5y bounds) and the commissioning and
+    net-meter dates may not be in the future. AMC dates are required, and the end after
+    the start, exactly when the AMC type is not "none" — the model's CHECK says the same.
+    Both files go through validate_dc_document (PDF, JPG or PNG, at most 20 MB, matching
+    leading bytes), the challan documents' check (go-ahead answer 8).
+    """
+    commissioning_date = forms.DateField(label='Commissioning date')
+    net_meter_date = forms.DateField(label='Net-meter installation date')
+    net_meter_document = forms.FileField(label='Net-meter document')
+    customer_rep_name = forms.CharField(label="Customer's representative", max_length=200)
+    customer_signed_sheet = forms.FileField(label='Customer signed sheet')
+    amc_type = forms.ChoiceField(label='AMC', choices=ResidentialHandover.AMC_TYPE_CHOICES)
+    amc_start = forms.DateField(label='AMC start', required=False)
+    amc_end = forms.DateField(label='AMC end', required=False)
+    note = forms.CharField(label='Note', required=False, widget=forms.Textarea)
+
+    def _past_or_today(self, field):
+        value = _clean_typed_date(self.cleaned_data.get(field))
+        if value and value > timezone.localdate():
+            raise forms.ValidationError('This date cannot be in the future.')
+        return value
+
+    def clean_commissioning_date(self):
+        return self._past_or_today('commissioning_date')
+
+    def clean_net_meter_date(self):
+        return self._past_or_today('net_meter_date')
+
+    def clean_amc_start(self):
+        return _clean_typed_date(self.cleaned_data.get('amc_start'))
+
+    def clean_amc_end(self):
+        return _clean_typed_date(self.cleaned_data.get('amc_end'))
+
+    def clean_customer_rep_name(self):
+        value = self.cleaned_data['customer_rep_name'].strip()
+        if not value:
+            raise forms.ValidationError("Enter the customer's representative.")
+        return value
+
+    def clean_note(self):
+        return self.cleaned_data.get('note', '').strip()
+
+    def _checked_file(self, field):
+        upload = self.cleaned_data.get(field)
+        try:
+            validate_dc_document(upload)
+        except DeliveryStorageError as exc:
+            raise forms.ValidationError(str(exc))
+        return upload
+
+    def clean_net_meter_document(self):
+        return self._checked_file('net_meter_document')
+
+    def clean_customer_signed_sheet(self):
+        return self._checked_file('customer_signed_sheet')
+
+    def clean(self):
+        cleaned = super().clean()
+        amc_type = cleaned.get('amc_type')
+        start, end = cleaned.get('amc_start'), cleaned.get('amc_end')
+        if amc_type == ResidentialHandover.AMC_NONE:
+            # The dates box is hidden for "No AMC"; anything typed before switching is
+            # dropped rather than refused, so the row satisfies the CHECK.
+            cleaned['amc_start'] = cleaned['amc_end'] = None
+        elif amc_type:
+            if start is None and 'amc_start' not in self.errors:
+                self.add_error('amc_start', 'Enter the AMC start date.')
+            if end is None and 'amc_end' not in self.errors:
+                self.add_error('amc_end', 'Enter the AMC end date.')
+            if start and end and end <= start:
+                self.add_error('amc_end', 'The AMC end date must be after its start date.')
+        return cleaned

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}O&amp;M — Residential{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B1 (T5). The O&M head's and the Admin's list of Residential O&M
+   candidates (om_residential.om_residential_list). Three tabs, switched by ?tab= (a
+   plain link, no fetch): handover candidates, Done but not recorded (the backfill queue,
+   B1-P4), and handed over. Every row is a candidate, where both viewers may record, so
+   the Record link needs no per-row check.{% endcomment %}
+<h4 class="mb-3"><i class="bi bi-tools me-1"></i>O&amp;M — Residential</h4>
+
+<ul class="nav nav-tabs mb-3 flex-nowrap overflow-auto">
+  {% for key, label, count in tabs %}
+    <li class="nav-item">
+      <a class="nav-link text-nowrap {% if key == active_tab %}active{% endif %}" href="?tab={{ key }}" id="om-tab-{{ key }}">
+        {{ label }} <span class="badge {% if key == active_tab %}bg-success{% else %}bg-secondary{% endif %}">{{ count }}</span>
+      </a>
+    </li>
+  {% endfor %}
+</ul>
+
+{% if rows %}
+  <div class="table-responsive">
+    <table class="table table-sm align-middle small" id="om-residential-table">
+      <thead>
+        <tr>
+          <th>Site</th>
+          <th>Customer</th>
+          <th class="d-none d-md-table-cell">PM</th>
+          <th>Commissioned</th>
+          {% if active_tab == 'handed' %}<th>AMC</th><th>AMC end</th>{% endif %}
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for site in rows %}
+          <tr>
+            <td class="text-nowrap">{{ site.project_id }}</td>
+            <td>{{ site.customer_name }}</td>
+            <td class="d-none d-md-table-cell">{% if site.assigned_pm %}{{ site.assigned_pm.user.get_full_name|default:site.assigned_pm.user.username }}{% else %}—{% endif %}</td>
+            <td class="text-nowrap">{% if site.handover %}{{ site.handover.commissioning_date|date:"d M Y" }}{% else %}—{% endif %}</td>
+            {% if active_tab == 'handed' %}
+              <td>{{ site.handover.get_amc_type_display }}</td>
+              <td class="text-nowrap">{% if site.handover.amc_end %}{{ site.handover.amc_end|date:"d M Y" }}{% else %}—{% endif %}</td>
+            {% endif %}
+            <td class="text-end text-nowrap">
+              {% if site.handover %}
+                <a href="{% url 'project_overview' site.project_id %}#handover-card" class="btn btn-outline-secondary btn-sm">Open</a>
+              {% else %}
+                <a href="{% url 'om_handover_record' site.project_id %}" class="btn btn-brand btn-sm">Record</a>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <p class="text-muted small" id="om-residential-empty">No sites here.</p>
+{% endif %}
+{% endblock %}

@@ -133,9 +133,22 @@ class ResidentialTriggerTests(TestCase):
             self.assertNotRenamable(self._task(name))
 
     def test_a_trigger_task_un_marked_from_not_applicable_is_still_refused(self):
-        """Ruling 4: un-marking restores the rename UNLESS the name is reserved."""
-        task = _set_not_applicable(self.pm, self._task(M3_TRIGGER), marking=True)
+        """Ruling 4: un-marking restores the rename UNLESS the name is reserved.
+        Asked of the M2 trigger: since OM-R-B1 the M3 trigger (Customer Handover) cannot
+        be marked Not Applicable at all on a Residential site."""
+        task = _set_not_applicable(self.pm, self._task(M2_TRIGGER), marking=True)
         _set_not_applicable(self.pm, task, marking=False)
+        self.assertNotRenamable(task)
+
+    def test_the_m3_trigger_un_marked_from_a_legacy_not_applicable_is_still_refused(self):
+        """Ruling 4 on the M3 trigger. OM-R-B1 refuses marking Customer Handover Not
+        Applicable, but a flag set before it may still be in the data, and un-marking stays
+        allowed. So the flag is put in place as such a row would hold it, then un-marked
+        through the view, and the name must still be reserved."""
+        task = self._task(M3_TRIGGER)
+        Task.objects.filter(pk=task.pk).update(is_not_applicable=True,
+                                               not_applicable_reason='Set before OM-R-B1')
+        task = _set_not_applicable(self.pm, task, marking=False)
         self.assertNotRenamable(task)
 
     def test_an_ordinary_residential_task_still_renames(self):

@@ -10,6 +10,7 @@ from . import purchases_views  # O8a purchases & payments workspace — separate
 from . import approval_views  # Approvals S2a material approval screens — separate module, same pattern
 from . import qaqc_views     # Closeout step 3 site QA/QC engineer screen — separate module, same pattern
 from . import cod_views      # Closeout step 4 COD record screens — separate module, same pattern
+from . import om_residential  # OM-R-B1 Residential handover + O&M list — separate module, same pattern
 from . import site_drawings_views  # DR-2 site drawings card and drawing open — separate module, same pattern
 from . import design_boq_group_views  # B-5a design BOQ groups — separate module, same pattern
 from . import notify_views   # T2 notification template Admin screens — separate module, same pattern
@@ -323,6 +324,11 @@ urlpatterns = [
     path('projects/<str:project_id>/cod/record/', cod_views.cod_record, name='cod_record'),
     path('projects/<str:project_id>/cod/<int:record_pk>/withdraw/', cod_views.cod_withdraw, name='cod_withdraw'),
     path('projects/<str:project_id>/cod/<int:record_pk>/pdf/', cod_views.cod_record_pdf, name='cod_record_pdf'),
+    # OM-R-B1 — Residential handover record (RR-2) and the O&M Residential list (T5).
+    path('projects/<str:project_id>/handover/record/', om_residential.handover_record, name='om_handover_record'),
+    path('projects/<str:project_id>/handover/<int:record_pk>/withdraw/', om_residential.handover_withdraw, name='om_handover_withdraw'),
+    path('projects/<str:project_id>/handover/<int:record_pk>/file/<str:which>/', om_residential.handover_file, name='om_handover_file'),
+    path('om/residential/', om_residential.om_residential_list, name='om_residential_list'),
     # TD-B2 tender documents (OPEX sites under a Program; 404 elsewhere) — Admin, or
     # anyone managing a site in the tender (403 for other viewers). Upload and void are
     # POST only and re-check the same gate.

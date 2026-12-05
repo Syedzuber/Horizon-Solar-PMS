@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}Record handover — {{ project.project_id }}{% endblock %}
+
+{% block extra_head %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B1 (RR-2, RR-3). Reached by the site's PM and coordinators, the O&M head
+   and the Admin on a Residential site — om_residential.handover_record refuses everyone
+   else. While the site cannot take a handover the form is not drawn and `refusal` says
+   why (open punch points are named one by one). `warnings` never block (B1-P2).
+   PRE-FILL (RR-3): `prefill` holds the IST day each task was clicked Done, or ''. The
+   "date marked Done" label shows only while the box still holds that day (Alpine local
+   state, no fetch, seeded through json_script — never typed text inside x-data); the
+   server decides *_prefilled itself at submit, never from here.
+   AMC dates are shown only when the AMC type is not "none".{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'project_overview' project.project_id %}#handover-card" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
+</div>
+
+<div class="card shadow-sm mb-4" style="max-width:720px;">
+  <div class="card-header">
+    <h5 class="mb-0">Record handover</h5>
+  </div>
+  <div class="card-body">
+    <p class="text-muted small">
+      Recording the handover marks this site's Customer Handover task Done. It can be
+      withdrawn later, with a reason; it stays in the history.
+    </p>
+    {% if no_task %}
+      <p class="small text-muted" id="handover-no-task">This site has no Customer Handover task, so the record completes no task.</p>
+    {% endif %}
+
+    {% if refusal %}
+      <div class="alert alert-danger small" id="handover-refusal">
+        {{ refusal }}
+        {% if open_points %}
+          <ul class="mb-0 mt-2">
+            {% for p in open_points %}
+              <li><strong>{{ p.task }}</strong> — {{ p.reason }} <span class="text-muted">(raised {{ p.raised_at|date:"d M Y" }})</span></li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+      </div>
+    {% elif not storage_ready %}
+      <div class="alert alert-warning small" id="handover-storage-off">A handover cannot be recorded yet: the private store for handover files is not configured.</div>
+    {% else %}
+      {% if form.non_field_errors %}
+        <div class="alert alert-danger small"><ul class="mb-0">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+      {% endif %}
+      {% for w in warnings %}
+        <div class="alert alert-warning small py-2 handover-warning">{{ w }} You can still record the handover.</div>
+      {% endfor %}
+
+      {{ alpine_state|json_script:"handover-form-state" }}
+      <form method="post" enctype="multipart/form-data"
+            x-data="JSON.parse(document.getElementById('handover-form-state').textContent)">
+        {% csrf_token %}
+        <div class="row g-3">
+          <div class="col-12 col-md-6">
+            <label for="hoCommissioning" class="form-label small fw-semibold">Commissioning date <span class="text-danger">*</span></label>
+            <input type="date" name="commissioning_date" id="hoCommissioning" class="form-control form-control-sm"
+                   max="{{ today|date:'Y-m-d' }}" x-model="cd" value="{{ values.commissioning_date }}" required>
+            {% if prefill.commissioning_date %}
+              <div class="form-text text-warning-emphasis" id="hoCommissioningPrefill" x-show="cd === cdPrefill">Pre-filled: {{ prefill_label }}.</div>
+            {% endif %}
+            {% for e in form.commissioning_date.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-12 col-md-6">
+            <label for="hoNetMeter" class="form-label small fw-semibold">Net-meter installation date <span class="text-danger">*</span></label>
+            <input type="date" name="net_meter_date" id="hoNetMeter" class="form-control form-control-sm"
+                   max="{{ today|date:'Y-m-d' }}" x-model="nm" value="{{ values.net_meter_date }}" required>
+            {% if prefill.net_meter_date %}
+              <div class="form-text text-warning-emphasis" id="hoNetMeterPrefill" x-show="nm === nmPrefill">Pre-filled: {{ prefill_label }}.</div>
+            {% endif %}
+            {% for e in form.net_meter_date.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-12">
+            <label for="hoNetMeterDoc" class="form-label small fw-semibold">Net-meter document <span class="text-danger">*</span></label>
+            <input type="file" name="net_meter_document" id="hoNetMeterDoc" class="form-control form-control-sm"
+                   accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" required>
+            {% for e in form.net_meter_document.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-12 col-md-6">
+            <label for="hoRep" class="form-label small fw-semibold">Customer's representative <span class="text-danger">*</span></label>
+            <input type="text" name="customer_rep_name" id="hoRep" class="form-control form-control-sm" maxlength="200"
+                   value="{{ values.customer_rep_name }}" required>
+            {% for e in form.customer_rep_name.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-12 col-md-6">
+            <label for="hoSheet" class="form-label small fw-semibold">Customer signed sheet <span class="text-danger">*</span></label>
+            <input type="file" name="customer_signed_sheet" id="hoSheet" class="form-control form-control-sm"
+                   accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" required>
+            {% for e in form.customer_signed_sheet.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-12"><div class="form-text">Each file: PDF, JPG or PNG, up to 20 MB. Stored privately; links to them expire.</div></div>
+          <div class="col-12 col-md-4">
+            <label for="hoAmc" class="form-label small fw-semibold">AMC <span class="text-danger">*</span></label>
+            <select name="amc_type" id="hoAmc" class="form-select form-select-sm" x-model="amc" required>
+              {% for value, label in amc_choices %}
+                <option value="{{ value }}" {% if values.amc_type == value %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+            {% for e in form.amc_type.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-6 col-md-4" x-show="amc !== 'none'">
+            <label for="hoAmcStart" class="form-label small fw-semibold">AMC start <span class="text-danger">*</span></label>
+            <input type="date" name="amc_start" id="hoAmcStart" class="form-control form-control-sm" value="{{ values.amc_start }}">
+            {% for e in form.amc_start.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-6 col-md-4" x-show="amc !== 'none'">
+            <label for="hoAmcEnd" class="form-label small fw-semibold">AMC end <span class="text-danger">*</span></label>
+            <input type="date" name="amc_end" id="hoAmcEnd" class="form-control form-control-sm" value="{{ values.amc_end }}">
+            {% for e in form.amc_end.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          </div>
+          <div class="col-12">
+            <label for="hoNote" class="form-label small fw-semibold">Note</label>
+            <textarea name="note" id="hoNote" rows="2" class="form-control form-control-sm">{{ values.note }}</textarea>
+          </div>
+        </div>
+        <div class="mt-3">
+          <button type="submit" class="btn btn-brand btn-sm">Record handover</button>
+        </div>
+      </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

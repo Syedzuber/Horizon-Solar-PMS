@@ -163,7 +163,11 @@ def user_can_view_project(user, project):
       QAQC_ENGINEER_ROLES since closeout spec v2.4) sees the site from the assignment,
       asked after the role branches so it adds to them and never replaces one.
 
-    THE QA/QC GRANT IS THE ONE ROUTE THAT IS VIEW AND NOTHING ELSE. Every other route
+      THE O&M HEAD (OM-R-B1, RR-4: UserProfile.is_om on a PM or Project Coordinator)
+      sees Residential O&M candidate sites (om_residential_candidate) the same way.
+
+    THE VIEW-ONLY GRANTS (QA/QC, and since OM-R-B1 O&M) ARE THE ROUTES THAT ARE VIEW AND
+    NOTHING ELSE. Every other route
     here is also a working relationship with the site, and the role-match gates (task
     status, due dates, checklist answers, GRN) were written on that assumption. The
     QA/QC engineer may see the site and sign off its work, and since CL-A v2.5 may hold
@@ -194,13 +198,14 @@ def user_can_view_project(user, project):
     UserProfile (e.g. a superuser created via `createsuperuser`), matching
     user_can_manage_project()'s guard style.
     """
-    return _project_visibility(user, project, qaqc_grant=True)
+    return _project_visibility(user, project, view_grants=True)
 
 
 def user_works_on_site(user, project):
     """
     Return True if `user` has a WORKING relationship with `project`: every route
-    user_can_view_project() admits except the site's QA/QC assignment.
+    user_can_view_project() admits except the view-only grants — the site's QA/QC
+    assignment and, since OM-R-B1, the O&M head's grant on candidate sites (CL-G).
 
     Concretely: PM-level authority, holding a task on the project, or a role whose
     remit reaches the project's tasks without holding one (the portfolio roles, the
@@ -227,7 +232,7 @@ def user_works_on_site(user, project):
     _user_can_complete_checklist_item. Each requires it IN ADDITION to its own role match; it never admits anyone
     the role match refuses.
     """
-    return _project_visibility(user, project, qaqc_grant=False)
+    return _project_visibility(user, project, view_grants=False)
 
 
 def user_works_on_task(user, task, project):
@@ -239,8 +244,9 @@ def user_works_on_task(user, task, project):
     Engineer, and works ONLY those. The assignee term admits them to their own task and
     to nothing else on the site; user_works_on_site() stays False for them. For everyone
     else the assignee term adds nothing: each gate that asks this has already asked
-    user_can_view_project(), and the only viewer who does not work on a site is its QA/QC
-    engineer.
+    user_can_view_project(), and the only viewers who do not work on a site are its QA/QC
+    engineer and the O&M head on a candidate site (OM-R-B1), whose assignee term admits
+    them to a task they hold there and nothing else.
 
     Read by the per-task role-match gates — task_status_update, task_set_due_date and
     _user_can_complete_checklist_item — each IN ADDITION to its own role match.
@@ -253,10 +259,10 @@ def user_works_on_task(user, task, project):
     return user_works_on_site(user, project)
 
 
-def _project_visibility(user, project, qaqc_grant):
+def _project_visibility(user, project, view_grants):
     """The body of user_can_view_project() and user_works_on_site(): one copy of the
-    role branches, with the QA/QC grant switched by `qaqc_grant`. Kept as one function
-    so the two answers cannot drift apart branch by branch."""
+    role branches, with the view-only grants (QA/QC and O&M) switched by `view_grants`.
+    Kept as one function so the two answers cannot drift apart branch by branch."""
     if project is None:
         return False
     profile = getattr(user, 'profile', None)
@@ -329,9 +335,9 @@ def _project_visibility(user, project, qaqc_grant):
             # PM and Coordinator branches are management only, and Design is not a QA/QC
             # role. Reachable by an engineer given a task through the Django admin (no role
             # rule, G88) or changed to Site Engineer while holding one. View is unaffected
-            # (`qaqc_grant` True). One query, paid only by a task-holding SE asking a work
+            # (`view_grants` True). One query, paid only by a task-holding SE asking a work
             # gate; site_qaqc_engineer_id() answers a non-OPEX site with none.
-            if qaqc_grant or site_qaqc_engineer_id(project) != profile.pk:
+            if view_grants or site_qaqc_engineer_id(project) != profile.pk:
                 return True
 
     if role == 'Design':
@@ -341,13 +347,23 @@ def _project_visibility(user, project, qaqc_grant):
             return True
         return project.phases.filter(tasks__assigned_to=profile).exists()
 
-    # The site's QA/QC engineer sees it without holding a task or managing it (CL-D:
-    # authority from the assignment), whichever of QAQC_ENGINEER_ROLES they hold (CL-I).
-    # Asked after the role branches, so a Site Engineer holding a task and a manager pay
-    # no extra query; user_is_site_qaqc() answers any other role without one. View only:
-    # user_works_on_site() passes False here, so no work gate ever opens on it (CL-G).
-    if qaqc_grant and user_is_site_qaqc(user, project):
-        return True
+    # THE VIEW-ONLY GRANTS (OM-R-B1 generalised the one QA/QC grant into this branch).
+    # Each admits a person to SEE a site from something other than a working relationship,
+    # and user_works_on_site() passes False here, so no work gate ever opens on any of them
+    # (CL-G). Asked after the role branches, so a Site Engineer holding a task and a manager
+    # pay no extra query.
+    if view_grants:
+        # The site's QA/QC engineer sees it without holding a task or managing it (CL-D:
+        # authority from the assignment), whichever of QAQC_ENGINEER_ROLES they hold
+        # (CL-I). user_is_site_qaqc() answers any other role without a query.
+        if user_is_site_qaqc(user, project):
+            return True
+        # The O&M head (is_om, RR-4) sees Residential O&M candidate sites — commissioned,
+        # handed over, or with a handover on record — and no other site. Everyone without
+        # the flag pays a column read here and nothing more; a holder pays the candidate
+        # check (at most two queries) only on a site no other branch admitted.
+        if user_has_om_view_grant(user, project):
+            return True
 
     # Every other role here (PM and Project Coordinator off their own sites, a blank role,
     # any future unlisted role): management authority only — False, since can_manage was
@@ -2753,6 +2769,138 @@ def user_can_record_cod(user, project):
     if profile is None:
         return False
     return user_can_manage_project(user, project)
+
+
+# ---------------------------------------------------------------------------
+# O&M Residential (OM-R-B1, rulings RR-2 to RR-4)
+# ---------------------------------------------------------------------------
+
+#: The roles that may hold UserProfile.is_om (go-ahead answer 7). The O&M head is a PM
+#: (Sayan, pk 73); a coordinator may run O&M too. The Admin form refuses the flag on any
+#: other role, and user_is_om() ignores a flag left on after a role change.
+OM_HOLDER_ROLES = frozenset({'PM', 'Project Coordinator'})
+
+#: The Residential template codes whose Done makes a site an O&M candidate (T3). Plant
+#: Commissioning is the real trigger; Customer Handover is listed too, so a site handed
+#: over before commissioning was ticked still appears. Matched by template code, not
+#: task name: every Residential task carries one (44 of 44 locally, 4 Dec).
+OM_CANDIDATE_TASK_CODES = ('PLANT_COMMISSIONING', 'CUSTOMER_HANDOVER')
+
+#: Who may open the O&M Residential list besides the flag holders: the Admin, who sets
+#: the flag and may record a handover on any site (B1-P1).
+OM_LIST_EXTRA_ROLES = frozenset({'Admin'})
+
+
+def user_is_om(user):
+    """Return True if `user` is the O&M head (RR-4): an active login and profile, a role
+    in OM_HOLDER_ROLES, and UserProfile.is_om.
+
+    Blocked: anyone without the flag, an inactive user, and a flag left on a profile
+    whose role has since moved outside OM_HOLDER_ROLES (the Departments screens change
+    roles without clearing flags, the user_is_finance_head() reasoning). No query beyond
+    the profile already on `user`; the flag is read first, so a non-holder pays nothing.
+    """
+    profile = getattr(user, 'profile', None)
+    if profile is None or not getattr(profile, 'is_om', False):
+        return False
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in OM_HOLDER_ROLES
+
+
+def om_residential_candidate(project):
+    """Return True if `project` is a Residential O&M candidate (T3): Residential, not
+    deleted, Active, and Plant Commissioning or Customer Handover Done, or an active
+    ResidentialHandover. The per-site form of om_residential_candidates_q(); the two are
+    one rule and a test pins them equal — change both in the same edit.
+
+    Not Commissioned / In Progress: Project.status's only writer is activation to Active
+    (OM-A), and O&M must never set Commissioned (handover note). At most two queries,
+    reverse relations only, keeping this module free of model imports. 'Done' is spelled
+    as the literal for the same reason (Task.DONE).
+    """
+    if (project is None or project.project_type != 'Residential' or project.is_deleted
+            or project.status != 'Active'):
+        return False
+    if project.residential_handovers.filter(withdrawn_at__isnull=True).exists():
+        return True
+    # One filter() call, so both terms apply to the SAME task row.
+    return project.phases.filter(tasks__template_task__code__in=OM_CANDIDATE_TASK_CODES,
+                                 tasks__status='Done').exists()
+
+
+def om_residential_candidates_q(prefix=''):
+    """The Q() selecting every Residential O&M candidate — the queryset form of
+    om_residential_candidate(), for the O&M list. CALLERS MUST .distinct(): both legs
+    traverse a reverse relation. `prefix` as in manageable_projects_q().
+
+    The handover leg names the handover's pk as well as withdrawn_at, in the same Q, so
+    the LEFT JOIN's all-NULL row of a site with no handover cannot match
+    `withdrawn_at__isnull=True` on its own.
+    """
+    p = prefix
+    site = Q(**{f'{p}project_type': 'Residential', f'{p}is_deleted': False,
+                f'{p}status': 'Active'})
+    recorded = Q(**{f'{p}residential_handovers__pk__isnull': False,
+                    f'{p}residential_handovers__withdrawn_at__isnull': True})
+    task_done = Q(**{f'{p}phases__tasks__template_task__code__in': OM_CANDIDATE_TASK_CODES,
+                     f'{p}phases__tasks__status': 'Done'})
+    return site & (recorded | task_done)
+
+
+def user_has_om_view_grant(user, project):
+    """Return True if `user` holds the O&M view-only grant on `project` (RR-4, T3): the
+    O&M head (user_is_om) on a Residential O&M candidate. Read by _project_visibility()'s
+    view-only branch and nothing else, so it widens SEEING only: user_works_on_site()
+    never asks it, and no work gate (task status, due dates, checklist answers, GRN,
+    attendance) opens on it (CL-G). Money, receipts and N/A stay management-gated.
+
+    Blocked: everyone without the flag (no query), and a holder on any other site —
+    non-Residential, Draft, deleted, or Residential not yet commissioned or handed over.
+    """
+    return user_is_om(user) and om_residential_candidate(project)
+
+
+def user_can_view_om_residential(user):
+    """Return True if `user` may open the O&M Residential list (T5): the O&M head
+    (user_is_om) or an active Admin (OM_LIST_EXTRA_ROLES — who sets the flag and may
+    record a handover anywhere, B1-P1). Everyone else is blocked: the list is the O&M
+    head's work queue, and site managers reach their own sites' handover card from the
+    project page."""
+    if user_is_om(user):
+        return True
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in OM_LIST_EXTRA_ROLES
+
+
+def user_can_record_residential_handover(user, project):
+    """Return True if `user` may record `project`'s Residential handover (B1-P1).
+
+    Allowed, with an active login and profile: the site's PM or a coordinator
+    (user_can_manage_project), the O&M head (user_is_om) on a site they can see through
+    the O&M grant or otherwise, and the Admin. Blocked: Site Engineers, BD, Finance, the
+    CEO, SCM and Design — the handover is the PM's declaration to the customer and the
+    O&M head's starting record; field staff act on O&M work only once it is assigned to
+    them (RR-4, later batches).
+
+    The site rules (Residential, Active, no active record, no open punch point, the task
+    not Not Applicable) are the writer's, re-checked under its lock.
+    """
+    profile = _user_and_profile_active(user)
+    if profile is None or project is None:
+        return False
+    if profile.role == 'Admin':
+        return True
+    if user_is_om(user) and user_can_view_project(user, project):
+        return True
+    return user_can_manage_project(user, project)
+
+
+def user_can_withdraw_residential_handover(user, project):
+    """Return True if `user` may withdraw `project`'s active Residential handover (B1-P3):
+    the same people as recording, for the same reasons — withdrawing unsays the record,
+    and whoever may make it may take it back. A separate name so the two can diverge
+    without a call site changing."""
+    return user_can_record_residential_handover(user, project)
 
 
 def user_can_conduct_qaqc_visit(user, project):

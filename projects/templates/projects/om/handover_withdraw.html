@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Withdraw handover — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B1 (B1-P3). Reached by the people who may record a handover —
+   om_residential.handover_withdraw refuses everyone else. A reason is mandatory; open
+   punch points never block a withdrawal. An already-withdrawn record shows as such and
+   offers no form.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'project_overview' project.project_id %}#handover-card" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
+</div>
+
+<div class="card shadow-sm mb-4" style="max-width:640px;">
+  <div class="card-header">
+    <h5 class="mb-0">Withdraw handover</h5>
+  </div>
+  <div class="card-body small">
+    <div class="mb-3">
+      <div><span class="text-muted">Commissioning date:</span> <span class="fw-semibold">{{ record.commissioning_date|date:"d M Y" }}</span></div>
+      <div><span class="text-muted">Net-meter date:</span> {{ record.net_meter_date|date:"d M Y" }}</div>
+      <div><span class="text-muted">AMC:</span> {{ record.get_amc_type_display }}{% if record.has_amc %}, {{ record.amc_start|date:"d M Y" }} to {{ record.amc_end|date:"d M Y" }}{% endif %}</div>
+      <div><span class="text-muted">Recorded by:</span> {{ record.recorded_by.user.get_full_name|default:record.recorded_by.user.username }}, {{ record.recorded_at|date:"d M Y, H:i" }}</div>
+    </div>
+
+    {% if errors %}
+      <div class="alert alert-danger">
+        <ul class="mb-0">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+      </div>
+    {% endif %}
+
+    {% if record.withdrawn_at %}
+      <div class="alert alert-secondary mb-0">This handover was withdrawn on {{ record.withdrawn_at|date:"d M Y" }}: {{ record.withdraw_reason }}</div>
+    {% else %}
+      <p class="text-muted">Withdrawing returns this site's Customer Handover task to In Progress. The record stays in the history, and a new handover can be recorded afterwards.</p>
+      <form method="post">
+        {% csrf_token %}
+        <label for="hoWithdrawReason" class="form-label fw-semibold">Reason <span class="text-danger">*</span></label>
+        <textarea name="reason" id="hoWithdrawReason" rows="3" class="form-control form-control-sm" required>{{ reason }}</textarea>
+        <button type="submit" class="btn btn-outline-danger btn-sm mt-3">Withdraw handover</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

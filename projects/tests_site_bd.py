@@ -396,9 +396,12 @@ class OverviewQueryCountTests(TestCase):
     BEFORE = {
         ('Draft', 'Residential', 'CEO'): 23, ('Draft', 'Residential', 'PM'): 28,
         ('Draft', 'Residential', 'BD'): 24,
-        ('Active', 'Residential', 'CEO'): 31, ('Active', 'Residential', 'Admin'): 31,
-        ('Active', 'Residential', 'System Admin'): 31, ('Active', 'Residential', 'PM'): 36,
-        ('Active', 'Residential', 'BD'): 32, ('Active', 'Residential', 'Finance'): 32,
+        # Active Residential +3 since OM-R-B1: the Handover & AMC card reads its history,
+        # the three Residential tasks (one query) and the viewer's record permission
+        # (om_residential.handover_card_context). Draft draws no card, so is unchanged.
+        ('Active', 'Residential', 'CEO'): 34, ('Active', 'Residential', 'Admin'): 34,
+        ('Active', 'Residential', 'System Admin'): 34, ('Active', 'Residential', 'PM'): 39,
+        ('Active', 'Residential', 'BD'): 35, ('Active', 'Residential', 'Finance'): 35,
         ('Active', 'OPEX', 'CEO'): 46, ('Active', 'OPEX', 'PM'): 54,
     }
 

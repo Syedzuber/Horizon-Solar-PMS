@@ -1,0 +1,78 @@
+{% comment %}OM-R-B1 (T5) — the Handover & AMC card, Residential sites only
+   (show_handover_card, from om_residential.handover_card_context). Closed by default (a
+   <details>, no script). Every viewer of the site sees the state, the record and the
+   history, and may open both files through om_handover_file, which signs the link at
+   the click (nothing is signed on this page). Record / Withdraw are drawn per
+   handover_can_record / handover_can_withdraw; om_residential refuses everyone else on
+   GET and POST. B1-P2's warnings and the open punch point count are computed only for a
+   viewer who may record while nothing is recorded.{% endcomment %}
+<details class="card shadow-sm mb-4" id="handover-card">
+  <summary class="card-header d-flex justify-content-between align-items-center" style="cursor:pointer;">
+    <span class="fw-semibold small"><i data-lucide="key-round" class="lucide-icon me-1"></i>Handover &amp; AMC</span>
+    <span class="small" id="handover-state">
+      {% if handover_state == 'recorded' %}
+        <span class="badge bg-success">Recorded {{ handover_active.recorded_at|date:"d M Y" }}</span>
+      {% elif handover_state == 'done_not_recorded' %}
+        <span class="badge bg-warning text-dark">Done, handover not recorded</span>
+      {% else %}
+        <span class="badge bg-secondary">Not recorded</span>
+      {% endif %}
+    </span>
+  </summary>
+  <div class="card-body small">
+    {% if handover_active %}
+      <div class="row g-2">
+        <div class="col-6 col-md-3"><div class="text-muted">Commissioning date</div><div class="fw-semibold">{{ handover_active.commissioning_date|date:"d M Y" }}{% if handover_active.commissioning_date_prefilled %} <span class="text-warning-emphasis">(date marked Done)</span>{% endif %}</div></div>
+        <div class="col-6 col-md-3"><div class="text-muted">Net-meter date</div><div>{{ handover_active.net_meter_date|date:"d M Y" }}{% if handover_active.net_meter_date_prefilled %} <span class="text-warning-emphasis">(date marked Done)</span>{% endif %}</div></div>
+        <div class="col-12 col-md-6"><div class="text-muted">AMC</div><div>{{ handover_active.get_amc_type_display }}{% if handover_active.has_amc %}, {{ handover_active.amc_start|date:"d M Y" }} to {{ handover_active.amc_end|date:"d M Y" }}{% endif %}</div></div>
+        <div class="col-12 col-md-6"><div class="text-muted">Net-meter document</div><div><a href="{% url 'om_handover_file' project.project_id handover_active.pk 'net-meter' %}" target="_blank" rel="noopener">{{ handover_active.net_meter_document_name }}</a></div></div>
+        <div class="col-12 col-md-6"><div class="text-muted">Customer sign-off</div><div>{{ handover_active.customer_rep_name }} · <a href="{% url 'om_handover_file' project.project_id handover_active.pk 'signed-sheet' %}" target="_blank" rel="noopener">{{ handover_active.customer_signed_sheet_name }}</a></div></div>
+        {% if handover_active.note %}<div class="col-12"><div class="text-muted">Note</div><div style="white-space:pre-line;">{{ handover_active.note }}</div></div>{% endif %}
+        <div class="col-12 text-muted">Recorded by {{ handover_active.recorded_by.user.get_full_name|default:handover_active.recorded_by.user.username }} on {{ handover_active.recorded_at|date:"d M Y, H:i" }}</div>
+      </div>
+    {% elif handover_state == 'done_not_recorded' %}
+      <p class="mb-2">Customer Handover is Done, but no handover is recorded. Record it to confirm the dates.</p>
+    {% else %}
+      <p class="mb-2"><em>Not recorded.</em></p>
+    {% endif %}
+
+    {% if not handover_task %}
+      <p class="text-muted mb-2" id="handover-card-no-task">This site has no Customer Handover task, so a record completes no task.</p>
+    {% elif handover_task.is_not_applicable %}
+      <p class="text-muted mb-2">Customer Handover is marked Not Applicable on this site.</p>
+    {% endif %}
+
+    {% if handover_can_record %}
+      {% for w in handover_warnings %}<div class="alert alert-warning py-1 px-2 mb-2">{{ w }} You can still record the handover.</div>{% endfor %}
+      {% if handover_open_points %}
+        <div class="alert alert-danger py-1 px-2 mb-2" id="handover-card-punch">{{ handover_open_points }} punch point{{ handover_open_points|pluralize }} open on this site — a handover cannot be recorded until {{ handover_open_points|pluralize:"it is,they are" }} closed.</div>
+      {% else %}
+        <a href="{% url 'om_handover_record' project.project_id %}" class="btn btn-brand btn-sm" id="handover-record-btn">Record handover</a>
+      {% endif %}
+    {% endif %}
+    {% if handover_can_withdraw %}
+      <a href="{% url 'om_handover_withdraw' project.project_id handover_active.pk %}" class="btn btn-outline-danger btn-sm mt-2" id="handover-withdraw-btn">Withdraw</a>
+    {% endif %}
+
+    {% if handover_history|length > 1 or handover_history and not handover_active %}
+      <div class="mt-3">
+        <div class="text-muted mb-1">History</div>
+        <div class="table-responsive">
+          <table class="table table-sm mb-0">
+            <thead><tr><th>Commissioned</th><th>AMC</th><th>Recorded</th><th>Withdrawn</th></tr></thead>
+            <tbody>
+              {% for r in handover_history %}
+                <tr>
+                  <td>{{ r.commissioning_date|date:"d M Y" }}{% if not r.withdrawn_at %} <span class="badge bg-success">Active</span>{% endif %}</td>
+                  <td>{{ r.get_amc_type_display }}</td>
+                  <td>{{ r.recorded_by.user.get_full_name|default:r.recorded_by.user.username }}, {{ r.recorded_at|date:"d M Y" }}</td>
+                  <td>{% if r.withdrawn_at %}{{ r.withdrawn_by.user.get_full_name|default:r.withdrawn_by.user.username }}, {{ r.withdrawn_at|date:"d M Y" }} — {{ r.withdraw_reason }}{% else %}—{% endif %}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+</details>

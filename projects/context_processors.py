@@ -2,7 +2,7 @@ from .decorators import get_user_dashboard
 from .forms import TYPED_DATE_FLOOR, typed_date_ceiling
 from .models import Notification
 from .permissions import (
-    user_can_manage_stock_locations, user_can_view_payment_queue,
+    user_can_manage_stock_locations, user_can_view_om_residential, user_can_view_payment_queue,
     user_can_view_purchases_workspace, user_can_view_reports, user_can_view_site_dashboard,
     user_can_view_vendor_list,
 )
@@ -82,6 +82,19 @@ def reports_nav(request):
     if not request.user.is_authenticated:
         return {'can_view_reports': False}
     return {'can_view_reports': user_can_view_reports(request.user)}
+
+
+def om_nav(request):
+    """Whether to show the O&M nav entry (OM-R-B1, T5).
+
+    The answer comes from permissions.user_can_view_om_residential(), the same helper
+    om_residential.om_residential_list calls, so the link and the page cannot disagree:
+    the O&M head (is_om on a PM or Project Coordinator) and the Admin. Visibility only.
+    No query: the helper reads the profile the request already holds.
+    """
+    if not request.user.is_authenticated:
+        return {'can_view_om_residential': False}
+    return {'can_view_om_residential': user_can_view_om_residential(request.user)}
 
 
 def purchases_nav(request):
