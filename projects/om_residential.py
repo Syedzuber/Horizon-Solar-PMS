@@ -59,6 +59,7 @@ from .permissions import (
 )
 from .om_equipment import equipment_count_parts, equipment_counts
 from .om_tickets import open_ticket_counts, ticket_card_context
+from .om_schedules import schedule_card_context
 from .punch_points import open_punch_points_for_project
 from .scheduling import schedule_site_safely, status_change_reschedules
 from .site_pm import refuse_site_view_404
@@ -393,6 +394,9 @@ def handover_card_context(project, user):
     else:
         ticket_staff = None
     ticket_context = ticket_card_context(project, user, is_staff=ticket_staff)
+    # OM-R-B6a (answer Q1): the maintenance line — no query without an AMC, ONE aggregate
+    # for readers of the plan on an AMC site, reusing ticket_staff as is_staff.
+    schedule_context = schedule_card_context(project, user, active, is_staff=ticket_staff)
     if active is not None:
         state = 'recorded'
     elif task is not None and task.status == Task.DONE:
@@ -411,6 +415,7 @@ def handover_card_context(project, user):
         'handover_open_points':   open_points,
         'equipment_parts':        equipment_parts,
         **ticket_context,
+        **schedule_context,
     }
 
 

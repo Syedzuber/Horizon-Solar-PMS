@@ -3141,6 +3141,68 @@ def user_can_edit_om_targets(user):
     return profile is not None and profile.role in OM_TARGET_EDITOR_ROLES
 
 
+# ---------------------------------------------------------------------------
+# O&M Residential maintenance plan (OM-R-B6a, RR-1, RR-4, RR-8; B6a-P2, answer Q11)
+#
+# Planning only: none of these helpers is asked by _project_visibility() or by any work
+# gate, so the plan widens no one's view of a site and opens no execution gate (RR-4).
+# Doing a visit (OM-R-B6b) gets its own helpers.
+# ---------------------------------------------------------------------------
+
+#: Manage the plan besides the O&M head (B6a-P2): role Admin, not System Admin.
+OM_PLAN_MANAGER_ROLES = frozenset({'Admin'})
+#: Read every site's plan without managing it (B6a-P2): the Admin and the CEO.
+OM_PLAN_READER_ROLES = frozenset({'Admin', 'CEO'})
+
+
+def user_can_manage_om_schedules(user):
+    """Return True if `user` may add, change, end and rebuild schedule lines and move or
+    cancel visit slots on any Residential site, and manage the visit types (B6a-P2): the
+    O&M head (user_is_om) and role Admin, with an active login and profile.
+
+    No site-view term (answer Q11, the B3a answer 5 reasoning): the O&M head plans every
+    AMC site. Blocked: the site's PM and coordinators and the CEO (they read the plan),
+    Site Engineers, Finance, BD, SCM, Design and System Admin — the plan is O&M's.
+    """
+    if user_is_om(user):
+        return True
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in OM_PLAN_MANAGER_ROLES
+
+
+def user_can_view_om_schedule(user, project, *, is_staff=None):
+    """Return True if `user` may read `project`'s maintenance plan — the site schedule page
+    and the card's maintenance line (B6a-P2): the managers (the O&M head, role Admin), the
+    CEO by role, and the site's PM or a coordinator (user_can_manage_project), on a
+    Residential site. The same people as user_can_view_om_site_tickets; a separate name so
+    the two can diverge without a call site changing.
+
+    Blocked: Site Engineers (until B6b assigns them a visit, and then on the visit only),
+    Finance, BD, SCM, Design, System Admin, and every manager of another site.
+
+    `is_staff` is the caller's already-computed user_is_om_ticket_staff() answer, when it
+    has one (the Handover & AMC card does), so the coordinator lookup is not paid twice.
+    """
+    if project is None or project.project_type != 'Residential':
+        return False
+    profile = _user_and_profile_active(user)
+    if profile is None:
+        return False
+    if profile.role in OM_PLAN_READER_ROLES or user_is_om(user):
+        return True
+    if is_staff is not None:
+        return is_staff
+    return user_can_manage_project(user, project)
+
+
+def user_can_manage_om_checklist(user):
+    """Return True if `user` may add, edit (while draft), retire, reorder and confirm the
+    maintenance visit checklist (B6a-P4): the O&M head and role Admin, with an active login
+    and profile. Blocked: everyone else — the list is company-wide and O&M's. The same
+    people as user_can_manage_om_schedules; a separate name so the two can diverge."""
+    return user_can_manage_om_schedules(user)
+
+
 def user_can_conduct_qaqc_visit(user, project):
     """
     Return True if `user` may start, answer and submit QA/QC visits on `project`

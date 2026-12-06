@@ -12,6 +12,7 @@ from .models import UserProfile, Project, ProjectPhase, Task, Vendor, VendorCate
 from .models import ActivityLog, BOQFormulaRule, BOQItem, DesignSettings, log_activity
 from .models import ResidentialEquipment, ResidentialHandover
 from .models import OM_PRIORITY_CHOICES, ResidentialTicket
+from .models import OMVisitType
 # B-3a: the configured-ACCB catalogue code is locked on every catalogue form.
 from .accb import ACCB_CONFIGURED_CODE, ACCB_CATALOGUE_LOCKED_MESSAGE
 from .units import UNIT_CHOICES, canonical_unit
@@ -2269,3 +2270,117 @@ class OMPriorityTargetsForm(forms.Form):
             self.fields[row.priority] = forms.IntegerField(
                 label=row.get_priority_display(), min_value=1, max_value=OM_TARGET_HOURS_MAX,
                 initial=row.hours)
+
+
+# ---------------------------------------------------------------------------
+# O&M Residential maintenance plan (OM-R-B6a). The forms check shape only; every rule
+# that reads other rows (the AMC period, an active line per type, who is acting) is
+# om_schedules' writers', re-checked under their locks.
+# ---------------------------------------------------------------------------
+
+class OMVisitTypeForm(forms.Form):
+    """Add or rename a visit type (B6a-P3); spaces are collapsed by the writer."""
+    name = forms.CharField(label='Visit type', max_length=100,
+                           error_messages={'required': 'Write the visit type name.'})
+
+    def clean_name(self):
+        return _required_text(self, 'name', 'Write the visit type name.')
+
+
+class OMChecklistPointForm(forms.Form):
+    """Add a checklist point, or edit one while the list is a draft (B6a-P4, answer Q6)."""
+    text = forms.CharField(label='Point', max_length=300,
+                           error_messages={'required': 'Write the checklist point.'})
+    help_text = forms.CharField(label='Help text (optional)', max_length=300, required=False)
+
+    def clean_text(self):
+        return _required_text(self, 'text', 'Write the checklist point.')
+
+    def clean_help_text(self):
+        return (self.cleaned_data.get('help_text') or '').strip()
+
+
+class OMChecklistRetireForm(forms.Form):
+    """Retire a checklist point (B6a-P4); the note is optional."""
+    note = forms.CharField(label='Why (optional)', required=False)
+
+    def clean_note(self):
+        return (self.cleaned_data.get('note') or '').strip()
+
+
+class _ScheduleRuleFields(forms.Form):
+    """Interval (whole months, 1 to 24) and first due date (B6a-P5)."""
+    interval_months = forms.IntegerField(
+        label='Every (months)', min_value=1, max_value=24,
+        error_messages={'required': 'Say every how many months.',
+                        'min_value': 'The interval must be 1 to 24 months.',
+                        'max_value': 'The interval must be 1 to 24 months.'})
+    first_due = forms.DateField(label='First visit due', required=False)
+
+    def clean_first_due(self):
+        return _clean_typed_date(self.cleaned_data.get('first_due'))
+
+
+class ResidentialScheduleLineForm(_ScheduleRuleFields):
+    """Add a schedule line: an active visit type this site has no active line for, the
+    interval, the first due date (blank = AMC start + interval) and the tick that accepts
+    visits dated before today as overdue (answer Q4)."""
+    visit_type = forms.ModelChoiceField(label='Visit type', queryset=None,
+                                        empty_label='Choose a visit type',
+                                        error_messages={'required': 'Choose a visit type.'})
+    accept_overdue = forms.BooleanField(required=False,
+                                        label='Create the visits before today as overdue')
+    field_order = ['visit_type', 'interval_months', 'first_due', 'accept_overdue']
+
+    def __init__(self, *args, project=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        queryset = OMVisitType.objects.filter(is_active=True).order_by('order', 'pk')
+        if project is not None:
+            # Types this site already has an active line for are left out (B6a-P5); the
+            # writer refuses a second one under its lock either way.
+            queryset = queryset.exclude(schedule_lines__project=project,
+                                        schedule_lines__ended_at__isnull=True)
+        self.fields['visit_type'].queryset = queryset
+        self.fields['visit_type'].widget.attrs['class'] = 'form-select form-select-sm'
+
+
+class ResidentialScheduleLineEditForm(_ScheduleRuleFields):
+    """Change a line's interval or first due (B6a-P7); the first due is required here."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['first_due'].required = True
+        self.fields['first_due'].error_messages['required'] = 'Choose the first visit date.'
+
+
+class ResidentialScheduleLineEndForm(forms.Form):
+    """End a schedule line (B6a-P5): the note is mandatory."""
+    note = forms.CharField(label='Why end this schedule', widget=forms.Textarea(attrs={'rows': 2}),
+                           error_messages={'required': 'Say why the schedule is being ended.'})
+
+    def clean_note(self):
+        return _required_text(self, 'note', 'Say why the schedule is being ended.')
+
+
+class ResidentialVisitSlotMoveForm(forms.Form):
+    """Move one Planned visit (B6a-P8): the new date and a mandatory reason. The writer
+    checks the date against today and the AMC end."""
+    new_date = forms.DateField(label='New due date',
+                               error_messages={'required': 'Choose the new date.'})
+    reason = forms.CharField(label='Why move it',
+                             error_messages={'required': 'Say why the visit is being moved.'})
+
+    def clean_new_date(self):
+        return _clean_typed_date(self.cleaned_data.get('new_date'))
+
+    def clean_reason(self):
+        return _required_text(self, 'reason', 'Say why the visit is being moved.')
+
+
+class ResidentialVisitSlotCancelForm(forms.Form):
+    """Cancel one Planned visit (B6a-P8): the note is mandatory."""
+    note = forms.CharField(label='Why cancel it',
+                           error_messages={'required': 'Say why the visit is being cancelled.'})
+
+    def clean_note(self):
+        return _required_text(self, 'note', 'Say why the visit is being cancelled.')

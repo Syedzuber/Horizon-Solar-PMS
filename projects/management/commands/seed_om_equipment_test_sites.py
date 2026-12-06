@@ -25,10 +25,22 @@ they must reach the ticket pages and nothing else. The normal seed makes them;
 `--teardown` also removes every ticket, event and photo on the test sites, the photos'
 storage objects (after the database commit) and the two engineers.
 
+OM-R-B6a gives A and B an active handover with an AMC, as plain rows (answer Q2 (a)):
+A a complimentary AMC 1 Jan 2026 - 31 Dec 2027, B a paid AMC 1 Dec 2026 - 30 Nov 2027;
+C keeps none (and is no candidate). Their two "files" are OBVIOUSLY FAKE placeholders
+(bucket and path "seed-placeholder/...", nothing in storage), so the handover file links
+on these test sites do not open; the Customer Handover task is set Done directly, as
+seed data, like Plant Commissioning. The normal seed makes them; `--amc` makes only them
+(idempotent: a site that already has an active handover is left as it is), for a
+checkout whose sites already exist. `--teardown` also removes the sites' schedule lines,
+visit slots and schedule events.
+
 REFUSES TO RUN unless the database host is local (_demo_support.database_is_local) AND the
 database name starts with "solarpms_" (the production database is neither), and while the
 email or WhatsApp master switch is on (the local .env carries live keys).
 """
+
+from datetime import date
 
 from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand, CommandError
@@ -44,6 +56,13 @@ SEED_PREFIX = 'O&M B2 TEST'
 SEED_PM_USERNAME = 'om_b2_test_pm'
 SEED_SE_USERNAMES = ('om_b3a_test_se1', 'om_b3a_test_se2')   # OM-R-B3a ticket walk
 DB_NAME_PREFIX = 'solarpms_'
+#: OM-R-B6a: (letter, AMC type, start, end, commissioning date) for the seeded handovers.
+AMC_SEED = (
+    ('A', 'complimentary', date(2026, 1, 1), date(2027, 12, 31), date(2025, 12, 20)),
+    ('B', 'paid', date(2026, 12, 1), date(2027, 11, 30), date(2026, 11, 25)),
+)
+#: OM-R-B6a: the obviously fake file location on seeded handovers (answer Q2 (a)).
+PLACEHOLDER_BUCKET = 'seed-placeholder'
 SITES = (
     # (letter, PC Done, dc_capacity_kw)
     ('A', True, '16.35'),   # 30 x 545 Wp = 16.35 kWp: the walk's upload "matches"
@@ -58,6 +77,9 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument('--teardown', action='store_true',
                             help='Remove the sites, their O&M rows, the seed PM and SEs.')
+        parser.add_argument('--amc', action='store_true',
+                            help='OM-R-B6a: only give sites A and B their AMC handovers '
+                                 '(idempotent).')
         parser.add_argument('--ticket-ses', action='store_true',
                             help='OM-R-B3a: only make the two test Site Engineers '
                                  '(idempotent).')
@@ -88,6 +110,9 @@ class Command(BaseCommand):
         elif options['ticket_ses']:
             with transaction.atomic():
                 self._seed_ticket_ses()
+        elif options['amc']:
+            with transaction.atomic():
+                self._seed_amc()
         else:
             self._seed()
 
@@ -106,6 +131,42 @@ class Command(BaseCommand):
             se.role, se.is_active = 'Site Engineer', True
             se.save()
             self.stdout.write(f'  Site Engineer {username} (profile {se.pk})')
+
+    def _seed_amc(self):
+        """OM-R-B6a: an active handover with an AMC on sites A and B (answer Q2 (a)) —
+        plain rows with placeholder files, recorded by the seed PM, and their Customer
+        Handover task set Done. A site that already has an active handover keeps it."""
+        # Lazy import, as above.
+        from projects.models import ResidentialHandover, Task
+        sites = {p.customer_name.rsplit(' ', 1)[-1]: p for p in self._sites()}
+        pm = User.objects.get(username=SEED_PM_USERNAME).profile
+        for letter, amc_type, start, end, commissioned in AMC_SEED:
+            project = sites.get(letter)
+            if project is None:
+                raise CommandError(f'Test site {letter} does not exist; run the seed first.')
+            if ResidentialHandover.objects.filter(project=project,
+                                                  withdrawn_at__isnull=True).exists():
+                self.stdout.write(f'  {project.project_id} already has an active handover; '
+                                  f'left as it is')
+                continue
+            folder = f'{PLACEHOLDER_BUCKET}/handover/{project.pk}'
+            ResidentialHandover.objects.create(
+                project=project, commissioning_date=commissioned, net_meter_date=commissioned,
+                net_meter_document_name='seed-placeholder-net-meter.pdf',
+                net_meter_document_bucket=PLACEHOLDER_BUCKET,
+                net_meter_document_path=f'{folder}/net-meter.pdf',
+                customer_rep_name='Seed customer',
+                customer_signed_sheet_name='seed-placeholder-signed-sheet.pdf',
+                customer_signed_sheet_bucket=PLACEHOLDER_BUCKET,
+                customer_signed_sheet_path=f'{folder}/signed-sheet.pdf',
+                amc_type=amc_type, amc_start=start, amc_end=end,
+                note='OM-R-B6a seed: placeholder files, not a real handover.', recorded_by=pm)
+            # Race: none — seed data on a test site only the seed PM manages, written in
+            # this command's transaction.
+            Task.objects.filter(phase__project=project,
+                                template_task__code=ResidentialHandover.TASK_CODE).update(
+                status=Task.DONE, completed_at=timezone.now())
+            self.stdout.write(f'  {project.project_id}  {amc_type} AMC {start} to {end}')
 
     def _sites(self):
         # Lazy import, as above.
@@ -160,6 +221,7 @@ class Command(BaseCommand):
                 self.stdout.write(f'  {project.project_id}  {project.customer_name}  '
                                   f'PC Done={commissioned}  DC={dc or "not set"}')
             self._seed_ticket_ses()
+            self._seed_amc()
         self.stdout.write(self.style.SUCCESS(f'Seeded 3 test sites; log in as '
                                              f'{SEED_PM_USERNAME}.'))
 
@@ -167,8 +229,9 @@ class Command(BaseCommand):
         # Lazy imports, as above.
         from projects.models import (
             ResidentialEquipment, ResidentialEquipmentChange, ResidentialEquipmentUpload,
-            ResidentialHandover, ResidentialTicket, ResidentialTicketEvent,
-            ResidentialTicketPhoto, SitePmAssignment,
+            ResidentialHandover, ResidentialScheduleEvent, ResidentialScheduleLine,
+            ResidentialTicket, ResidentialTicketEvent, ResidentialTicketPhoto,
+            ResidentialVisitSlot, SitePmAssignment,
         )
         from projects.om_tickets import discard_unrecorded_ticket_photos
         sites = list(self._sites())
@@ -182,6 +245,10 @@ class Command(BaseCommand):
             ResidentialTicketPhoto.objects.filter(ticket__project__in=sites).delete()
             ResidentialTicketEvent.objects.filter(ticket__project__in=sites).delete()
             ResidentialTicket.objects.filter(project__in=sites).delete()
+            # OM-R-B6a: the plan's foreign keys are PROTECT too: events, slots, lines.
+            ResidentialScheduleEvent.objects.filter(line__project__in=sites).delete()
+            ResidentialVisitSlot.objects.filter(line__project__in=sites).delete()
+            ResidentialScheduleLine.objects.filter(project__in=sites).delete()
             # The seat history change_site_pm() wrote at seed time PROTECTs the site; it is
             # the seed's own row on a test site, removed with the site.
             SitePmAssignment.objects.filter(site__in=sites).delete()

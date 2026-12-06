@@ -1,0 +1,49 @@
+{% comment %}OM-R-B6a — one visit slot row on the site schedule page (schedule_site.html).
+   Shows the current due date (and the original when moved, B6a-P8), "Overdue by N days"
+   for a Planned slot due before today (B6a-P9, IST), and why a cancelled slot was
+   cancelled. For can_manage, a Planned slot folds open Move / Cancel forms; a refused
+   action re-opens its row with the reason and what was typed (slot_error).{% endcomment %}
+<div class="list-group-item small" id="slot-{{ slot.pk }}" data-slot="{{ slot.pk }}">
+  <div class="d-flex justify-content-between flex-wrap gap-1">
+    <span>
+      <span class="fw-semibold">{{ slot.current_due|date:"D d M Y" }}</span>
+      {% if slot.is_moved %}<span class="text-muted">(originally {{ slot.original_due|date:"d M Y" }})</span>{% endif %}
+    </span>
+    <span>
+      {% if slot.status == 'cancelled' %}
+        <span class="badge bg-secondary">{{ slot.get_cancel_kind_display }}</span>
+      {% elif slot.days_overdue %}
+        <span class="badge bg-danger" data-overdue="{{ slot.days_overdue }}">Overdue by {{ slot.days_overdue }} day{{ slot.days_overdue|pluralize }}</span>
+      {% else %}
+        <span class="badge bg-light text-dark border">Planned</span>
+      {% endif %}
+    </span>
+  </div>
+  {% if slot.status == 'cancelled' and slot.cancel_note %}<div class="text-muted">{{ slot.cancel_note }}</div>{% endif %}
+  {% if can_manage and slot.status == 'planned' %}
+    <details class="mt-1" {% if slot_error.pk == slot.pk %}open{% endif %}>
+      <summary class="text-primary">Move or cancel</summary>
+      {% if slot_error.pk == slot.pk %}<div class="alert alert-danger py-1 px-2 my-1" data-slot-error>{{ slot_error.message }}</div>{% endif %}
+      <form method="post" action="{% url 'om_slot_move' project.project_id slot.pk %}" class="row g-1 align-items-end mt-1">
+        {% csrf_token %}
+        <div class="col-5">
+          <label class="form-label mb-0" for="move-date-{{ slot.pk }}">New date</label>
+          <input type="date" class="form-control form-control-sm" name="new_date" id="move-date-{{ slot.pk }}" min="{{ today|date:'Y-m-d' }}" {% if amc %}max="{{ amc.amc_end|date:'Y-m-d' }}"{% endif %} value="{% if slot_error.pk == slot.pk and slot_error.action == 'move' %}{{ slot_error.data.new_date }}{% endif %}" required>
+        </div>
+        <div class="col-7">
+          <label class="form-label mb-0" for="move-reason-{{ slot.pk }}">Why</label>
+          <input type="text" class="form-control form-control-sm" name="reason" id="move-reason-{{ slot.pk }}" value="{% if slot_error.pk == slot.pk and slot_error.action == 'move' %}{{ slot_error.data.reason }}{% endif %}" required>
+        </div>
+        <div class="col-12"><button type="submit" class="btn btn-outline-primary btn-sm">Move visit</button></div>
+      </form>
+      <form method="post" action="{% url 'om_slot_cancel' project.project_id slot.pk %}" class="row g-1 align-items-end mt-2">
+        {% csrf_token %}
+        <div class="col-12">
+          <label class="form-label mb-0" for="cancel-note-{{ slot.pk }}">Why cancel</label>
+          <input type="text" class="form-control form-control-sm" name="note" id="cancel-note-{{ slot.pk }}" value="{% if slot_error.pk == slot.pk and slot_error.action == 'cancel' %}{{ slot_error.data.note }}{% endif %}" required>
+        </div>
+        <div class="col-12"><button type="submit" class="btn btn-outline-danger btn-sm">Cancel visit</button></div>
+      </form>
+    </details>
+  {% endif %}
+</div>

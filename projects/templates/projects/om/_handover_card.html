@@ -10,7 +10,12 @@
    the link to the register, for every viewer of the card.
    OM-R-B3a (T4): one ticket line — open and late counts and the link to the site's
    tickets — for those who may read them (ticket_line, om_tickets.ticket_card_context);
-   nothing for anyone else.{% endcomment %}
+   nothing for anyone else.
+   OM-R-B6a (answer Q1): one maintenance line — "No AMC — no maintenance schedule" for
+   every viewer when there is no paid or complimentary AMC (schedule_no_amc, no query);
+   on an AMC site, for readers of the plan only, active lines, the next visit, the overdue
+   count and the link to the site schedule (schedule_line, one aggregate query,
+   om_schedules.schedule_card_context).{% endcomment %}
 <details class="card shadow-sm mb-4" id="handover-card">
   <summary class="card-header d-flex justify-content-between align-items-center" style="cursor:pointer;">
     <span class="fw-semibold small"><i data-lucide="key-round" class="lucide-icon me-1"></i>Handover &amp; AMC</span>
@@ -49,6 +54,14 @@
       <p class="mb-2" id="handover-card-tickets">
         Tickets: {{ ticket_line.open }} open · {% if ticket_line.late %}<span class="text-danger fw-semibold">{{ ticket_line.late }} late</span>{% else %}0 late{% endif %}
         · <a href="{% url 'om_site_tickets' project.project_id %}" id="handover-card-tickets-link">Tickets</a>
+      </p>
+    {% endif %}
+    {% if schedule_no_amc %}
+      <p class="mb-2 text-muted" id="handover-card-schedule">No AMC — no maintenance schedule</p>
+    {% elif schedule_line %}
+      <p class="mb-2" id="handover-card-schedule">
+        Maintenance: {% if schedule_line.lines %}{{ schedule_line.lines }} line{{ schedule_line.lines|pluralize }} · {% if schedule_line.next_due %}next visit {{ schedule_line.next_due|date:"d M" }}{% else %}no visit ahead{% endif %}{% else %}no schedule yet{% endif %}{% if schedule_line.overdue %} · <span class="text-danger fw-semibold">{{ schedule_line.overdue }} overdue</span>{% endif %}
+        · <a href="{% url 'om_site_schedule' project.project_id %}" id="handover-card-schedule-link">Schedule</a>
       </p>
     {% endif %}
 

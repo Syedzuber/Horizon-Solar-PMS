@@ -1,0 +1,173 @@
+{% extends "base.html" %}
+{% block title %}Maintenance — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B6a (B6a-P10). A Residential site's maintenance plan
+   (om_schedules.site_schedule). Readers: the O&M head, Admin, the CEO and the site's PM
+   and coordinators (user_can_view_om_schedule); the forms are drawn for can_manage only
+   (the O&M head and Admin) and every action URL asks again. Phone first: one card per
+   schedule line, no table; overdue visits first, then the next upcoming_shown, the rest
+   and the cancelled ones folded into <details> (no script). The "Plan out of date with the
+   AMC" banner is computed on read (om_schedules.rebuild_plan); nothing changes until
+   "Rebuild from AMC" is pressed (B6a-P7).{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'project_overview' project.project_id %}#handover-card" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
+</div>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+  <h5 class="mb-0">Maintenance schedule</h5>
+  {% if can_manage %}<a href="{% url 'om_planned_visits' %}" class="btn btn-outline-secondary btn-sm" id="schedule-planned-link">Planned visits</a>{% endif %}
+</div>
+<p class="text-muted small mb-3">{{ project.project_id }} · {{ project.customer_name }}</p>
+
+<div class="card shadow-sm mb-3"><div class="card-body small" id="schedule-amc">
+  {% if amc %}
+    <span class="text-muted">AMC:</span> <span class="fw-semibold">{{ amc.get_amc_type_display }}</span>, {{ amc.amc_start|date:"d M Y" }} to {{ amc.amc_end|date:"d M Y" }}
+  {% else %}
+    <span class="fw-semibold" id="schedule-no-amc">{{ no_amc_message }}</span>
+    {% if lines %}<span class="text-muted"> The schedules below are kept as history.</span>{% endif %}
+  {% endif %}
+</div></div>
+
+{% if out_of_date %}
+  <div class="alert alert-warning small" id="plan-out-of-date">
+    <div class="fw-semibold mb-1">Plan out of date with the AMC — review</div>
+    <ul class="mb-2">{% for cause in out_of_date %}<li>{{ cause }}</li>{% endfor %}</ul>
+    {% if can_manage %}
+      <form method="post" action="{% url 'om_schedule_rebuild' project.project_id %}" class="d-inline">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-warning btn-sm" id="schedule-rebuild-btn">Rebuild from AMC</button>
+      </form>
+      <div class="text-muted mt-1">Cancels planned visits from today that fall outside the AMC and plans the missing ones inside it. Past visits are not touched.</div>
+    {% endif %}
+  </div>
+{% endif %}
+
+{% for line in lines %}
+  <div class="card shadow-sm mb-3" id="line-{{ line.pk }}" data-line="{{ line.pk }}">
+    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-1">
+      <span class="fw-semibold small">{{ line.visit_type.name }}{% if not line.visit_type.is_active %} <span class="badge bg-secondary">type switched off</span>{% endif %}</span>
+      <span class="small text-muted">every {{ line.interval_months }} month{{ line.interval_months|pluralize }} from {{ line.first_due|date:"d M Y" }}{% if line.ended_at %} · <span class="badge bg-secondary">Ended</span>{% endif %}</span>
+    </div>
+    <div class="card-body small">
+      {% if line.ended_at %}
+        <p class="text-muted mb-2">Ended by {{ line.ended_by.user.get_full_name|default:line.ended_by.user.username }} on {{ line.ended_at|date:"d M Y" }}: {{ line.end_note }}</p>
+      {% endif %}
+
+      {% if line.overdue_slots or line.upcoming_shown %}
+        <div class="list-group mb-2">
+          {% for slot in line.overdue_slots %}{% include "projects/om/_schedule_slot.html" %}{% endfor %}
+          {% for slot in line.upcoming_shown %}{% include "projects/om/_schedule_slot.html" %}{% endfor %}
+        </div>
+      {% elif not line.ended_at %}
+        <p class="text-muted mb-2" data-no-slots>No visits planned inside the AMC period.</p>
+      {% endif %}
+      {% if line.upcoming_more %}
+        <details class="mb-2" data-more>
+          <summary class="text-muted">{{ line.upcoming_more|length }} more upcoming visit{{ line.upcoming_more|length|pluralize }}</summary>
+          <div class="list-group mt-1">{% for slot in line.upcoming_more %}{% include "projects/om/_schedule_slot.html" %}{% endfor %}</div>
+        </details>
+      {% endif %}
+      {% if line.cancelled_slots %}
+        <details class="mb-2" data-cancelled>
+          <summary class="text-muted">{{ line.cancelled_slots|length }} cancelled visit{{ line.cancelled_slots|length|pluralize }}</summary>
+          <div class="list-group mt-1">{% for slot in line.cancelled_slots %}{% include "projects/om/_schedule_slot.html" %}{% endfor %}</div>
+        </details>
+      {% endif %}
+
+      {% if line.edit_form %}
+        <details class="mt-2" {% if line.form_open %}open{% endif %} data-line-forms>
+          <summary class="text-primary">Change or end this schedule</summary>
+          <form method="post" action="{% url 'om_schedule_line_edit' project.project_id line.pk %}" class="mt-2 border rounded p-2">
+            {% csrf_token %}
+            {% if line.edit_form.non_field_errors %}<div class="alert alert-danger py-1 px-2 mb-2">{% for e in line.edit_form.non_field_errors %}{{ e }} {% endfor %}</div>{% endif %}
+            <div class="row g-2">
+              <div class="col-6">
+                <label class="form-label mb-0" for="{{ line.edit_form.interval_months.id_for_label }}">Every (months)</label>
+                <input type="number" min="1" max="24" step="1" class="form-control form-control-sm" name="{{ line.edit_form.interval_months.html_name }}" id="{{ line.edit_form.interval_months.id_for_label }}" value="{{ line.edit_form.interval_months.value|default_if_none:'' }}" required>
+                {% for e in line.edit_form.interval_months.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+              </div>
+              <div class="col-6">
+                <label class="form-label mb-0" for="{{ line.edit_form.first_due.id_for_label }}">First visit due</label>
+                <input type="date" class="form-control form-control-sm" name="{{ line.edit_form.first_due.html_name }}" id="{{ line.edit_form.first_due.id_for_label }}" value="{{ line.edit_form.first_due.value|date:'Y-m-d'|default:line.edit_form.first_due.value|default_if_none:'' }}" {% if amc %}min="{{ amc.amc_start|date:'Y-m-d' }}" max="{{ amc.amc_end|date:'Y-m-d' }}"{% endif %} required>
+                {% for e in line.edit_form.first_due.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+              </div>
+            </div>
+            <p class="text-muted mt-1 mb-2">Planned visits from today are replaced by the new rule's visits from today. Past visits stay as they are.</p>
+            <button type="submit" class="btn btn-brand btn-sm">Save change</button>
+          </form>
+          <form method="post" action="{% url 'om_schedule_line_end' project.project_id line.pk %}" class="mt-2 border rounded p-2">
+            {% csrf_token %}
+            {% if line.end_form.non_field_errors %}<div class="alert alert-danger py-1 px-2 mb-2">{% for e in line.end_form.non_field_errors %}{{ e }} {% endfor %}</div>{% endif %}
+            <label class="form-label mb-0" for="{{ line.end_form.note.id_for_label }}">Why end this schedule</label>
+            <textarea class="form-control form-control-sm" rows="2" name="{{ line.end_form.note.html_name }}" id="{{ line.end_form.note.id_for_label }}" required>{{ line.end_form.note.value|default_if_none:'' }}</textarea>
+            {% for e in line.end_form.note.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+            <p class="text-muted mt-1 mb-2">Planned visits from today are cancelled. Overdue visits stay.</p>
+            <button type="submit" class="btn btn-outline-danger btn-sm">End schedule</button>
+          </form>
+        </details>
+      {% endif %}
+    </div>
+  </div>
+{% empty %}
+  {% if amc %}<p class="text-muted small" id="schedule-empty">No maintenance schedule yet.</p>{% endif %}
+{% endfor %}
+
+{% if add_form %}
+  <div class="card shadow-sm mb-3" id="schedule-add">
+    <div class="card-header"><span class="fw-semibold small">Add schedule</span></div>
+    <div class="card-body small">
+      {% if add_form.non_field_errors %}<div class="alert alert-{% if overdue_needed %}warning{% else %}danger{% endif %} py-1 px-2 mb-2" id="schedule-add-error">{% for e in add_form.non_field_errors %}{{ e }} {% endfor %}</div>{% endif %}
+      {% if add_form.fields.visit_type.queryset.exists %}
+        <form method="post" action="{% url 'om_schedule_line_add' project.project_id %}">
+          {% csrf_token %}
+          <div class="row g-2">
+            <div class="col-12 col-md-4">
+              <label class="form-label mb-0" for="{{ add_form.visit_type.id_for_label }}">Visit type</label>
+              {{ add_form.visit_type }}
+              {% for e in add_form.visit_type.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+            </div>
+            <div class="col-6 col-md-4">
+              <label class="form-label mb-0" for="{{ add_form.interval_months.id_for_label }}">Every (months)</label>
+              <input type="number" min="1" max="24" step="1" class="form-control form-control-sm" name="interval_months" id="{{ add_form.interval_months.id_for_label }}" value="{{ add_form.interval_months.value|default_if_none:'' }}" required>
+              {% for e in add_form.interval_months.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+            </div>
+            <div class="col-6 col-md-4">
+              <label class="form-label mb-0" for="{{ add_form.first_due.id_for_label }}">First visit due</label>
+              <input type="date" class="form-control form-control-sm" name="first_due" id="{{ add_form.first_due.id_for_label }}" value="{{ add_form.first_due.value|default_if_none:'' }}" {% if amc %}min="{{ amc.amc_start|date:'Y-m-d' }}" max="{{ amc.amc_end|date:'Y-m-d' }}"{% endif %}>
+              {% for e in add_form.first_due.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+              <div class="text-muted">Leave blank for the AMC start plus the interval.</div>
+            </div>
+          </div>
+          {% if overdue_needed %}
+            <div class="form-check mt-2" id="schedule-add-overdue">
+              <input class="form-check-input" type="checkbox" name="accept_overdue" value="on" id="id_accept_overdue">
+              <label class="form-check-label" for="id_accept_overdue">Create the {{ overdue_needed }} visit{{ overdue_needed|pluralize }} before today as overdue</label>
+            </div>
+          {% endif %}
+          <button type="submit" class="btn btn-brand btn-sm mt-2" id="schedule-add-btn">Add schedule</button>
+        </form>
+      {% else %}
+        <p class="text-muted mb-0">Every active visit type already has a schedule on this site.</p>
+      {% endif %}
+    </div>
+  </div>
+{% endif %}
+
+{% if events %}
+  <details class="mb-4" id="schedule-history">
+    <summary class="small text-muted">Recent changes</summary>
+    <ul class="list-unstyled small mt-2">
+      {% for e in events %}
+        <li class="mb-1">
+          {{ e.at|date:"d M Y, H:i" }} · {{ e.actor.user.get_full_name|default:e.actor.user.username }} · <span class="fw-semibold">{{ e.get_kind_display }}</span> ({{ e.line.visit_type.name }})
+          {% if e.kind == 'slot_moved' %}{{ e.old_date|date:"d M Y" }} → {{ e.new_date|date:"d M Y" }}{% elif e.kind == 'slot_cancelled' %}{{ e.old_date|date:"d M Y" }}{% endif %}
+          {% if e.kind == 'line_added' or e.kind == 'line_changed' %}every {{ e.new_interval }} mo from {{ e.new_first_due|date:"d M Y" }}{% if e.kind == 'line_changed' %} (was every {{ e.old_interval }} mo from {{ e.old_first_due|date:"d M Y" }}){% endif %}{% endif %}
+          {% if e.slots_created or e.slots_cancelled %} · {{ e.slots_created }} planned, {{ e.slots_cancelled }} cancelled{% endif %}
+          {% if e.reason %} — {{ e.reason }}{% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  </details>
+{% endif %}
+{% endblock %}

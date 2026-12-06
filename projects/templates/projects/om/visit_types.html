@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Maintenance visit types{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B6a (B6a-P3). The maintenance visit types (om_schedules.visit_types; the
+   O&M head and the Admin). Per row: how many sites have an active schedule of it and how
+   many Planned visits are due from today, rename, and switch on / off. Switching off is
+   refused while visits are due from today; an off type takes no new schedule.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'om_planned_visits' %}" class="text-decoration-none text-muted">&larr; Planned visits</a>
+</div>
+<h4 class="mb-3">Maintenance visit types</h4>
+
+<div class="list-group mb-3" id="visit-types">
+  {% for t in types %}
+    <div class="list-group-item small" data-type="{{ t.pk }}">
+      <div class="d-flex justify-content-between flex-wrap gap-1">
+        <span class="fw-semibold">{{ t.name }}{% if not t.is_active %} <span class="badge bg-secondary">off</span>{% endif %}</span>
+        <span class="text-muted">{{ t.active_lines }} site{{ t.active_lines|pluralize }} · {{ t.future_planned }} visit{{ t.future_planned|pluralize }} due from today</span>
+      </div>
+      <details class="mt-1">
+        <summary class="text-primary">Rename or switch {% if t.is_active %}off{% else %}on{% endif %}</summary>
+        <form method="post" action="{% url 'om_visit_type_rename' t.pk %}" class="d-flex gap-2 mt-1">
+          {% csrf_token %}
+          <input type="text" name="name" maxlength="100" class="form-control form-control-sm" value="{{ t.name }}" required aria-label="New name">
+          <button type="submit" class="btn btn-outline-primary btn-sm text-nowrap">Rename</button>
+        </form>
+        <form method="post" action="{% url 'om_visit_type_active' t.pk %}" class="mt-2">
+          {% csrf_token %}
+          <input type="hidden" name="active" value="{% if t.is_active %}0{% else %}1{% endif %}">
+          <button type="submit" class="btn btn-outline-{% if t.is_active %}danger{% else %}success{% endif %} btn-sm">Switch {% if t.is_active %}off{% else %}on{% endif %}</button>
+        </form>
+      </details>
+    </div>
+  {% empty %}
+    <div class="list-group-item small text-muted">No visit types yet.</div>
+  {% endfor %}
+</div>
+
+<div class="card shadow-sm mb-4" style="max-width:520px;">
+  <div class="card-header"><span class="fw-semibold small">Add a visit type</span></div>
+  <div class="card-body small">
+    {% if form.non_field_errors %}<div class="alert alert-danger py-1 px-2">{% for e in form.non_field_errors %}{{ e }} {% endfor %}</div>{% endif %}
+    <form method="post" class="d-flex gap-2">
+      {% csrf_token %}
+      <input type="text" name="name" maxlength="100" class="form-control form-control-sm" value="{{ form.name.value|default_if_none:'' }}" required aria-label="Visit type name" id="visit-type-new">
+      <button type="submit" class="btn btn-brand btn-sm text-nowrap">Add</button>
+    </form>
+    {% for e in form.name.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+  </div>
+</div>
+{% endblock %}

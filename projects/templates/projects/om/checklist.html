@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Maintenance visit checklist{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B6a (B6a-P4, answer Q6). The one maintenance visit checklist
+   (om_schedules.checklist; the O&M head and the Admin). While no one has confirmed it,
+   it is a DRAFT: every point carries a "draft" badge and can be edited in place. After
+   "Confirm checklist" (once, who and when shown), a wording change is retire + add; the
+   order stays editable. Every point is answered Yes / No / NA on a visit (OM-R-B6b).
+   Retired points and recent changes are folded away below.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'om_planned_visits' %}" class="text-decoration-none text-muted">&larr; Planned visits</a>
+</div>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+  <h4 class="mb-0">Maintenance visit checklist</h4>
+  {% if not confirmation %}
+    <form method="post" action="{% url 'om_checklist_confirm' %}">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-brand btn-sm" id="checklist-confirm-btn">Confirm checklist</button>
+    </form>
+  {% endif %}
+</div>
+{% if confirmation %}
+  <p class="small text-success mb-3" id="checklist-confirmed">Confirmed by {{ confirmation.actor.user.get_full_name|default:confirmation.actor.user.username }} on {{ confirmation.at|date:"d M Y, H:i" }}. To change a point's wording, retire it and add a new one.</p>
+{% else %}
+  <div class="alert alert-warning small" id="checklist-draft">This checklist is a <strong>draft</strong>. Correct the points below, then press "Confirm checklist" once. After that a point's wording cannot be edited, only retired and replaced.</div>
+{% endif %}
+<p class="small text-muted">Every point is answered Yes, No or NA on a visit.</p>
+
+<ol class="list-group list-group-numbered mb-3" id="checklist-points">
+  {% for p in points %}
+    <li class="list-group-item small d-flex gap-2" id="point-{{ p.pk }}" data-point="{{ p.pk }}">
+      <div class="flex-grow-1">
+        <div>{{ p.text }}{% if not confirmation %} <span class="badge bg-warning text-dark">draft</span>{% endif %}</div>
+        {% if p.help_text %}<div class="text-muted">{{ p.help_text }}</div>{% endif %}
+        <details class="mt-1" {% if p.form_open %}open{% endif %}>
+          <summary class="text-primary">{% if p.edit_form %}Edit or retire{% else %}Retire{% endif %}</summary>
+          {% if p.edit_form %}
+            <form method="post" action="{% url 'om_checklist_edit' p.pk %}" class="mt-1">
+              {% csrf_token %}
+              {% if p.edit_form.non_field_errors %}<div class="alert alert-danger py-1 px-2 mb-1">{% for e in p.edit_form.non_field_errors %}{{ e }} {% endfor %}</div>{% endif %}
+              <input type="text" class="form-control form-control-sm mb-1" name="{{ p.edit_form.text.html_name }}" maxlength="300" value="{{ p.edit_form.text.value|default_if_none:'' }}" required aria-label="Point">
+              {% for e in p.edit_form.text.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+              <input type="text" class="form-control form-control-sm mb-1" name="{{ p.edit_form.help_text.html_name }}" maxlength="300" value="{{ p.edit_form.help_text.value|default_if_none:'' }}" placeholder="Help text (optional)" aria-label="Help text">
+              <button type="submit" class="btn btn-outline-primary btn-sm">Save wording</button>
+            </form>
+          {% endif %}
+          <form method="post" action="{% url 'om_checklist_retire' p.pk %}" class="d-flex gap-2 mt-2">
+            {% csrf_token %}
+            <input type="text" class="form-control form-control-sm" name="note" placeholder="Why (optional)" aria-label="Why retire">
+            <button type="submit" class="btn btn-outline-danger btn-sm text-nowrap">Retire</button>
+          </form>
+        </details>
+      </div>
+      <div class="d-flex flex-column gap-1">
+        {% if not forloop.first %}
+          <form method="post" action="{% url 'om_checklist_move' p.pk %}">{% csrf_token %}<input type="hidden" name="direction" value="up"><button type="submit" class="btn btn-light btn-sm border" aria-label="Move up">&uarr;</button></form>
+        {% endif %}
+        {% if not forloop.last %}
+          <form method="post" action="{% url 'om_checklist_move' p.pk %}">{% csrf_token %}<input type="hidden" name="direction" value="down"><button type="submit" class="btn btn-light btn-sm border" aria-label="Move down">&darr;</button></form>
+        {% endif %}
+      </div>
+    </li>
+  {% empty %}
+    <li class="list-group-item small text-muted">No points yet.</li>
+  {% endfor %}
+</ol>
+
+<div class="card shadow-sm mb-3" style="max-width:640px;">
+  <div class="card-header"><span class="fw-semibold small">Add a point</span></div>
+  <div class="card-body small">
+    {% if form.non_field_errors %}<div class="alert alert-danger py-1 px-2">{% for e in form.non_field_errors %}{{ e }} {% endfor %}</div>{% endif %}
+    <form method="post" id="checklist-add">
+      {% csrf_token %}
+      <input type="text" class="form-control form-control-sm mb-1" name="text" maxlength="300" value="{{ form.text.value|default_if_none:'' }}" required aria-label="Point" placeholder="Point">
+      {% for e in form.text.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+      <input type="text" class="form-control form-control-sm mb-1" name="help_text" maxlength="300" value="{{ form.help_text.value|default_if_none:'' }}" placeholder="Help text (optional)" aria-label="Help text">
+      <button type="submit" class="btn btn-brand btn-sm">Add point</button>
+    </form>
+  </div>
+</div>
+
+{% if retired %}
+  <details class="mb-3" id="checklist-retired">
+    <summary class="small text-muted">{{ retired|length }} retired point{{ retired|length|pluralize }}</summary>
+    <ul class="small mt-2">
+      {% for p in retired %}<li class="text-muted">{{ p.text }} — retired by {{ p.retired_by.user.get_full_name|default:p.retired_by.user.username }}, {{ p.retired_at|date:"d M Y" }}</li>{% endfor %}
+    </ul>
+  </details>
+{% endif %}
+{% if events %}
+  <details class="mb-4" id="checklist-history">
+    <summary class="small text-muted">Recent changes</summary>
+    <ul class="list-unstyled small mt-2">
+      {% for e in events %}
+        <li class="mb-1">{{ e.at|date:"d M Y, H:i" }} · {{ e.actor.user.get_full_name|default:e.actor.user.username }} · <span class="fw-semibold">{{ e.get_kind_display }}</span>{% if e.point %}: {{ e.point.text }}{% endif %}{% if e.old_text %} (was "{{ e.old_text }}"){% endif %}{% if e.note and e.kind != 'moved' %} — {{ e.note }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </details>
+{% endif %}
+{% endblock %}

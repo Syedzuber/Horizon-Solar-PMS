@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Planned visits{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B6a (B6a-P10). Planned maintenance visits across every Residential site
+   (om_schedules.planned_visits; the O&M head and the Admin). Four tabs switched by ?tab=
+   (a plain link, no fetch): Overdue (due before today, IST), Due this month (today to the
+   month's end), Next month, All upcoming (today on); soonest first. A moved visit shows
+   its original date too. OM-R-B6b adds the Site Engineer assignment here.{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'om_residential_list' %}" class="text-decoration-none text-muted">&larr; O&amp;M — Residential</a>
+</div>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h4 class="mb-0">Planned visits</h4>
+  <div class="d-flex gap-2">
+    <a href="{% url 'om_visit_types' %}" class="btn btn-outline-secondary btn-sm" id="visits-types-link">Visit types</a>
+    <a href="{% url 'om_checklist' %}" class="btn btn-outline-secondary btn-sm" id="visits-checklist-link">Checklist</a>
+  </div>
+</div>
+
+<ul class="nav nav-tabs mb-3 flex-nowrap overflow-auto">
+  {% for key, label, count in tabs %}
+    <li class="nav-item">
+      <a class="nav-link text-nowrap {% if key == active_tab %}active{% endif %}" href="?tab={{ key }}" id="visits-tab-{{ key }}">
+        {{ label }} <span class="badge {% if key == active_tab %}bg-success{% elif key == 'overdue' and count %}bg-danger{% else %}bg-secondary{% endif %}">{{ count }}</span>
+      </a>
+    </li>
+  {% endfor %}
+</ul>
+
+{% if rows %}
+  <div class="list-group mb-3" id="visits-rows">
+    {% for slot in rows %}
+      <a href="{% url 'om_site_schedule' slot.line.project.project_id %}#slot-{{ slot.pk }}" class="list-group-item list-group-item-action small" data-slot="{{ slot.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ slot.line.project.project_id }} · {{ slot.line.visit_type.name }}</span>
+          <span>{% if slot.days_overdue %}<span class="badge bg-danger" data-overdue="{{ slot.days_overdue }}">Overdue by {{ slot.days_overdue }} day{{ slot.days_overdue|pluralize }}</span>{% else %}<span class="badge bg-light text-dark border">Planned</span>{% endif %}</span>
+        </div>
+        <div class="text-truncate">{{ slot.line.project.customer_name }}</div>
+        <div class="text-muted">
+          Due {{ slot.current_due|date:"D d M Y" }}{% if slot.is_moved %} (originally {{ slot.original_due|date:"d M Y" }}){% endif %}
+        </div>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="text-muted small" id="visits-empty">No planned visits here.</p>
+{% endif %}
+{% endblock %}

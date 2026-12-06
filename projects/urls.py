@@ -13,6 +13,7 @@ from . import cod_views      # Closeout step 4 COD record screens — separate m
 from . import om_residential  # OM-R-B1 Residential handover + O&M list — separate module, same pattern
 from . import om_equipment    # OM-R-B2 Residential equipment register — separate module, same pattern
 from . import om_tickets      # OM-R-B3a Residential O&M tickets — separate module, same pattern
+from . import om_schedules    # OM-R-B6a Residential O&M maintenance plan — separate module, same pattern
 from . import site_drawings_views  # DR-2 site drawings card and drawing open — separate module, same pattern
 from . import design_boq_group_views  # B-5a design BOQ groups — separate module, same pattern
 from . import notify_views   # T2 notification template Admin screens — separate module, same pattern
@@ -356,6 +357,26 @@ urlpatterns = [
     path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/reopen/', om_tickets.ticket_reopen, name='om_ticket_reopen'),
     path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/cancel/', om_tickets.ticket_cancel, name='om_ticket_cancel'),
     path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/photo/<int:photo_pk>/', om_tickets.ticket_photo, name='om_ticket_photo'),
+    # OM-R-B6a — Residential O&M maintenance plan (RR-8). The cross-site Planned visits
+    # page, visit types and checklist are the O&M head's and Admin's
+    # (user_can_manage_om_schedules / _checklist); a site's schedule is read by them, the
+    # CEO and the site's PM / coordinators (user_can_view_om_schedule). Actions POST only.
+    path('om/residential/visits/', om_schedules.planned_visits, name='om_planned_visits'),
+    path('om/residential/visit-types/', om_schedules.visit_types, name='om_visit_types'),
+    path('om/residential/visit-types/<int:type_pk>/rename/', om_schedules.visit_type_rename, name='om_visit_type_rename'),
+    path('om/residential/visit-types/<int:type_pk>/active/', om_schedules.visit_type_active, name='om_visit_type_active'),
+    path('om/residential/checklist/', om_schedules.checklist, name='om_checklist'),
+    path('om/residential/checklist/confirm/', om_schedules.checklist_confirm, name='om_checklist_confirm'),
+    path('om/residential/checklist/<int:point_pk>/edit/', om_schedules.checklist_edit, name='om_checklist_edit'),
+    path('om/residential/checklist/<int:point_pk>/retire/', om_schedules.checklist_retire, name='om_checklist_retire'),
+    path('om/residential/checklist/<int:point_pk>/move/', om_schedules.checklist_move, name='om_checklist_move'),
+    path('om/residential/<str:project_id>/schedule/', om_schedules.site_schedule, name='om_site_schedule'),
+    path('om/residential/<str:project_id>/schedule/lines/add/', om_schedules.schedule_line_add, name='om_schedule_line_add'),
+    path('om/residential/<str:project_id>/schedule/lines/<int:line_pk>/edit/', om_schedules.schedule_line_edit, name='om_schedule_line_edit'),
+    path('om/residential/<str:project_id>/schedule/lines/<int:line_pk>/end/', om_schedules.schedule_line_end, name='om_schedule_line_end'),
+    path('om/residential/<str:project_id>/schedule/rebuild/', om_schedules.schedule_rebuild, name='om_schedule_rebuild'),
+    path('om/residential/<str:project_id>/schedule/slots/<int:slot_pk>/move/', om_schedules.slot_move, name='om_slot_move'),
+    path('om/residential/<str:project_id>/schedule/slots/<int:slot_pk>/cancel/', om_schedules.slot_cancel, name='om_slot_cancel'),
     # TD-B2 tender documents (OPEX sites under a Program; 404 elsewhere) — Admin, or
     # anyone managing a site in the tender (403 for other viewers). Upload and void are
     # POST only and re-check the same gate.

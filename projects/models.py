@@ -9505,6 +9505,398 @@ class ResidentialTicketPhoto(models.Model):
         return f"ticket {self.ticket_id} photo {self.file_name}"
 
 
+# ---------------------------------------------------------------------------
+# O&M Residential maintenance plan — OM-R-B6a (rulings RR-1, RR-4, RR-8; the B6a prompt's
+# B6a-P1 to B6a-P11 as amended by the pre-flight answers of 6 Dec 2026). Visit types and
+# the checklist are company-wide; schedule lines, slots and their events belong to one
+# site. Doing a visit (assignment, answers, photos, tickets) is OM-R-B6b.
+# ---------------------------------------------------------------------------
+
+class OMVisitType(models.Model):
+    """A kind of maintenance visit (B6a-P3): "Panel cleaning", "Preventive inspection".
+    Seeded by migration 0170; renamed, added and switched on/off on one screen by the O&M
+    head and role Admin (permissions.user_can_manage_om_schedules).
+
+    NEVER DELETED: schedule lines PROTECT it. Switching a type off is refused while any
+    Planned slot of it is due today or later (om_schedules.set_visit_type_active); an
+    inactive type takes no new schedule line.
+
+    WRITTEN BY the seed migration and om_schedules' visit type writers only, each writing
+    an OMVisitTypeEvent in the same transaction.
+    """
+    name = models.CharField(max_length=100)  # stored stripped; unique ignoring case
+    order = models.PositiveIntegerField(default=0)  # list position; new types go last
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_visit_types_made')  # NULL = seeded by migration 0170
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['order', 'pk']
+        constraints = [
+            models.UniqueConstraint(Lower('name'), name='uniq_om_visit_type_name_ci'),
+            models.CheckConstraint(condition=~models.Q(name=''),
+                                   name='om_visit_type_name_not_blank'),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class OMVisitTypeEvent(models.Model):
+    """One change to an OMVisitType: added, renamed (old name kept), switched off or on.
+    WRITTEN BY om_schedules' visit type writers only, in the same transaction; append-only.
+    The seeded types have no 'added' row (created_by NULL says where they came from)."""
+    ADDED       = 'added'
+    RENAMED     = 'renamed'
+    DEACTIVATED = 'deactivated'
+    REACTIVATED = 'reactivated'
+    KIND_CHOICES = [
+        (ADDED,       'Added'),
+        (RENAMED,     'Renamed'),
+        (DEACTIVATED, 'Switched off'),
+        (REACTIVATED, 'Switched on'),
+    ]
+    visit_type = models.ForeignKey(OMVisitType, on_delete=models.PROTECT, related_name='events')
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES)
+    old_name = models.CharField(max_length=100, blank=True, default='')  # the name before a rename
+    actor = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                              related_name='om_visit_type_events_made')
+    at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['visit_type', 'at', 'pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(kind__in=['added', 'renamed', 'deactivated', 'reactivated']),
+                name='om_visit_type_event_kind_valid'),
+            models.CheckConstraint(condition=~models.Q(kind='renamed') | ~models.Q(old_name=''),
+                                   name='om_visit_type_event_rename_old_name'),
+        ]
+
+    def __str__(self):
+        return f"visit type {self.visit_type_id} {self.kind}"
+
+
+class OMChecklistPoint(models.Model):
+    """One point of the maintenance visit checklist (B6a-P4): the one list every visit
+    uses, answered Yes / No / NA in OM-R-B6b, which snapshots the text on each answer.
+
+    DRAFT, THEN FIXED WORDING (answer Q6). Until the O&M head confirms the list once (an
+    OMChecklistEvent of kind 'confirmed'), text and help text are edited in place. After
+    that a wording change is retire + add: a point's text never changes again, so an
+    answer can always be read against the words it was given. Order stays editable.
+
+    Seeded by migration 0170 with Claude's 15-point draft for Sayan to correct. Retired
+    points are kept (retired_at / retired_by), never deleted.
+
+    WRITTEN BY the seed migration and om_schedules' checklist writers only, each writing an
+    OMChecklistEvent in the same transaction.
+    """
+    text = models.CharField(max_length=300)  # stored stripped; fixed once the list is confirmed
+    help_text = models.CharField(max_length=300, blank=True, default='')  # optional hint for the SE
+    order = models.PositiveIntegerField(default=0)  # list position; editable at any time
+    created_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_checklist_points_made')  # NULL = seeded by migration 0170
+    created_at = models.DateTimeField(default=timezone.now)
+    retired_at = models.DateTimeField(null=True, blank=True)  # NULL = in use
+    retired_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_checklist_points_retired')
+
+    class Meta:
+        ordering = ['order', 'pk']
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(text=''),
+                                   name='om_checklist_point_text_not_blank'),
+            # Retiring is when and who together, or neither.
+            models.CheckConstraint(
+                condition=((models.Q(retired_at__isnull=True) & models.Q(retired_by__isnull=True))
+                           | (models.Q(retired_at__isnull=False)
+                              & models.Q(retired_by__isnull=False))),
+                name='om_checklist_point_retire_fields'),
+        ]
+
+    def __str__(self):
+        return self.text
+
+
+class OMChecklistEvent(models.Model):
+    """One change to the checklist (B6a-P4): a point added, edited in draft (old wording
+    kept), retired or moved, and the single confirmation of the whole list.
+
+    'confirmed' happens ONCE (partial unique below) and is what ends the draft: every
+    reader asks om_schedules.checklist_confirmation() for it. WRITTEN BY om_schedules'
+    checklist writers only, in the same transaction as the change; append-only.
+    """
+    ADDED     = 'added'
+    EDITED    = 'edited'
+    RETIRED   = 'retired'
+    MOVED     = 'moved'
+    CONFIRMED = 'confirmed'
+    KIND_CHOICES = [
+        (ADDED,     'Point added'),
+        (EDITED,    'Point edited (draft)'),
+        (RETIRED,   'Point retired'),
+        (MOVED,     'Point moved'),
+        (CONFIRMED, 'Checklist confirmed'),
+    ]
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    point = models.ForeignKey(OMChecklistPoint, on_delete=models.PROTECT, null=True,
+                              blank=True, related_name='events')  # NULL only on 'confirmed'
+    old_text = models.CharField(max_length=300, blank=True, default='')  # wording before a draft edit
+    note = models.TextField(blank=True, default='')  # optional reason (retire)
+    actor = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                              related_name='om_checklist_events_made')
+    at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['at', 'pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(kind__in=['added', 'edited', 'retired', 'moved', 'confirmed']),
+                name='om_checklist_event_kind_valid'),
+            models.CheckConstraint(
+                condition=((models.Q(kind='confirmed') & models.Q(point__isnull=True))
+                           | (~models.Q(kind='confirmed') & models.Q(point__isnull=False))),
+                name='om_checklist_event_point'),
+            # The list is confirmed once; later changes are logged as point events.
+            models.UniqueConstraint(fields=['kind'], condition=models.Q(kind='confirmed'),
+                                    name='uniq_om_checklist_confirmed_once'),
+        ]
+
+    def __str__(self):
+        return f"checklist {self.kind} {self.point_id or ''}"
+
+
+class ResidentialScheduleLine(models.Model):
+    """One kind of maintenance visit planned for one AMC site (B6a-P5, RR-8): the visit
+    type, how often (whole months, 1 to 24) and the first due date. Its dated
+    ResidentialVisitSlots are generated from that rule by om_schedules.visit_dates().
+
+    ONLY FOR AMC SITES (B6a-P1, RR-1): a line is saved only while the site has an active
+    handover with a paid or complimentary AMC, and its first due falls inside the AMC
+    period. Both are the writer's cross-table rules, re-checked under the project lock.
+
+    `rule_version` counts the rule's changes (answer Q5). Changing the interval or first
+    due raises it by one and the new rule's slots carry the new number, so a past-due slot
+    of the old rule and the new rule's slot with the same sequence never collide.
+
+    ONE ACTIVE LINE PER (site, visit type). Lines are ENDED (when, who, note), never
+    deleted; an ended line keeps its history and its past-due Planned slots (answer Q10).
+
+    WRITTEN BY om_schedules.save_line() and end_line() only, under the project row lock,
+    each writing a ResidentialScheduleEvent in the same transaction. No save() override.
+    """
+    INTERVAL_MIN = 1
+    INTERVAL_MAX = 24
+
+    project = models.ForeignKey(Project, on_delete=models.PROTECT,
+                                related_name='om_schedule_lines')
+    visit_type = models.ForeignKey(OMVisitType, on_delete=models.PROTECT,
+                                   related_name='schedule_lines')
+    interval_months = models.PositiveSmallIntegerField()  # whole months between visits, 1-24
+    first_due = models.DateField()  # the rule's anchor: slot k is first_due + (k-1) x interval
+    rule_version = models.PositiveIntegerField(default=1)  # +1 on each interval / first-due change
+    created_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                                   related_name='om_schedule_lines_made')
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_schedule_lines_changed')  # the last rule change; NULL until one
+    updated_at = models.DateTimeField(null=True, blank=True)
+    ended_at = models.DateTimeField(null=True, blank=True)  # NULL = the active line
+    ended_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_schedule_lines_ended')
+    end_note = models.TextField(blank=True, default='')  # mandatory once ended
+
+    class Meta:
+        ordering = ['project', 'visit_type__order', 'pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(interval_months__gte=1) & models.Q(interval_months__lte=24),
+                name='om_schedule_line_interval_range'),
+            models.CheckConstraint(condition=models.Q(rule_version__gte=1),
+                                   name='om_schedule_line_rule_version_positive'),
+            # Ending is when, who and why together, or none of them.
+            models.CheckConstraint(
+                condition=((models.Q(ended_at__isnull=True) & models.Q(ended_by__isnull=True)
+                            & models.Q(end_note=''))
+                           | (models.Q(ended_at__isnull=False) & models.Q(ended_by__isnull=False)
+                              & ~models.Q(end_note=''))),
+                name='om_schedule_line_end_fields'),
+            # Backstop for two people adding the same type at once; the writer also locks
+            # the project row, so this fires only if that lock is ever bypassed.
+            models.UniqueConstraint(fields=['project', 'visit_type'],
+                                    condition=models.Q(ended_at__isnull=True),
+                                    name='uniq_om_schedule_line_active_type'),
+        ]
+
+    def __str__(self):
+        return f"{self.project_id} {self.visit_type_id} every {self.interval_months} mo"
+
+
+class ResidentialVisitSlot(models.Model):
+    """One dated maintenance visit due on an AMC site (B6a-P6, RR-8): generated from its
+    schedule line's rule, with the ORIGINAL due date (never changes) and the CURRENT due
+    date (moved by a person with a reason, B6a-P8).
+
+    STATUS in B6a: Planned or Cancelled. OM-R-B6b adds Assigned, In progress and Done.
+    Overdue (B6a-P9) is not a status: Planned with current_due before today's IST date.
+
+    Cancelled carries WHY as `cancel_kind`: 'user' (a person cancelled it, note required),
+    'schedule_changed' (the line's rule changed), 'schedule_ended' (the line was ended) or
+    'amc_changed' ("Rebuild from AMC" found it outside the AMC). Only 'amc_changed' slots
+    are refilled by a later rebuild (answer Q5).
+
+    WRITTEN BY om_schedules' writers only (save_line, end_line, rebuild_from_amc,
+    move_slot, cancel_slot), under the project row lock, each writing a
+    ResidentialScheduleEvent in the same transaction.
+    """
+    PLANNED   = 'planned'
+    CANCELLED = 'cancelled'
+    STATUS_CHOICES = [
+        (PLANNED,   'Planned'),
+        (CANCELLED, 'Cancelled'),
+    ]
+
+    CANCEL_USER             = 'user'
+    CANCEL_SCHEDULE_CHANGED = 'schedule_changed'
+    CANCEL_SCHEDULE_ENDED   = 'schedule_ended'
+    CANCEL_AMC_CHANGED      = 'amc_changed'
+    CANCEL_KIND_CHOICES = [
+        (CANCEL_USER,             'Cancelled'),
+        (CANCEL_SCHEDULE_CHANGED, 'Schedule changed'),
+        (CANCEL_SCHEDULE_ENDED,   'Schedule ended'),
+        (CANCEL_AMC_CHANGED,      'Outside the AMC'),
+    ]
+
+    line = models.ForeignKey(ResidentialScheduleLine, on_delete=models.PROTECT,
+                             related_name='slots')
+    rule_version = models.PositiveIntegerField()  # the line's rule_version that generated it
+    sequence = models.PositiveIntegerField()  # k in first_due + (k-1) x interval; from 1
+    original_due = models.DateField()  # the rule's date; never changes
+    current_due = models.DateField()  # equals original_due until moved (B6a-P8)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=PLANNED)
+    cancel_kind = models.CharField(max_length=20, choices=CANCEL_KIND_CHOICES, blank=True,
+                                   default='')  # '' unless Cancelled
+    cancel_note = models.TextField(blank=True, default='')  # required when cancel_kind is 'user'
+    cancelled_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_visit_slots_cancelled')  # who pressed (also for the system kinds)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['line', 'current_due', 'pk']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(status__in=['planned', 'cancelled']),
+                                   name='om_visit_slot_status_valid'),
+            models.CheckConstraint(condition=models.Q(sequence__gte=1),
+                                   name='om_visit_slot_sequence_positive'),
+            # Cancelled means why, who and when; Planned means none of them.
+            models.CheckConstraint(
+                condition=((models.Q(status='planned') & models.Q(cancel_kind='')
+                            & models.Q(cancel_note='') & models.Q(cancelled_by__isnull=True)
+                            & models.Q(cancelled_at__isnull=True))
+                           | (models.Q(status='cancelled')
+                              & models.Q(cancel_kind__in=['user', 'schedule_changed',
+                                                          'schedule_ended', 'amc_changed'])
+                              & models.Q(cancelled_by__isnull=False)
+                              & models.Q(cancelled_at__isnull=False))),
+                name='om_visit_slot_cancel_fields'),
+            models.CheckConstraint(
+                condition=~models.Q(cancel_kind='user') | ~models.Q(cancel_note=''),
+                name='om_visit_slot_user_cancel_note'),
+            # One live slot per rule date (answer Q5); cancelled slots are history and do
+            # not block a regenerated one.
+            models.UniqueConstraint(fields=['line', 'rule_version', 'sequence'],
+                                    condition=~models.Q(status='cancelled'),
+                                    name='uniq_om_visit_slot_live_sequence'),
+        ]
+        indexes = [
+            # The Planned visits page and the card read Planned slots by due date.
+            models.Index(fields=['status', 'current_due'], name='om_visit_slot_status_due_idx'),
+        ]
+
+    def __str__(self):
+        return f"line {self.line_id} v{self.rule_version} #{self.sequence} {self.current_due}"
+
+    @property
+    def is_moved(self):
+        return self.current_due != self.original_due
+
+
+class ResidentialScheduleEvent(models.Model):
+    """One change to a site's maintenance plan: a line added, its rule changed, ended or
+    rebuilt from the AMC (with how many slots were cancelled and made), a slot moved (old
+    and new date) or cancelled — who, when and why. The plan's history (answer Q9: no
+    ActivityLog lines). WRITTEN BY om_schedules' writers only, in the same transaction as
+    the change; append-only.
+    """
+    LINE_ADDED     = 'line_added'
+    LINE_CHANGED   = 'line_changed'
+    LINE_ENDED     = 'line_ended'
+    REBUILT        = 'rebuilt'
+    SLOT_MOVED     = 'slot_moved'
+    SLOT_CANCELLED = 'slot_cancelled'
+    KIND_CHOICES = [
+        (LINE_ADDED,     'Schedule added'),
+        (LINE_CHANGED,   'Schedule changed'),
+        (LINE_ENDED,     'Schedule ended'),
+        (REBUILT,        'Rebuilt from AMC'),
+        (SLOT_MOVED,     'Visit moved'),
+        (SLOT_CANCELLED, 'Visit cancelled'),
+    ]
+
+    line = models.ForeignKey(ResidentialScheduleLine, on_delete=models.PROTECT,
+                             related_name='events')
+    slot = models.ForeignKey(ResidentialVisitSlot, on_delete=models.PROTECT, null=True,
+                             blank=True, related_name='events')  # set on slot_moved / slot_cancelled
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES)
+    old_interval = models.PositiveSmallIntegerField(null=True, blank=True)  # line_changed
+    new_interval = models.PositiveSmallIntegerField(null=True, blank=True)  # line_added / line_changed
+    old_first_due = models.DateField(null=True, blank=True)  # line_changed
+    new_first_due = models.DateField(null=True, blank=True)  # line_added / line_changed
+    old_date = models.DateField(null=True, blank=True)  # slot_moved: current due before
+    new_date = models.DateField(null=True, blank=True)  # slot_moved: current due after
+    slots_created = models.PositiveIntegerField(default=0)
+    slots_cancelled = models.PositiveIntegerField(default=0)
+    reason = models.TextField(blank=True, default='')  # required on line_ended / slot_moved / slot_cancelled
+    actor = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                              related_name='om_schedule_events_made')
+    at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['line', 'at', 'pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(kind__in=['line_added', 'line_changed', 'line_ended',
+                                             'rebuilt', 'slot_moved', 'slot_cancelled']),
+                name='om_schedule_event_kind_valid'),
+            models.CheckConstraint(
+                condition=((models.Q(kind__in=['slot_moved', 'slot_cancelled'])
+                            & models.Q(slot__isnull=False))
+                           | (~models.Q(kind__in=['slot_moved', 'slot_cancelled'])
+                              & models.Q(slot__isnull=True))),
+                name='om_schedule_event_slot'),
+            models.CheckConstraint(
+                condition=(~models.Q(kind__in=['line_ended', 'slot_moved', 'slot_cancelled'])
+                           | ~models.Q(reason='')),
+                name='om_schedule_event_reason_required'),
+            models.CheckConstraint(
+                condition=(~models.Q(kind='slot_moved')
+                           | (models.Q(old_date__isnull=False) & models.Q(new_date__isnull=False))),
+                name='om_schedule_event_move_dates'),
+        ]
+
+    def __str__(self):
+        return f"line {self.line_id} {self.kind}"
+
+
 class QaqcVisit(models.Model):
     """One QA/QC spot-check visit to an OPEX site by its assigned QA/QC engineer
     (closeout step 7, CL-5, CL-B, CL-C; decisions V-1 to V-10).
