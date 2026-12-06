@@ -1,9 +1,13 @@
 {% comment %}OM-R-B6a — one visit slot row on the site schedule page (schedule_site.html).
    Shows the current due date (and the original when moved, B6a-P8), "Overdue by N days"
-   for a Planned slot due before today (B6a-P9, IST), and why a cancelled slot was
-   cancelled. For can_manage, a Planned slot folds open Move / Cancel forms; a refused
-   action re-opens its row with the reason and what was typed (slot_error).{% endcomment %}
-<div class="list-group-item small" id="slot-{{ slot.pk }}" data-slot="{{ slot.pk }}">
+   for a slot still to do and due before today (B6a-P9, IST), and why a cancelled slot was
+   cancelled. For can_manage, a Planned or Assigned slot folds open Move / Cancel forms; a
+   refused action re-opens its row with the reason and what was typed (slot_error).
+   OM-R-B6b (B6b-P11): the slot's status and Site Engineer, a link to its visit (Assigned,
+   In progress, Done), and for can_manage Assign / Reassign / Unassign (_slot_assign.html).
+   A Done slot shows the days it was late. Reuses the slot's prefetched visit and SE: no
+   query per row.{% endcomment %}
+<div class="list-group-item small" id="slot-{{ slot.pk }}" data-slot="{{ slot.pk }}" data-status="{{ slot.status }}">
   <div class="d-flex justify-content-between flex-wrap gap-1">
     <span>
       <span class="fw-semibold">{{ slot.current_due|date:"D d M Y" }}</span>
@@ -12,15 +16,29 @@
     <span>
       {% if slot.status == 'cancelled' %}
         <span class="badge bg-secondary">{{ slot.get_cancel_kind_display }}</span>
-      {% elif slot.days_overdue %}
-        <span class="badge bg-danger" data-overdue="{{ slot.days_overdue }}">Overdue by {{ slot.days_overdue }} day{{ slot.days_overdue|pluralize }}</span>
+      {% elif slot.status == 'done' %}
+        <span class="badge bg-success">Done</span>{% if slot.visit.done_late_days %} <span class="badge bg-warning text-dark" data-done-late="{{ slot.visit.done_late_days }}">{{ slot.visit.done_late_days }} day{{ slot.visit.done_late_days|pluralize }} late</span>{% endif %}
       {% else %}
-        <span class="badge bg-light text-dark border">Planned</span>
+        {% if slot.status == 'in_progress' %}<span class="badge bg-primary">In progress</span>{% elif slot.status == 'assigned' %}<span class="badge bg-info text-dark">Assigned</span>{% endif %}
+        {% if slot.days_overdue %}
+          <span class="badge bg-danger" data-overdue="{{ slot.days_overdue }}">Overdue by {{ slot.days_overdue }} day{{ slot.days_overdue|pluralize }}</span>
+        {% elif slot.status == 'planned' %}
+          <span class="badge bg-light text-dark border">Planned</span>
+        {% endif %}
       {% endif %}
     </span>
   </div>
+  {% if slot.assigned_to_id %}
+    <div data-slot-se>
+      <span class="text-muted">SE:</span> {{ slot.assigned_to.user.get_full_name|default:slot.assigned_to.user.username }}
+      · <a href="{% url 'om_visit' project.project_id slot.pk %}" data-visit-link>{% if slot.status == 'done' %}Open visit{% elif slot.status == 'in_progress' %}Visit in progress{% else %}Visit page{% endif %}</a>
+    </div>
+  {% endif %}
   {% if slot.status == 'cancelled' and slot.cancel_note %}<div class="text-muted">{{ slot.cancel_note }}</div>{% endif %}
-  {% if can_manage and slot.status == 'planned' %}
+  {% if can_manage and slot.status != 'done' and slot.status != 'cancelled' %}
+    {% include "projects/om/_slot_assign.html" with slot_project_id=project.project_id back="site" %}
+  {% endif %}
+  {% if can_manage and slot.status == 'planned' or can_manage and slot.status == 'assigned' %}
     <details class="mt-1" {% if slot_error.pk == slot.pk %}open{% endif %}>
       <summary class="text-primary">Move or cancel</summary>
       {% if slot_error.pk == slot.pk %}<div class="alert alert-danger py-1 px-2 my-1" data-slot-error>{{ slot_error.message }}</div>{% endif %}

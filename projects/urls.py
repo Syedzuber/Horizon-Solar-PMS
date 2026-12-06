@@ -14,6 +14,7 @@ from . import om_residential  # OM-R-B1 Residential handover + O&M list — sepa
 from . import om_equipment    # OM-R-B2 Residential equipment register — separate module, same pattern
 from . import om_tickets      # OM-R-B3a Residential O&M tickets — separate module, same pattern
 from . import om_schedules    # OM-R-B6a Residential O&M maintenance plan — separate module, same pattern
+from . import om_visits       # OM-R-B6b Residential O&M visits — separate module, same pattern
 from . import site_drawings_views  # DR-2 site drawings card and drawing open — separate module, same pattern
 from . import design_boq_group_views  # B-5a design BOQ groups — separate module, same pattern
 from . import notify_views   # T2 notification template Admin screens — separate module, same pattern
@@ -346,7 +347,11 @@ urlpatterns = [
     # tickets and the targets screen sit beside the O&M list.
     path('om/residential/tickets/', om_tickets.ticket_queue, name='om_ticket_queue'),
     path('om/residential/ticket-targets/', om_tickets.ticket_targets, name='om_ticket_targets'),
-    path('om/tickets/mine/', om_tickets.my_tickets, name='om_my_tickets'),
+    # OM-R-B6b (B6b-P11): "My O&M tickets" became "My O&M work" (visits + tickets). The
+    # old address is kept and serves the new page; om_tickets.my_tickets is unrouted
+    # (answer 13, SECONDARY_FINDINGS).
+    path('om/tickets/mine/', om_visits.my_work, name='om_my_tickets'),
+    path('om/work/', om_visits.my_work, name='om_my_work'),
     path('om/residential/<str:project_id>/tickets/', om_tickets.site_tickets, name='om_site_tickets'),
     path('om/residential/<str:project_id>/tickets/raise/', om_tickets.ticket_raise, name='om_ticket_raise'),
     path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/', om_tickets.ticket_detail, name='om_ticket_detail'),
@@ -357,6 +362,7 @@ urlpatterns = [
     path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/reopen/', om_tickets.ticket_reopen, name='om_ticket_reopen'),
     path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/cancel/', om_tickets.ticket_cancel, name='om_ticket_cancel'),
     path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/photo/<int:photo_pk>/', om_tickets.ticket_photo, name='om_ticket_photo'),
+    path('om/residential/<str:project_id>/tickets/<int:ticket_pk>/priority/', om_tickets.ticket_priority, name='om_ticket_priority'),
     # OM-R-B6a — Residential O&M maintenance plan (RR-8). The cross-site Planned visits
     # page, visit types and checklist are the O&M head's and Admin's
     # (user_can_manage_om_schedules / _checklist); a site's schedule is read by them, the
@@ -377,6 +383,18 @@ urlpatterns = [
     path('om/residential/<str:project_id>/schedule/rebuild/', om_schedules.schedule_rebuild, name='om_schedule_rebuild'),
     path('om/residential/<str:project_id>/schedule/slots/<int:slot_pk>/move/', om_schedules.slot_move, name='om_slot_move'),
     path('om/residential/<str:project_id>/schedule/slots/<int:slot_pk>/cancel/', om_schedules.slot_cancel, name='om_slot_cancel'),
+    # OM-R-B6b — Residential O&M visits (RR-4, RR-8). Assign / unassign are the O&M head's and
+    # Admin's (user_can_assign_om_visit); the visit pages are gated by the visit helpers only
+    # (user_can_read_om_visit and each action's own), never by a view of the site: the
+    # assigned Site Engineer works from here. Actions POST only.
+    path('om/residential/<str:project_id>/schedule/slots/<int:slot_pk>/assign/', om_visits.slot_assign, name='om_slot_assign'),
+    path('om/residential/<str:project_id>/schedule/slots/<int:slot_pk>/unassign/', om_visits.slot_unassign, name='om_slot_unassign'),
+    path('om/residential/<str:project_id>/visits/<int:slot_pk>/', om_visits.visit_page, name='om_visit'),
+    path('om/residential/<str:project_id>/visits/<int:slot_pk>/start/', om_visits.visit_start, name='om_visit_start'),
+    path('om/residential/<str:project_id>/visits/<int:slot_pk>/points/<int:point_pk>/answer/', om_visits.visit_answer, name='om_visit_answer'),
+    path('om/residential/<str:project_id>/visits/<int:slot_pk>/submit/', om_visits.visit_submit, name='om_visit_submit'),
+    path('om/residential/<str:project_id>/visits/<int:slot_pk>/note/', om_visits.visit_note, name='om_visit_note'),
+    path('om/residential/<str:project_id>/visits/<int:slot_pk>/photo/<int:photo_pk>/', om_visits.visit_photo, name='om_visit_photo'),
     # TD-B2 tender documents (OPEX sites under a Program; 404 elsewhere) — Admin, or
     # anyone managing a site in the tender (403 for other viewers). Upload and void are
     # POST only and re-check the same gate.

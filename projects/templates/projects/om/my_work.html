@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}My O&amp;M work{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B6b (B6b-P11). A Site Engineer's O&M work (om_visits.my_work), the rename of
+   "My O&M tickets" (same address kept). Visits: the slots they hold now (Assigned / In
+   progress, soonest due first, overdue flagged), then those they finished in the last
+   done_days days. Tickets: held now, then every other ticket they ever held (B3a). Each
+   row opens the visit or ticket page only — never the site (RR-4).{% endcomment %}
+<div class="mb-3">
+  <a href="{% url 'dashboard_site_engineer' %}" class="text-decoration-none text-muted">&larr; Dashboard</a>
+</div>
+<h5 class="mb-3">My O&amp;M work</h5>
+
+<h6 class="fw-semibold">Visits</h6>
+<h6 class="text-muted small text-uppercase">With me now ({{ visits_now|length }})</h6>
+{% if visits_now %}
+  <div class="list-group mb-3" id="my-visits-current">
+    {% for slot in visits_now %}
+      <a href="{% url 'om_visit' slot.line.project.project_id slot.pk %}" class="list-group-item list-group-item-action small" data-slot="{{ slot.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ slot.line.project.project_id }} · {{ slot.line.visit_type.name }}</span>
+          <span>
+            {% if slot.status == 'in_progress' %}<span class="badge bg-primary">In progress</span>{% else %}<span class="badge bg-info text-dark">Assigned</span>{% endif %}
+            {% if slot.days_overdue %}<span class="badge bg-danger" data-overdue="{{ slot.days_overdue }}">Overdue by {{ slot.days_overdue }} day{{ slot.days_overdue|pluralize }}</span>{% endif %}
+          </span>
+        </div>
+        <div class="text-truncate">{{ slot.line.project.customer_name }}, {{ slot.line.project.city }}</div>
+        <div class="text-muted">Due {{ slot.current_due|date:"D d M Y" }}</div>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="text-muted small mb-3" id="my-visits-none">No visits with you right now.</p>
+{% endif %}
+
+{% if visits_done %}
+  <h6 class="text-muted small text-uppercase">Done in the last {{ done_days }} days ({{ visits_done|length }})</h6>
+  <div class="list-group mb-4" id="my-visits-done">
+    {% for slot in visits_done %}
+      <a href="{% url 'om_visit' slot.line.project.project_id slot.pk %}" class="list-group-item list-group-item-action small" data-slot="{{ slot.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ slot.line.project.project_id }} · {{ slot.line.visit_type.name }}</span>
+          <span><span class="badge bg-success">Done</span>{% if slot.visit.done_late_days %} <span class="badge bg-warning text-dark">{{ slot.visit.done_late_days }} day{{ slot.visit.done_late_days|pluralize }} late</span>{% endif %}{% if slot.visit.ticket_id %} <span class="badge bg-light text-dark border">Ticket #{{ slot.visit.ticket_id }}</span>{% endif %}</span>
+        </div>
+        <div class="text-muted">Submitted {{ slot.visit.submitted_at|date:"d M Y, H:i" }}</div>
+      </a>
+    {% endfor %}
+  </div>
+{% endif %}
+
+<h6 class="fw-semibold mt-4">Tickets</h6>
+<h6 class="text-muted small text-uppercase">With me now ({{ current|length }})</h6>
+{% if current %}
+  <div class="list-group mb-4" id="my-tickets-current">
+    {% for t in current %}
+      <a href="{% url 'om_ticket_detail' t.project.project_id t.pk %}" class="list-group-item list-group-item-action small" data-ticket="{{ t.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ t.project.project_id }} · #{{ t.pk }} · {{ t.get_category_display }}</span>
+          <span>{% include "projects/om/_ticket_badges.html" %}</span>
+        </div>
+        <div class="text-truncate">{{ t.project.customer_name }}, {{ t.project.city }} — {{ t.description }}</div>
+        <div class="text-muted">Respond by {{ t.response_due_at|date:"d M, H:i" }}</div>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="text-muted small mb-4" id="my-tickets-none">No tickets with you right now.</p>
+{% endif %}
+
+{% if past %}
+  <h6 class="text-muted small text-uppercase">Earlier ({{ past|length }})</h6>
+  <div class="list-group mb-4" id="my-tickets-past">
+    {% for t in past %}
+      <a href="{% url 'om_ticket_detail' t.project.project_id t.pk %}" class="list-group-item list-group-item-action small" data-ticket="{{ t.pk }}">
+        <div class="d-flex justify-content-between flex-wrap gap-1">
+          <span class="fw-semibold">{{ t.project.project_id }} · #{{ t.pk }} · {{ t.get_category_display }}</span>
+          <span>{% include "projects/om/_ticket_badges.html" %}</span>
+        </div>
+        <div class="text-muted">{% if t.assigned_to_id != request.user.profile.pk and t.status != 'closed' and t.status != 'cancelled' %}Now with {% if t.assigned_to %}{{ t.assigned_to.user.get_full_name|default:t.assigned_to.user.username }}{% else %}no one{% endif %}{% else %}{{ t.get_status_display }}{% endif %}</div>
+      </a>
+    {% endfor %}
+  </div>
+{% endif %}
+{% endblock %}

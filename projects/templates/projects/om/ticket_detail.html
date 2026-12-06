@@ -7,7 +7,11 @@
    THE SITE SUMMARY IS READ-ONLY AND SELF-CONTAINED (answer Q1 (c)): code, customer,
    address, PM, DC capacity, handover state without files, active equipment. A Site
    Engineer working from the ticket has no view of the site, so the overview link is drawn
-   only for show_site_link.
+   only for show_site_link. The summary is the shared _site_summary.html (OM-R-B6b).
+   OM-R-B6b: a ticket raised by a visit links back to it (from_visit, for readers of the
+   visit), and O&M staff may change the priority with a note (can.priority, B6b-P9); the
+   history shows each change with the old and new due time, or "due time kept" once the
+   ticket was attended (answer 15).
    Actions are drawn per `can` (each action's permission helper) inside closed <details>
    (no script); a refused action reopens its own box with the reason and the typed text.
    Every action form posts the status the page showed (expected_status), so a ticket that
@@ -17,7 +21,7 @@
   {% if show_site_link %}
     <a href="{% url 'om_site_tickets' project.project_id %}" class="text-decoration-none text-muted">&larr; Tickets on {{ project.project_id }}</a>
   {% else %}
-    <a href="{% url 'om_my_tickets' %}" class="text-decoration-none text-muted">&larr; My O&amp;M tickets</a>
+    <a href="{% url 'om_my_work' %}" class="text-decoration-none text-muted">&larr; My O&amp;M work</a>
   {% endif %}
 </div>
 
@@ -28,6 +32,7 @@
 
 <div class="card shadow-sm mb-3" id="ticket-facts">
   <div class="card-body small">
+    {% if from_visit %}<p class="mb-2" id="ticket-from-visit"><a href="{% url 'om_visit' project.project_id from_visit.slot_id %}">From the {{ from_visit.slot.line.visit_type.name }} visit of {{ from_visit.visit_date|date:"d M Y" }}</a></p>{% endif %}
     <p class="mb-2" style="white-space:pre-line;">{{ ticket.description }}</p>
     <div class="row g-2">
       <div class="col-6 col-md-3"><div class="text-muted">Reported on</div><div>{{ ticket.reported_on|date:"d M Y" }}</div></div>
@@ -48,7 +53,7 @@
 </div>
 
 {# ── Actions ─────────────────────────────────────────────────────────────── #}
-{% if can.start or can.update or can.close or can.assign or can.reopen or can.cancel %}
+{% if can.start or can.update or can.close or can.assign or can.reopen or can.cancel or can.priority %}
 <div class="mb-3" id="ticket-actions">
   {% if can.start %}
     <form method="post" action="{% url 'om_ticket_start' project.project_id ticket.pk %}" class="mb-2" id="ticket-start-form">
@@ -112,6 +117,25 @@
     </details>
   {% endif %}
 
+  {% if can.priority %}
+    <details class="card mb-2" id="ticket-priority" {% if action_errors.priority %}open{% endif %}>
+      <summary class="card-header small fw-semibold" style="cursor:pointer;">Change priority</summary>
+      <div class="card-body">
+        {% for e in forms.priority.non_field_errors %}<div class="alert alert-danger small py-1">{{ e }}</div>{% endfor %}
+        <form method="post" action="{% url 'om_ticket_priority' project.project_id ticket.pk %}">
+          {% csrf_token %}<input type="hidden" name="expected_status" value="{{ ticket.status }}">
+          <select name="priority" class="form-select form-select-sm" required>
+            {% for value, label in forms.priority.fields.priority.choices %}<option value="{{ value }}" {% if value == ticket.priority %}disabled{% endif %}>{{ label }}{% if value == ticket.priority %} (now){% endif %}</option>{% endfor %}
+          </select>
+          <textarea name="note" rows="2" class="form-control form-control-sm mt-2" required placeholder="Why is the priority changing?">{{ forms.priority.note.value|default:'' }}</textarea>
+          {% for e in forms.priority.note.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
+          <div class="text-muted small mt-1">{% if ticket.attended_at %}Already attended: the response was measured, so the due time stays {{ ticket.response_due_at|date:"d M, H:i" }}.{% else %}The response due time becomes the raise time plus the new priority's target.{% endif %}</div>
+          <button type="submit" class="btn btn-outline-secondary btn-sm mt-2">Change priority</button>
+        </form>
+      </div>
+    </details>
+  {% endif %}
+
   {% if can.reopen %}
     <details class="card mb-2" id="ticket-reopen" {% if action_errors.reopen %}open{% endif %}>
       <summary class="card-header small fw-semibold" style="cursor:pointer;">Reopen</summary>
@@ -145,43 +169,7 @@
 {% endif %}
 
 {# ── Site summary (read-only, answer Q1 (c)) ─────────────────────────────── #}
-<details class="card shadow-sm mb-3" id="ticket-site" open>
-  <summary class="card-header small fw-semibold" style="cursor:pointer;">Site</summary>
-  <div class="card-body small">
-    <div class="row g-2">
-      <div class="col-6 col-md-3"><div class="text-muted">Site</div><div class="fw-semibold">{{ project.project_id }}</div></div>
-      <div class="col-6 col-md-3"><div class="text-muted">Customer</div><div>{{ project.customer_name }}</div></div>
-      <div class="col-12 col-md-6"><div class="text-muted">Address</div><div>{{ project.site_address }}{% if project.city %}, {{ project.city }}{% endif %}</div></div>
-      <div class="col-6 col-md-3"><div class="text-muted">PM</div><div>{% if project.assigned_pm %}{{ project.assigned_pm.user.get_full_name|default:project.assigned_pm.user.username }}{% else %}—{% endif %}</div></div>
-      <div class="col-6 col-md-3"><div class="text-muted">DC capacity</div><div>{% if project.dc_capacity_kw %}{{ project.dc_capacity_kw|floatformat:"-2" }} kWp{% else %}Not set{% endif %}</div></div>
-      <div class="col-12 col-md-6"><div class="text-muted">Handover</div><div id="ticket-site-handover">{% if handover %}Recorded {{ handover.recorded_at|date:"d M Y" }} · commissioned {{ handover.commissioning_date|date:"d M Y" }}{% else %}Not recorded{% endif %}</div></div>
-    </div>
-    {% if show_site_link %}<a href="{% url 'project_overview' project.project_id %}" class="d-inline-block mt-2">Open the site</a>{% endif %}
-
-    <div class="mt-3">
-      <div class="text-muted mb-1">Equipment ({{ equipment|length }})</div>
-      {% if equipment %}
-        <div class="table-responsive" style="max-height:18rem;overflow-y:auto;">
-          <table class="table table-sm mb-0" id="ticket-site-equipment">
-            <thead class="table-light" style="position:sticky;top:0;"><tr><th>Type</th><th>Make / model</th><th>Serial</th><th>Warranty from</th></tr></thead>
-            <tbody>
-              {% for item in equipment %}
-                <tr>
-                  <td>{{ item.type_label }}</td>
-                  <td>{{ item.make|default:'—' }}{% if item.model %} {{ item.model }}{% endif %}</td>
-                  <td class="font-monospace">{{ item.serial }}</td>
-                  <td class="text-nowrap">{% if item.warranty_start_date %}{{ item.warranty_start_date|date:"d M Y" }}{% else %}<span class="text-muted">not started</span>{% endif %}</td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      {% else %}
-        <span class="text-muted">No equipment recorded.</span>
-      {% endif %}
-    </div>
-  </div>
-</details>
+{% include "projects/om/_site_summary.html" with summary_id="ticket-site" %}
 
 {# ── History ─────────────────────────────────────────────────────────────── #}
 <div class="card shadow-sm mb-4" id="ticket-events">
@@ -193,6 +181,7 @@
           <span class="fw-semibold">{{ ev.get_kind_display }}{% if ev.assignee and ev.kind != 'raise' %} — {{ ev.assignee.user.get_full_name|default:ev.assignee.user.username }}{% endif %}{% if ev.previous_assignee %} <span class="text-muted fw-normal">(from {{ ev.previous_assignee.user.get_full_name|default:ev.previous_assignee.user.username }})</span>{% endif %}</span>
           <span class="text-muted">{{ ev.actor.user.get_full_name|default:ev.actor.user.username }} · {{ ev.at|date:"d M Y, H:i" }}</span>
         </div>
+        {% if ev.kind == 'priority' %}<div data-priority-change>{{ ev.old_priority|title }} → {{ ev.new_priority|title }}{% if ev.due_kept %} · response already measured, due time kept {{ ev.new_due_at|date:"d M, H:i" }}{% else %} · respond by {{ ev.old_due_at|date:"d M, H:i" }} → {{ ev.new_due_at|date:"d M, H:i" }}{% endif %}</div>{% endif %}
         {% if ev.note %}<div style="white-space:pre-line;">{{ ev.note }}</div>{% endif %}
         {% if ev.photos.all %}
           <div class="d-flex flex-wrap gap-2 mt-1">

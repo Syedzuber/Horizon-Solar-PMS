@@ -6,7 +6,12 @@
    (om_schedules.planned_visits; the O&M head and the Admin). Four tabs switched by ?tab=
    (a plain link, no fetch): Overdue (due before today, IST), Due this month (today to the
    month's end), Next month, All upcoming (today on); soonest first. A moved visit shows
-   its original date too. OM-R-B6b adds the Site Engineer assignment here.{% endcomment %}
+   its original date too.
+   OM-R-B6b (B6b-P1, P11, answer 10): the list holds every open visit (Planned, Assigned,
+   In progress) with its Site Engineer; "Unassigned only" (?unassigned=1, a plain link)
+   narrows it to Planned. Each row folds open Assign / Reassign / Unassign
+   (_slot_assign.html, back="planned" keeps the tab and the filter). Rows are not links
+   any more (a form cannot sit inside a link): the site and the visit are links in the row.{% endcomment %}
 <div class="mb-3">
   <a href="{% url 'om_residential_list' %}" class="text-decoration-none text-muted">&larr; O&amp;M — Residential</a>
 </div>
@@ -21,29 +26,48 @@
 <ul class="nav nav-tabs mb-3 flex-nowrap overflow-auto">
   {% for key, label, count in tabs %}
     <li class="nav-item">
-      <a class="nav-link text-nowrap {% if key == active_tab %}active{% endif %}" href="?tab={{ key }}" id="visits-tab-{{ key }}">
+      <a class="nav-link text-nowrap {% if key == active_tab %}active{% endif %}" href="?tab={{ key }}{% if unassigned %}&amp;unassigned=1{% endif %}" id="visits-tab-{{ key }}">
         {{ label }} <span class="badge {% if key == active_tab %}bg-success{% elif key == 'overdue' and count %}bg-danger{% else %}bg-secondary{% endif %}">{{ count }}</span>
       </a>
     </li>
   {% endfor %}
 </ul>
+<div class="small mb-2" id="visits-filter">
+  {% if unassigned %}
+    <span class="fw-semibold">Unassigned only</span> · <a href="?tab={{ active_tab }}" id="visits-filter-all">Show all open visits</a>
+  {% else %}
+    <span class="fw-semibold">All open visits</span> · <a href="?tab={{ active_tab }}&amp;unassigned=1" id="visits-filter-unassigned">Unassigned only</a>
+  {% endif %}
+</div>
 
 {% if rows %}
   <div class="list-group mb-3" id="visits-rows">
     {% for slot in rows %}
-      <a href="{% url 'om_site_schedule' slot.line.project.project_id %}#slot-{{ slot.pk }}" class="list-group-item list-group-item-action small" data-slot="{{ slot.pk }}">
+      <div class="list-group-item small" id="slot-{{ slot.pk }}" data-slot="{{ slot.pk }}" data-status="{{ slot.status }}">
         <div class="d-flex justify-content-between flex-wrap gap-1">
-          <span class="fw-semibold">{{ slot.line.project.project_id }} · {{ slot.line.visit_type.name }}</span>
-          <span>{% if slot.days_overdue %}<span class="badge bg-danger" data-overdue="{{ slot.days_overdue }}">Overdue by {{ slot.days_overdue }} day{{ slot.days_overdue|pluralize }}</span>{% else %}<span class="badge bg-light text-dark border">Planned</span>{% endif %}</span>
+          <a href="{% url 'om_site_schedule' slot.line.project.project_id %}#slot-{{ slot.pk }}" class="fw-semibold text-decoration-none">{{ slot.line.project.project_id }} · {{ slot.line.visit_type.name }}</a>
+          <span>
+            {% if slot.status == 'in_progress' %}<span class="badge bg-primary">In progress</span>{% elif slot.status == 'assigned' %}<span class="badge bg-info text-dark">Assigned</span>{% endif %}
+            {% if slot.days_overdue %}<span class="badge bg-danger" data-overdue="{{ slot.days_overdue }}">Overdue by {{ slot.days_overdue }} day{{ slot.days_overdue|pluralize }}</span>{% elif slot.status == 'planned' %}<span class="badge bg-light text-dark border">Planned</span>{% endif %}
+          </span>
         </div>
         <div class="text-truncate">{{ slot.line.project.customer_name }}</div>
         <div class="text-muted">
           Due {{ slot.current_due|date:"D d M Y" }}{% if slot.is_moved %} (originally {{ slot.original_due|date:"d M Y" }}){% endif %}
         </div>
-      </a>
+        <div data-slot-se>
+          {% if slot.assigned_to_id %}
+            <span class="text-muted">SE:</span> {{ slot.assigned_to.user.get_full_name|default:slot.assigned_to.user.username }}
+            · <a href="{% url 'om_visit' slot.line.project.project_id slot.pk %}" data-visit-link>{% if slot.status == 'in_progress' %}Visit in progress{% else %}Visit page{% endif %}</a>
+          {% else %}
+            <span class="text-muted">No Site Engineer yet</span>
+          {% endif %}
+        </div>
+        {% include "projects/om/_slot_assign.html" with slot_project_id=slot.line.project.project_id back="planned" tab=active_tab %}
+      </div>
     {% endfor %}
   </div>
 {% else %}
-  <p class="text-muted small" id="visits-empty">No planned visits here.</p>
+  <p class="text-muted small" id="visits-empty">{% if unassigned %}No unassigned visits here.{% else %}No open visits here.{% endif %}</p>
 {% endif %}
 {% endblock %}

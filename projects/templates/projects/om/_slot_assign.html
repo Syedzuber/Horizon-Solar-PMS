@@ -1,0 +1,32 @@
+{% comment %}OM-R-B6b (B6b-P1) — Assign / Reassign / Unassign for one open visit slot, drawn for
+   the O&M head and Admin only (the callers check can_manage). Shared by the site schedule
+   (_schedule_slot.html, back="site") and the Planned visits page (back="planned", with its
+   tab and filter). Every form posts the status the page showed (expected_status), so a
+   slot that moved on meanwhile is refused rather than overwritten; the writer asks the
+   permission helper again. Unassign only while Assigned (not once started).
+   Expects slot, slot_project_id, back, se_choices; optional tab, unassigned.{% endcomment %}
+<details class="mt-1" data-assign="{{ slot.pk }}">
+  <summary class="text-primary">{% if slot.assigned_to_id %}Reassign{% else %}Assign a Site Engineer{% endif %}</summary>
+  <form method="post" action="{% url 'om_slot_assign' slot_project_id slot.pk %}" class="d-flex flex-wrap gap-1 align-items-start mt-1">
+    {% csrf_token %}
+    <input type="hidden" name="expected_status" value="{{ slot.status }}">
+    <input type="hidden" name="back" value="{{ back }}">
+    {% if tab %}<input type="hidden" name="tab" value="{{ tab }}">{% endif %}
+    {% if unassigned %}<input type="hidden" name="unassigned" value="on">{% endif %}
+    <select name="assignee" class="form-select form-select-sm flex-grow-1" style="min-width:10rem;" required aria-label="Site Engineer">
+      <option value="">Choose a Site Engineer</option>
+      {% for se in se_choices %}{% if se.pk != slot.assigned_to_id %}<option value="{{ se.pk }}">{{ se.user.get_full_name|default:se.user.username }}</option>{% endif %}{% endfor %}
+    </select>
+    <button type="submit" class="btn btn-outline-primary btn-sm">{% if slot.assigned_to_id %}Reassign{% else %}Assign{% endif %}</button>
+  </form>
+  {% if slot.status == 'assigned' %}
+    <form method="post" action="{% url 'om_slot_unassign' slot_project_id slot.pk %}" class="mt-1">
+      {% csrf_token %}
+      <input type="hidden" name="expected_status" value="{{ slot.status }}">
+      <input type="hidden" name="back" value="{{ back }}">
+      {% if tab %}<input type="hidden" name="tab" value="{{ tab }}">{% endif %}
+      {% if unassigned %}<input type="hidden" name="unassigned" value="on">{% endif %}
+      <button type="submit" class="btn btn-link btn-sm p-0 text-danger">Unassign</button>
+    </form>
+  {% endif %}
+</details>

@@ -2963,6 +2963,8 @@ OM_TICKET_HELD_STATUSES = ('assigned', 'in_progress')
 OM_TICKET_READER_ROLES = frozenset({'Admin', 'CEO'})
 #: Edit the response targets besides the O&M head (B3a-P3).
 OM_TARGET_EDITOR_ROLES = frozenset({'Admin', 'CEO'})
+#: ResidentialTicket.SOURCE_VISIT: raised by a maintenance visit's No answers (OM-R-B6b).
+OM_TICKET_SOURCE_VISIT = 'visit'
 
 
 def user_is_om_ticket_staff(user, project):
@@ -3110,12 +3112,16 @@ def user_can_cancel_om_ticket(user, ticket):
     the O&M head or role Admin, with an active login and profile, while it is not Closed or
     Cancelled. Blocked: the site's PM and coordinators unless they raised it, the assigned
     Site Engineer and everyone else — a cancel removes the ticket from the response
-    figures, so it stays with the raiser and O&M."""
+    figures, so it stays with the raiser and O&M.
+
+    OM-R-B6b (answer 4): the raiser term does NOT apply to a ticket raised from a visit
+    (source 'visit'). Its raiser is the Site Engineer who submitted the visit, and raising
+    it gives them no ticket right (B6b-P8); the O&M head and Admin cancel it as any other."""
     profile = _user_and_profile_active(user)
     if profile is None or ticket is None or ticket.status not in OM_TICKET_LIVE_STATUSES:
         return False
-    return (ticket.raised_by_id == profile.pk or profile.role == 'Admin'
-            or user_is_om(user))
+    raiser = ticket.raised_by_id == profile.pk and ticket.source != OM_TICKET_SOURCE_VISIT
+    return raiser or profile.role == 'Admin' or user_is_om(user)
 
 
 def user_can_view_om_ticket_queue(user):
@@ -3201,6 +3207,88 @@ def user_can_manage_om_checklist(user):
     and profile. Blocked: everyone else — the list is company-wide and O&M's. The same
     people as user_can_manage_om_schedules; a separate name so the two can diverge."""
     return user_can_manage_om_schedules(user)
+
+
+# ---------------------------------------------------------------------------
+# O&M Residential maintenance visits (OM-R-B6b, RR-4, RR-8; B6b-P1, P2, P7, P9)
+#
+# THE ASSIGNMENT GRANTS NO SITE VIEW, exactly as for tickets (answer Q1 (c) of B3a): a
+# Site Engineer holding a visit slot works through the visit page alone, which asks the
+# helpers below and carries its own read-only site summary. _project_visibility() is
+# untouched; tests_access_isolation.OmVisitGrantsNoSiteTripwireTests pins it.
+#
+# Slot statuses are spelled as literals (ResidentialVisitSlot.PLANNED etc.) because this
+# module imports no models.
+# ---------------------------------------------------------------------------
+
+#: Not done or cancelled: may be assigned or reassigned (ResidentialVisitSlot.OPEN_STATUSES).
+OM_SLOT_OPEN_STATUSES = ('planned', 'assigned', 'in_progress')
+#: Held by a Site Engineer who may act (ResidentialVisitSlot.HELD_STATUSES).
+OM_SLOT_HELD_STATUSES = ('assigned', 'in_progress')
+
+
+def user_can_assign_om_visit(user, slot=None):
+    """Return True if `user` may assign, reassign or unassign the Site Engineer of a visit
+    slot (B6b-P1): the O&M head (user_is_om) and role Admin — the plan's managers
+    (user_can_manage_om_schedules) — and, given `slot`, only while it is Planned, Assigned
+    or In progress. Blocked: the site's PM and coordinators and the CEO (they read the
+    plan), Site Engineers and everyone else — who does which visit is O&M's call. Which
+    move is allowed from which status (unassign from Assigned only) is the writer's."""
+    if not user_can_manage_om_schedules(user):
+        return False
+    return slot is None or slot.status in OM_SLOT_OPEN_STATUSES
+
+
+def user_can_act_on_om_visit(user, slot):
+    """Return True if `user` is the Site Engineer `slot` is assigned to and may act on its
+    visit now (B6b-P2): an active login and profile, role Site Engineer
+    (om_ticket_holder_ok), the slot's assignee, and the slot Assigned or In progress. This
+    is the whole of an SE's authority from the assignment — start, answer, add photos,
+    submit — on this visit only; it opens nothing on the site. It ends at once on submit,
+    reassignment, unassignment, cancellation, deactivation or a role change. Whether the
+    site is Active and the checklist confirmed is the start writer's rule."""
+    profile = _user_and_profile_active(user)
+    return (profile is not None and slot is not None
+            and om_ticket_holder_ok(profile)
+            and slot.assigned_to_id == profile.pk
+            and slot.status in OM_SLOT_HELD_STATUSES)
+
+
+def user_can_read_om_visit(user, slot, project):
+    """Return True if `user` may open `slot`'s visit page and photos (B6b-P2, answer 14):
+    the plan's readers on `project` (user_can_view_om_schedule: the O&M head, Admin, the
+    CEO, the site's PM and coordinators), the Site Engineer the slot is assigned to (kept
+    on Done), and any Site Engineer who ever held it (an assigned / reassigned schedule
+    event names them) — the visit page only, never the site. Blocked: Finance, BD, SCM,
+    Design, System Admin and every other Site Engineer. The past-holder check is one
+    query, paid only by someone no other term admitted."""
+    profile = _user_and_profile_active(user)
+    if profile is None or slot is None:
+        return False
+    if slot.assigned_to_id == profile.pk:
+        return True
+    if user_can_view_om_schedule(user, project):
+        return True
+    return slot.events.filter(assignee=profile).exists()
+
+
+def user_can_note_om_visit(user, visit):
+    """Return True if `user` may add a staff note to `visit` (B6b-P7): the O&M head and
+    role Admin (user_can_manage_om_schedules), on a submitted visit — notes are how a
+    submitted visit is corrected, since it is never reopened in v1. Blocked: the Site
+    Engineer, the site's PM and coordinators, the CEO and everyone else."""
+    return (visit is not None and visit.status == 'submitted'
+            and user_can_manage_om_schedules(user))
+
+
+def user_can_change_ticket_priority(user, ticket):
+    """Return True if `user` may change `ticket`'s priority with a note (B6b-P9): O&M
+    ticket staff (user_is_om_ticket_staff: the O&M head, the site's PM or a coordinator,
+    role Admin) while the ticket is not Closed or Cancelled. Needed because a visit's
+    ticket is raised Medium for O&M to adjust. Blocked: the Site Engineer (also the one
+    who raised a visit ticket), the CEO (reads only) and everyone else."""
+    return (ticket is not None and ticket.status in OM_TICKET_LIVE_STATUSES
+            and user_is_om_ticket_staff(user, ticket.project))
 
 
 def user_can_conduct_qaqc_visit(user, project):

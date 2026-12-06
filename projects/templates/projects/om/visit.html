@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+{% block title %}{{ slot.line.visit_type.name }} — {{ project.project_id }}{% endblock %}
+
+{% block content %}
+{% comment %}OM-R-B6b (B6b-P11). One maintenance visit (om_visits.visit_page), phone first,
+   no script: every action is a plain POST and a full-page redirect.
+   Readers: the plan's readers (O&M head, Admin, CEO, the site's PM and coordinators), the
+   slot's Site Engineer and any SE who ever held it (user_can_read_om_visit).
+   The assigned SE (can_act) starts the visit — refused with the reason while the
+   checklist is a draft or the site is not Active (start_block) — then answers each
+   snapshotted point on its own form (Yes / No / N/A, remark, up to photos_max photos;
+   a photo on Yes and No, a remark on No) and submits with the optional customer name and
+   signature photo. A refused save reopens at its point with the reason and typed remark.
+   Once submitted the answers, photos, "Ticket #N raised" and staff notes are read-only;
+   the O&M head and Admin may add a note (can_note). Photos open through om_visit_photo,
+   which signs a link at the click. The site summary is read-only (RR-4).{% endcomment %}
+<div class="mb-3">
+  {% if show_schedule_link %}
+    <a href="{% url 'om_site_schedule' project.project_id %}#slot-{{ slot.pk }}" class="text-decoration-none text-muted">&larr; Maintenance schedule · {{ project.project_id }}</a>
+  {% else %}
+    <a href="{% url 'om_my_work' %}" class="text-decoration-none text-muted">&larr; My O&amp;M work</a>
+  {% endif %}
+</div>
+
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+  <h5 class="mb-0">{{ slot.line.visit_type.name }} · {{ project.project_id }}</h5>
+  <div id="visit-badges">
+    {% if slot.status == 'done' %}<span class="badge bg-success">Done</span>
+    {% elif slot.status == 'in_progress' %}<span class="badge bg-primary">In progress</span>
+    {% elif slot.status == 'assigned' %}<span class="badge bg-info text-dark">Assigned</span>
+    {% elif slot.status == 'cancelled' %}<span class="badge bg-light text-muted border">Cancelled</span>
+    {% else %}<span class="badge bg-light text-dark border">Planned</span>{% endif %}
+    {% if days_overdue %}<span class="badge bg-danger" data-overdue="{{ days_overdue }}">Overdue by {{ days_overdue }} day{{ days_overdue|pluralize }}</span>{% endif %}
+    {% if visit.done_late_days %}<span class="badge bg-warning text-dark" data-done-late="{{ visit.done_late_days }}">Done {{ visit.done_late_days }} day{{ visit.done_late_days|pluralize }} late</span>{% endif %}
+  </div>
+</div>
+
+{% if site_not_active and slot.status != 'done' and slot.status != 'cancelled' %}
+  <div class="alert alert-warning small py-2" id="visit-site-not-active">Site is {{ project.status }}. {% if slot.status == 'in_progress' %}This visit can still be submitted.{% else %}A visit can only be started on an Active site; O&amp;M will end or cancel it.{% endif %}</div>
+{% endif %}
+
+<div class="card shadow-sm mb-3" id="visit-facts">
+  <div class="card-body small">
+    <div class="row g-2">
+      <div class="col-6 col-md-3"><div class="text-muted">Due</div><div>{{ slot.current_due|date:"D d M Y" }}{% if slot.is_moved %}<br><span class="text-muted">(originally {{ slot.original_due|date:"d M Y" }})</span>{% endif %}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">Site Engineer</div><div id="visit-holder">{% if slot.assigned_to %}{{ slot.assigned_to.user.get_full_name|default:slot.assigned_to.user.username }}{% else %}Not assigned{% endif %}</div></div>
+      {% if visit %}
+        <div class="col-6 col-md-3"><div class="text-muted">Started</div><div>{{ visit.started_at|date:"d M Y, H:i" }}<br><span class="text-muted">by {{ visit.started_by.user.get_full_name|default:visit.started_by.user.username }}</span></div></div>
+        {% if visit.submitted_at %}
+          <div class="col-6 col-md-3"><div class="text-muted">Submitted</div><div id="visit-submitted">{{ visit.submitted_at|date:"d M Y, H:i" }}<br><span class="text-muted">by {{ visit.submitted_by.user.get_full_name|default:visit.submitted_by.user.username }}</span></div></div>
+        {% else %}
+          <div class="col-6 col-md-3"><div class="text-muted">Answered</div><div id="visit-progress">{{ answered }} of {{ points|length }}</div></div>
+        {% endif %}
+      {% endif %}
+    </div>
+    {% if ticket %}
+      <div class="mt-2" id="visit-ticket">
+        {% if ticket_link %}<a href="{% url 'om_ticket_detail' project.project_id ticket.pk %}">Ticket #{{ ticket.pk }} raised</a>{% else %}Ticket #{{ ticket.pk }} raised{% endif %}
+        for the No answers.
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+{% if can_start %}
+  <div class="mb-3" id="visit-start">
+    {% if start_block %}
+      <div class="alert alert-secondary small py-2" id="visit-start-blocked">{{ start_block }}</div>
+    {% else %}
+      <form method="post" action="{% url 'om_visit_start' project.project_id slot.pk %}">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-brand w-100" id="visit-start-btn">Start visit</button>
+        <div class="text-muted small mt-1">Starting fixes the checklist for this visit. You then answer every point and submit.</div>
+      </form>
+    {% endif %}
+  </div>
+{% endif %}
+
+{% if points %}
+  <div class="mb-3" id="visit-points">
+    {% for point in points %}
+      <div class="card shadow-sm mb-2" id="point-{{ point.pk }}" data-point="{{ point.pk }}" data-answer="{{ point.answer }}">
+        <div class="card-body small">
+          <div class="d-flex justify-content-between gap-2">
+            <div><span class="text-muted">{{ point.order }}.</span> <span class="fw-semibold">{{ point.text }}</span>{% if point.help_text %}<div class="text-muted">{{ point.help_text }}</div>{% endif %}</div>
+            <div class="text-nowrap">
+              {% if point.answer == 'yes' %}<span class="badge bg-success">Yes</span>{% elif point.answer == 'no' %}<span class="badge bg-danger">No</span>{% elif point.answer == 'na' %}<span class="badge bg-secondary">N/A</span>{% else %}<span class="badge bg-light text-muted border">Not answered</span>{% endif %}
+            </div>
+          </div>
+          {% if point.remark and not can_answer %}<div class="mt-1" style="white-space:pre-line;">{{ point.remark }}</div>{% endif %}
+          {% if point.current_photos %}
+            <div class="d-flex flex-wrap gap-2 mt-1">
+              {% for photo in point.current_photos %}
+                <a href="{% url 'om_visit_photo' project.project_id slot.pk photo.pk %}" target="_blank" rel="noopener" title="{{ photo.file_name }}">
+                  <img src="{% url 'om_visit_photo' project.project_id slot.pk photo.pk %}" alt="{{ photo.file_name }}" loading="lazy" style="width:72px;height:72px;object-fit:cover;" class="rounded border">
+                </a>
+              {% endfor %}
+            </div>
+          {% endif %}
+          {% if point.answered_by and not can_answer %}<div class="text-muted mt-1">{{ point.answered_by.user.get_full_name|default:point.answered_by.user.username }}, {{ point.answered_at|date:"d M, H:i" }}</div>{% endif %}
+
+          {% if can_answer %}
+            <form method="post" action="{% url 'om_visit_answer' project.project_id slot.pk point.pk %}" enctype="multipart/form-data" class="mt-2 border-top pt-2">
+              {% csrf_token %}
+              {% if point.form %}{% for e in point.form.non_field_errors %}<div class="alert alert-danger py-1 px-2 mb-2" data-point-error>{{ e }}</div>{% endfor %}{% for e in point.form.answer.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}{% endif %}
+              <div class="btn-group w-100" role="group" aria-label="Answer">
+                <input type="radio" class="btn-check" name="answer" value="yes" id="a-{{ point.pk }}-yes" autocomplete="off" required {% if point.form %}{% if point.form.answer.value == 'yes' %}checked{% endif %}{% elif point.answer == 'yes' %}checked{% endif %}>
+                <label class="btn btn-outline-success" for="a-{{ point.pk }}-yes">Yes</label>
+                <input type="radio" class="btn-check" name="answer" value="no" id="a-{{ point.pk }}-no" autocomplete="off" {% if point.form %}{% if point.form.answer.value == 'no' %}checked{% endif %}{% elif point.answer == 'no' %}checked{% endif %}>
+                <label class="btn btn-outline-danger" for="a-{{ point.pk }}-no">No</label>
+                <input type="radio" class="btn-check" name="answer" value="na" id="a-{{ point.pk }}-na" autocomplete="off" {% if point.form %}{% if point.form.answer.value == 'na' %}checked{% endif %}{% elif point.answer == 'na' %}checked{% endif %}>
+                <label class="btn btn-outline-secondary" for="a-{{ point.pk }}-na">N/A</label>
+              </div>
+              <label class="form-label mt-2 mb-0" for="r-{{ point.pk }}">Remark <span class="text-muted">(required on No)</span></label>
+              <textarea name="remark" id="r-{{ point.pk }}" rows="2" class="form-control form-control-sm">{% if point.form %}{{ point.form.remark.value|default:'' }}{% else %}{{ point.remark }}{% endif %}</textarea>
+              {% if point.form %}{% for e in point.form.remark.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}{% endif %}
+              <label class="form-label mt-2 mb-0" for="p-{{ point.pk }}">Photos <span class="text-muted">(needed on Yes and No; up to {{ photos_max }}, JPG or PNG{% if point.current_photos %}; new ones replace the {{ point.current_photos|length }} above{% endif %})</span></label>
+              <input type="file" name="photos" id="p-{{ point.pk }}" class="form-control form-control-sm" accept="image/jpeg,image/png" multiple>
+              <button type="submit" class="btn btn-outline-primary btn-sm mt-2">{% if point.answer %}Save change{% else %}Save answer{% endif %}</button>
+            </form>
+          {% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% endif %}
+
+{% if can_answer %}
+  <div class="card shadow-sm mb-3" id="visit-submit">
+    <div class="card-header small fw-semibold">Submit the visit</div>
+    <div class="card-body small">
+      {% for e in submit_form.non_field_errors %}<div class="alert alert-danger py-1 px-2 mb-2" id="visit-submit-error">{{ e }}</div>{% endfor %}
+      {% if answered < points|length %}<p class="text-muted mb-2">{{ points|length }} points, {{ answered }} answered. Every point must be answered before submitting.</p>{% endif %}
+      <form method="post" action="{% url 'om_visit_submit' project.project_id slot.pk %}" enctype="multipart/form-data">
+        {% csrf_token %}
+        <label class="form-label mb-0" for="visit-customer-name">Customer's name <span class="text-muted">(optional)</span></label>
+        <input type="text" name="customer_name" id="visit-customer-name" maxlength="200" class="form-control form-control-sm" value="{{ submit_form.customer_name.value|default:'' }}">
+        <label class="form-label mt-2 mb-0" for="visit-signature">Customer's signature photo <span class="text-muted">(optional, one, JPG or PNG)</span></label>
+        <input type="file" name="signature" id="visit-signature" class="form-control form-control-sm" accept="image/jpeg,image/png">
+        <button type="submit" class="btn btn-brand mt-2 w-100" id="visit-submit-btn">Submit visit</button>
+        <div class="text-muted mt-1">Any No answer raises one ticket for O&amp;M to follow up. A submitted visit cannot be changed.</div>
+      </form>
+    </div>
+  </div>
+{% endif %}
+
+{% if visit.status == 'submitted' %}
+  <div class="card shadow-sm mb-3" id="visit-customer">
+    <div class="card-body small">
+      <div class="text-muted">Customer</div>
+      <div>{{ visit.customer_name|default:"Not recorded" }}</div>
+      {% if signature %}
+        <a href="{% url 'om_visit_photo' project.project_id slot.pk signature.pk %}" target="_blank" rel="noopener" id="visit-signature-link">
+          <img src="{% url 'om_visit_photo' project.project_id slot.pk signature.pk %}" alt="Customer signature" loading="lazy" style="max-width:12rem;max-height:6rem;object-fit:contain;" class="rounded border mt-1">
+        </a>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card shadow-sm mb-3" id="visit-notes">
+    <div class="card-header small fw-semibold">Staff notes</div>
+    <div class="card-body small">
+      {% for n in notes %}
+        <div class="mb-2" data-note><span class="text-muted">{{ n.actor.user.get_full_name|default:n.actor.user.username }} · {{ n.at|date:"d M Y, H:i" }}</span><div style="white-space:pre-line;">{{ n.note }}</div></div>
+      {% empty %}
+        <p class="text-muted mb-2">No notes.</p>
+      {% endfor %}
+      {% if note_form %}
+        <form method="post" action="{% url 'om_visit_note' project.project_id slot.pk %}">
+          {% csrf_token %}
+          {% for e in note_form.non_field_errors %}<div class="alert alert-danger py-1 px-2 mb-2">{{ e }}</div>{% endfor %}
+          <textarea name="note" rows="2" class="form-control form-control-sm" required placeholder="A correction or addition to this visit">{{ note_form.note.value|default:'' }}</textarea>
+          {% for e in note_form.note.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
+          <button type="submit" class="btn btn-outline-secondary btn-sm mt-2">Add note</button>
+        </form>
+      {% endif %}
+    </div>
+  </div>
+{% endif %}
+
+{% include "projects/om/_site_summary.html" with summary_id="visit-site" %}
+{% endblock %}

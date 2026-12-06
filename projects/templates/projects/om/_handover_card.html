@@ -60,9 +60,13 @@
       <p class="mb-2 text-muted" id="handover-card-schedule">No AMC — no maintenance schedule</p>
     {% elif schedule_line %}
       <p class="mb-2" id="handover-card-schedule">
-        Maintenance: {% if schedule_line.lines %}{{ schedule_line.lines }} line{{ schedule_line.lines|pluralize }} · {% if schedule_line.next_due %}next visit {{ schedule_line.next_due|date:"d M" }}{% else %}no visit ahead{% endif %}{% else %}no schedule yet{% endif %}{% if schedule_line.overdue %} · <span class="text-danger fw-semibold">{{ schedule_line.overdue }} overdue</span>{% endif %}
+        Maintenance: {% if schedule_line.lines %}{{ schedule_line.lines }} line{{ schedule_line.lines|pluralize }} · {% if schedule_line.next_due %}next visit {{ schedule_line.next_due|date:"d M" }}{% else %}no visit ahead{% endif %}{% else %}no schedule yet{% endif %}{% if schedule_line.overdue %} · <span class="text-danger fw-semibold">{{ schedule_line.overdue }} overdue</span>{% endif %}{% if schedule_line.assigned %} · <span id="handover-card-schedule-assigned">{{ schedule_line.assigned }} assigned</span>{% endif %}
         · <a href="{% url 'om_site_schedule' project.project_id %}" id="handover-card-schedule-link">Schedule</a>
       </p>
+      {% if schedule_line.site_not_active and schedule_line.future_open %}
+        {# OM-R-B6b (T0, answer 10): Planned + Assigned visits still ahead on a site that is not Active. #}
+        <div class="alert alert-warning py-1 px-2 mb-2" id="handover-card-schedule-not-active">Site is {{ project.status }} — {{ schedule_line.future_open }} planned or assigned visit{{ schedule_line.future_open|pluralize }} still ahead. Cancel or move {{ schedule_line.future_open|pluralize:"it,them" }} on the schedule.</div>
+      {% endif %}
     {% endif %}
 
     {% if not handover_task %}

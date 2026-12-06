@@ -35,6 +35,16 @@ seed data, like Plant Commissioning. The normal seed makes them; `--amc` makes o
 checkout whose sites already exist. `--teardown` also removes the sites' schedule lines,
 visit slots and schedule events.
 
+OM-R-B6b (answer 3): `--confirm-checklist` confirms the company-wide O&M checklist on the
+LOCAL database so the visit walk can start a visit — one 'confirmed' checklist event,
+written as the O&M head "sayan" (the seed PM if that login does not exist) with the note
+"seed_om_equipment_test_sites" as its marker. It does nothing if the checklist is already
+confirmed. Run it only after the walk has seen the "checklist not confirmed" refusal
+(B6b-P3). `--teardown` also removes every visit on the test sites (photos, answer history,
+notes, points, the visit), the photos' storage objects (after the database commit), and
+the confirmation event ONLY if it carries the marker — a checklist someone confirmed by
+hand is left confirmed.
+
 REFUSES TO RUN unless the database host is local (_demo_support.database_is_local) AND the
 database name starts with "solarpms_" (the production database is neither), and while the
 email or WhatsApp master switch is on (the local .env carries live keys).
@@ -61,6 +71,11 @@ AMC_SEED = (
     ('A', 'complimentary', date(2026, 1, 1), date(2027, 12, 31), date(2025, 12, 20)),
     ('B', 'paid', date(2026, 12, 1), date(2027, 11, 30), date(2026, 11, 25)),
 )
+#: OM-R-B6b (answer 3): the note on the seed's checklist confirmation; teardown removes
+#: only the confirmation that carries it.
+CONFIRM_MARKER = 'seed_om_equipment_test_sites'
+#: OM-R-B6b: the local O&M head the confirmation is written as (seed PM if missing).
+CONFIRM_AS_USERNAME = 'sayan'
 #: OM-R-B6a: the obviously fake file location on seeded handovers (answer Q2 (a)).
 PLACEHOLDER_BUCKET = 'seed-placeholder'
 SITES = (
@@ -83,6 +98,9 @@ class Command(BaseCommand):
         parser.add_argument('--ticket-ses', action='store_true',
                             help='OM-R-B3a: only make the two test Site Engineers '
                                  '(idempotent).')
+        parser.add_argument('--confirm-checklist', action='store_true',
+                            help='OM-R-B6b: only confirm the O&M checklist locally, marked '
+                                 'for teardown (idempotent).')
 
     def _refuse_unless_safe(self):
         reasons = []
@@ -113,6 +131,9 @@ class Command(BaseCommand):
         elif options['amc']:
             with transaction.atomic():
                 self._seed_amc()
+        elif options['confirm_checklist']:
+            with transaction.atomic():
+                self._confirm_checklist()
         else:
             self._seed()
 
@@ -167,6 +188,27 @@ class Command(BaseCommand):
                                 template_task__code=ResidentialHandover.TASK_CODE).update(
                 status=Task.DONE, completed_at=timezone.now())
             self.stdout.write(f'  {project.project_id}  {amc_type} AMC {start} to {end}')
+
+    def _confirm_checklist(self):
+        """OM-R-B6b (answer 3): the checklist's single confirmation, as seed data on the
+        local database — the product's confirm writer is a screen action for the O&M head,
+        so the seed writes the row itself, marked with CONFIRM_MARKER so the teardown can
+        tell it from a real confirmation. Left alone if the checklist is already confirmed
+        (the confirmation is one row, company-wide: a partial unique constraint)."""
+        # Lazy import, as above.
+        from projects.models import OMChecklistEvent, OMChecklistPoint
+        existing = OMChecklistEvent.objects.filter(kind=OMChecklistEvent.CONFIRMED).first()
+        if existing is not None:
+            self.stdout.write(f'  checklist already confirmed (event {existing.pk}, note '
+                              f'{existing.note!r}); left as it is')
+            return
+        if not OMChecklistPoint.objects.filter(retired_at__isnull=True).exists():
+            raise CommandError('The checklist has no live point; seed the checklist first.')
+        actor = (User.objects.filter(username=CONFIRM_AS_USERNAME).first()
+                 or User.objects.get(username=SEED_PM_USERNAME)).profile
+        event = OMChecklistEvent.objects.create(kind=OMChecklistEvent.CONFIRMED, actor=actor,
+                                                note=CONFIRM_MARKER)
+        self.stdout.write(f'  checklist confirmed (event {event.pk}) as {actor.user.username}')
 
     def _sites(self):
         # Lazy import, as above.
@@ -232,15 +274,30 @@ class Command(BaseCommand):
             ResidentialHandover, ResidentialScheduleEvent, ResidentialScheduleLine,
             ResidentialTicket, ResidentialTicketEvent, ResidentialTicketPhoto,
             ResidentialVisitSlot, SitePmAssignment,
+            OMChecklistEvent, ResidentialVisit, ResidentialVisitAnswer, ResidentialVisitNote,
+            ResidentialVisitPhoto, ResidentialVisitPoint,
         )
         from projects.om_tickets import discard_unrecorded_ticket_photos
+        from projects.om_visits import discard_unrecorded_visit_photos
         sites = list(self._sites())
         # OM-R-B3a: the walk's ticket photos, read before their rows go so the storage
         # objects can be removed once the deletion has committed (never before: a rolled
         # back teardown must not leave rows pointing at removed files).
         photos = list(ResidentialTicketPhoto.objects.filter(ticket__project__in=sites)
                       .values('bucket', 'path'))
+        # OM-R-B6b: the walk's visit photos, read for the same reason.
+        visit_photos = list(ResidentialVisitPhoto.objects.filter(visit__project__in=sites)
+                            .values('bucket', 'path'))
         with transaction.atomic():
+            # OM-R-B6b: every visit foreign key is PROTECT, and a visit points at the
+            # ticket it raised, so the visits go before the tickets: photos (they name
+            # their answer), answer history, notes, points, then the visits.
+            ResidentialVisitPhoto.objects.filter(visit__project__in=sites).delete()
+            ResidentialVisitAnswer.objects.filter(
+                visit_point__visit__project__in=sites).delete()
+            ResidentialVisitNote.objects.filter(visit__project__in=sites).delete()
+            ResidentialVisitPoint.objects.filter(visit__project__in=sites).delete()
+            ResidentialVisit.objects.filter(project__in=sites).delete()
             # Every ticket foreign key is PROTECT: photos, then events, then tickets.
             ResidentialTicketPhoto.objects.filter(ticket__project__in=sites).delete()
             ResidentialTicketEvent.objects.filter(ticket__project__in=sites).delete()
@@ -249,6 +306,11 @@ class Command(BaseCommand):
             ResidentialScheduleEvent.objects.filter(line__project__in=sites).delete()
             ResidentialVisitSlot.objects.filter(line__project__in=sites).delete()
             ResidentialScheduleLine.objects.filter(project__in=sites).delete()
+            # OM-R-B6b (answer 3): only the seed's own confirmation goes; a checklist
+            # confirmed by a person keeps its confirmation.
+            gone, _ = OMChecklistEvent.objects.filter(kind=OMChecklistEvent.CONFIRMED,
+                                                      note=CONFIRM_MARKER).delete()
+            self.stdout.write(f'  removed {gone} seed checklist confirmation(s)')
             # The seat history change_site_pm() wrote at seed time PROTECTs the site; it is
             # the seed's own row on a test site, removed with the site.
             SitePmAssignment.objects.filter(site__in=sites).delete()
@@ -297,4 +359,6 @@ class Command(BaseCommand):
         # bucket, om-ticket folders, unrecorded paths only) accepts each object.
         removed = discard_unrecorded_ticket_photos(photos)
         self.stdout.write(f'  removed {removed} of {len(photos)} ticket photo objects')
+        removed = discard_unrecorded_visit_photos(visit_photos)
+        self.stdout.write(f'  removed {removed} of {len(visit_photos)} visit photo objects')
         self.stdout.write(self.style.SUCCESS(f'Removed {len(sites)} test sites.'))

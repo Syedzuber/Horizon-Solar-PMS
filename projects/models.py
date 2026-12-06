@@ -9271,8 +9271,20 @@ class ResidentialTicket(models.Model):
         (CATEGORY_OTHER,          'Other'),
     ]
 
+    # OM-R-B6b (answer 5): where the ticket came from. 'visit' tickets are raised by
+    # om_tickets.raise_ticket_from_visit() when a maintenance visit has "No" answers; the
+    # ResidentialVisit that raised one points at it (ResidentialVisit.ticket).
+    SOURCE_MANUAL = 'manual'
+    SOURCE_VISIT  = 'visit'
+    SOURCE_CHOICES = [
+        (SOURCE_MANUAL, 'Raised by staff'),
+        (SOURCE_VISIT,  'From visit'),
+    ]
+
     # PROTECT throughout: an accountability record; projects soft-delete.
     project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name='om_tickets')
+    source = models.CharField(max_length=10, choices=SOURCE_CHOICES,
+                              default=SOURCE_MANUAL)  # 'visit' = raised by a visit's No answers (B6b-P8)
     category = models.CharField(max_length=30, choices=CATEGORY_CHOICES)
     priority = models.CharField(max_length=10, choices=OM_PRIORITY_CHOICES)
     description = models.TextField()  # required; stored stripped
@@ -9329,6 +9341,8 @@ class ResidentialTicket(models.Model):
             models.CheckConstraint(
                 condition=models.Q(priority__in=['high', 'medium', 'low']),
                 name='om_ticket_priority_valid'),
+            models.CheckConstraint(condition=models.Q(source__in=['manual', 'visit']),
+                                   name='om_ticket_source_valid'),
             models.CheckConstraint(condition=~models.Q(description=''),
                                    name='om_ticket_description_required'),
             models.CheckConstraint(condition=models.Q(target_hours__gt=0),
@@ -9404,6 +9418,10 @@ class ResidentialTicketEvent(models.Model):
     `assignee` on assign / reassign events is also what makes a ticket readable to every
     Site Engineer who ever held it (answer 3: "assigned or any previous SE").
 
+    OM-R-B6b (B6b-P9, answer 15): a 'priority' event records a staff priority change with
+    the old and new priority and response due time. `due_kept` is True when the ticket was
+    already attended: its response was measured, so target and due stayed as they were.
+
     WRITTEN BY om_tickets' writers only, in the same transaction as the ticket change;
     append-only.
     """
@@ -9415,6 +9433,7 @@ class ResidentialTicketEvent(models.Model):
     CLOSE    = 'close'
     REOPEN   = 'reopen'
     CANCEL   = 'cancel'
+    PRIORITY = 'priority'
     KIND_CHOICES = [
         (RAISE,    'Raised'),
         (ASSIGN,   'Assigned'),
@@ -9424,6 +9443,7 @@ class ResidentialTicketEvent(models.Model):
         (CLOSE,    'Closed'),
         (REOPEN,   'Reopened'),
         (CANCEL,   'Cancelled'),
+        (PRIORITY, 'Priority changed'),
     ]
 
     ticket = models.ForeignKey(ResidentialTicket, on_delete=models.PROTECT,
@@ -9441,18 +9461,32 @@ class ResidentialTicketEvent(models.Model):
     previous_assignee = models.ForeignKey(
         'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
         related_name='om_ticket_events_unassigned')  # the SE it was taken from (reassign / reopen)
+    old_priority = models.CharField(max_length=10, blank=True, default='')  # 'priority' events only
+    new_priority = models.CharField(max_length=10, blank=True, default='')  # 'priority' events only
+    old_due_at = models.DateTimeField(null=True, blank=True)  # response_due_at before a priority change
+    new_due_at = models.DateTimeField(null=True, blank=True)  # after it; equals old_due_at when due_kept
+    due_kept = models.BooleanField(default=False)  # True = already attended, target and due frozen (answer 15)
 
     class Meta:
         ordering = ['ticket', 'at', 'pk']
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(kind__in=['raise', 'assign', 'reassign', 'start', 'update',
-                                             'close', 'reopen', 'cancel']),
+                                             'close', 'reopen', 'cancel', 'priority']),
                 name='om_ticket_event_kind_valid'),
             models.CheckConstraint(
-                condition=(~models.Q(kind__in=['update', 'close', 'reopen', 'cancel'])
+                condition=(~models.Q(kind__in=['update', 'close', 'reopen', 'cancel',
+                                               'priority'])
                            | ~models.Q(note='')),
                 name='om_ticket_event_note_required'),
+            # B6b-P9: a priority change names both priorities and both due times.
+            models.CheckConstraint(
+                condition=(~models.Q(kind='priority')
+                           | (models.Q(old_priority__in=['high', 'medium', 'low'])
+                              & models.Q(new_priority__in=['high', 'medium', 'low'])
+                              & models.Q(old_due_at__isnull=False)
+                              & models.Q(new_due_at__isnull=False))),
+                name='om_ticket_event_priority_fields'),
             models.CheckConstraint(
                 condition=(~models.Q(kind__in=['assign', 'reassign'])
                            | models.Q(assignee__isnull=False)),
@@ -9744,24 +9778,40 @@ class ResidentialVisitSlot(models.Model):
     schedule line's rule, with the ORIGINAL due date (never changes) and the CURRENT due
     date (moved by a person with a reason, B6a-P8).
 
-    STATUS in B6a: Planned or Cancelled. OM-R-B6b adds Assigned, In progress and Done.
-    Overdue (B6a-P9) is not a status: Planned with current_due before today's IST date.
+    STATUS (OM-R-B6b, B6b-P1): Planned (no Site Engineer) -> Assigned (one SE, not yet
+    started) -> In progress (the SE started the ResidentialVisit) -> Done (submitted), or
+    Cancelled from Planned or Assigned. `assigned_to` names the SE while Assigned, In
+    progress and Done (kept on Done as history) and is empty otherwise; the schedule events
+    keep every SE who ever held the slot. Overdue (B6a-P9, B6b answer 10) is not a status:
+    Planned, Assigned or In progress with current_due before today's IST date.
 
     Cancelled carries WHY as `cancel_kind`: 'user' (a person cancelled it, note required),
     'schedule_changed' (the line's rule changed), 'schedule_ended' (the line was ended) or
     'amc_changed' ("Rebuild from AMC" found it outside the AMC). Only 'amc_changed' slots
     are refilled by a later rebuild (answer Q5).
 
-    WRITTEN BY om_schedules' writers only (save_line, end_line, rebuild_from_amc,
-    move_slot, cancel_slot), under the project row lock, each writing a
-    ResidentialScheduleEvent in the same transaction.
+    WRITTEN BY om_schedules' writers (save_line, end_line, rebuild_from_amc, move_slot,
+    cancel_slot) and om_visits' writers (assign, unassign, start, submit), under the
+    project row lock, each writing a ResidentialScheduleEvent in the same transaction.
     """
-    PLANNED   = 'planned'
-    CANCELLED = 'cancelled'
+    PLANNED     = 'planned'
+    ASSIGNED    = 'assigned'
+    IN_PROGRESS = 'in_progress'
+    DONE        = 'done'
+    CANCELLED   = 'cancelled'
     STATUS_CHOICES = [
-        (PLANNED,   'Planned'),
-        (CANCELLED, 'Cancelled'),
+        (PLANNED,     'Planned'),
+        (ASSIGNED,    'Assigned'),
+        (IN_PROGRESS, 'In progress'),
+        (DONE,        'Done'),
+        (CANCELLED,   'Cancelled'),
     ]
+    #: Still to be done: counted as overdue when past due (B6b answer 10).
+    OPEN_STATUSES = (PLANNED, ASSIGNED, IN_PROGRESS)
+    #: Held by a Site Engineer who may act on the visit (B6b-P2).
+    HELD_STATUSES = (ASSIGNED, IN_PROGRESS)
+    #: May be moved or cancelled, by a person or a plan change (B6b-P1, answer 10).
+    MOVABLE_STATUSES = (PLANNED, ASSIGNED)
 
     CANCEL_USER             = 'user'
     CANCEL_SCHEDULE_CHANGED = 'schedule_changed'
@@ -9788,18 +9838,23 @@ class ResidentialVisitSlot(models.Model):
         'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
         related_name='om_visit_slots_cancelled')  # who pressed (also for the system kinds)
     cancelled_at = models.DateTimeField(null=True, blank=True)
+    assigned_to = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_visit_slots_assigned')  # the SE while Assigned / In progress / Done; else empty
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         ordering = ['line', 'current_due', 'pk']
         constraints = [
-            models.CheckConstraint(condition=models.Q(status__in=['planned', 'cancelled']),
-                                   name='om_visit_slot_status_valid'),
+            models.CheckConstraint(
+                condition=models.Q(status__in=['planned', 'assigned', 'in_progress', 'done',
+                                               'cancelled']),
+                name='om_visit_slot_status_valid'),
             models.CheckConstraint(condition=models.Q(sequence__gte=1),
                                    name='om_visit_slot_sequence_positive'),
-            # Cancelled means why, who and when; Planned means none of them.
+            # Cancelled means why, who and when; every other status means none of them.
             models.CheckConstraint(
-                condition=((models.Q(status='planned') & models.Q(cancel_kind='')
+                condition=((~models.Q(status='cancelled') & models.Q(cancel_kind='')
                             & models.Q(cancel_note='') & models.Q(cancelled_by__isnull=True)
                             & models.Q(cancelled_at__isnull=True))
                            | (models.Q(status='cancelled')
@@ -9816,10 +9871,19 @@ class ResidentialVisitSlot(models.Model):
             models.UniqueConstraint(fields=['line', 'rule_version', 'sequence'],
                                     condition=~models.Q(status='cancelled'),
                                     name='uniq_om_visit_slot_live_sequence'),
+            # B6b-P1 (answer 9): an SE exactly while Assigned, In progress or Done.
+            models.CheckConstraint(
+                condition=((models.Q(status__in=['assigned', 'in_progress', 'done'])
+                            & models.Q(assigned_to__isnull=False))
+                           | (models.Q(status__in=['planned', 'cancelled'])
+                              & models.Q(assigned_to__isnull=True))),
+                name='om_visit_slot_assignee'),
         ]
         indexes = [
             # The Planned visits page and the card read Planned slots by due date.
             models.Index(fields=['status', 'current_due'], name='om_visit_slot_status_due_idx'),
+            # "My O&M work" and the per-slot authority (B6b-P2, P11).
+            models.Index(fields=['assigned_to', 'status'], name='om_visit_slot_assignee_idx'),
         ]
 
     def __str__(self):
@@ -9834,28 +9898,52 @@ class ResidentialScheduleEvent(models.Model):
     """One change to a site's maintenance plan: a line added, its rule changed, ended or
     rebuilt from the AMC (with how many slots were cancelled and made), a slot moved (old
     and new date) or cancelled — who, when and why. The plan's history (answer Q9: no
-    ActivityLog lines). WRITTEN BY om_schedules' writers only, in the same transaction as
-    the change; append-only.
+    ActivityLog lines). OM-R-B6b adds the slot's Site Engineer events: assigned,
+    reassigned, unassigned, visit started and visit done; `assignee` on an assign /
+    reassign event is what lets every SE who ever held the slot read its visit (answer 14),
+    and `previous_assignee` names the SE a reassign, unassign or cancel took it from.
+
+    WRITTEN BY om_schedules' and om_visits' writers only, in the same transaction as the
+    change; append-only.
     """
-    LINE_ADDED     = 'line_added'
-    LINE_CHANGED   = 'line_changed'
-    LINE_ENDED     = 'line_ended'
-    REBUILT        = 'rebuilt'
-    SLOT_MOVED     = 'slot_moved'
-    SLOT_CANCELLED = 'slot_cancelled'
+    LINE_ADDED      = 'line_added'
+    LINE_CHANGED    = 'line_changed'
+    LINE_ENDED      = 'line_ended'
+    REBUILT         = 'rebuilt'
+    SLOT_MOVED      = 'slot_moved'
+    SLOT_CANCELLED  = 'slot_cancelled'
+    SLOT_ASSIGNED   = 'slot_assigned'
+    SLOT_REASSIGNED = 'slot_reassigned'
+    SLOT_UNASSIGNED = 'slot_unassigned'
+    VISIT_STARTED   = 'visit_started'
+    VISIT_DONE      = 'visit_done'
     KIND_CHOICES = [
-        (LINE_ADDED,     'Schedule added'),
-        (LINE_CHANGED,   'Schedule changed'),
-        (LINE_ENDED,     'Schedule ended'),
-        (REBUILT,        'Rebuilt from AMC'),
-        (SLOT_MOVED,     'Visit moved'),
-        (SLOT_CANCELLED, 'Visit cancelled'),
+        (LINE_ADDED,      'Schedule added'),
+        (LINE_CHANGED,    'Schedule changed'),
+        (LINE_ENDED,      'Schedule ended'),
+        (REBUILT,         'Rebuilt from AMC'),
+        (SLOT_MOVED,      'Visit moved'),
+        (SLOT_CANCELLED,  'Visit cancelled'),
+        (SLOT_ASSIGNED,   'Visit assigned'),
+        (SLOT_REASSIGNED, 'Visit reassigned'),
+        (SLOT_UNASSIGNED, 'Visit unassigned'),
+        (VISIT_STARTED,   'Visit started'),
+        (VISIT_DONE,      'Visit done'),
     ]
+    #: The kinds that concern one slot (the slot column is set exactly on these).
+    SLOT_KINDS = (SLOT_MOVED, SLOT_CANCELLED, SLOT_ASSIGNED, SLOT_REASSIGNED, SLOT_UNASSIGNED,
+                  VISIT_STARTED, VISIT_DONE)
 
     line = models.ForeignKey(ResidentialScheduleLine, on_delete=models.PROTECT,
                              related_name='events')
     slot = models.ForeignKey(ResidentialVisitSlot, on_delete=models.PROTECT, null=True,
-                             blank=True, related_name='events')  # set on slot_moved / slot_cancelled
+                             blank=True, related_name='events')  # set exactly on SLOT_KINDS
+    assignee = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_schedule_events_assigned')  # the SE given the slot (assigned / reassigned)
+    previous_assignee = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_schedule_events_unassigned')  # the SE it was taken from (reassign / unassign / cancel)
     kind = models.CharField(max_length=20, choices=KIND_CHOICES)
     old_interval = models.PositiveSmallIntegerField(null=True, blank=True)  # line_changed
     new_interval = models.PositiveSmallIntegerField(null=True, blank=True)  # line_added / line_changed
@@ -9875,14 +9963,32 @@ class ResidentialScheduleEvent(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(kind__in=['line_added', 'line_changed', 'line_ended',
-                                             'rebuilt', 'slot_moved', 'slot_cancelled']),
+                                             'rebuilt', 'slot_moved', 'slot_cancelled',
+                                             'slot_assigned', 'slot_reassigned',
+                                             'slot_unassigned', 'visit_started',
+                                             'visit_done']),
                 name='om_schedule_event_kind_valid'),
             models.CheckConstraint(
-                condition=((models.Q(kind__in=['slot_moved', 'slot_cancelled'])
+                condition=((models.Q(kind__in=['slot_moved', 'slot_cancelled', 'slot_assigned',
+                                               'slot_reassigned', 'slot_unassigned',
+                                               'visit_started', 'visit_done'])
                             & models.Q(slot__isnull=False))
-                           | (~models.Q(kind__in=['slot_moved', 'slot_cancelled'])
+                           | (~models.Q(kind__in=['slot_moved', 'slot_cancelled',
+                                                  'slot_assigned', 'slot_reassigned',
+                                                  'slot_unassigned', 'visit_started',
+                                                  'visit_done'])
                               & models.Q(slot__isnull=True))),
                 name='om_schedule_event_slot'),
+            # B6b-P1: an assignment names who got the slot; a reassign or unassign names
+            # who lost it.
+            models.CheckConstraint(
+                condition=(~models.Q(kind__in=['slot_assigned', 'slot_reassigned'])
+                           | models.Q(assignee__isnull=False)),
+                name='om_schedule_event_assignee_required'),
+            models.CheckConstraint(
+                condition=(~models.Q(kind__in=['slot_reassigned', 'slot_unassigned'])
+                           | models.Q(previous_assignee__isnull=False)),
+                name='om_schedule_event_previous_required'),
             models.CheckConstraint(
                 condition=(~models.Q(kind__in=['line_ended', 'slot_moved', 'slot_cancelled'])
                            | ~models.Q(reason='')),
@@ -9895,6 +10001,230 @@ class ResidentialScheduleEvent(models.Model):
 
     def __str__(self):
         return f"line {self.line_id} {self.kind}"
+
+
+# ---------------------------------------------------------------------------
+# O&M Residential maintenance visits — OM-R-B6b (RR-4, RR-8; B6b-P1 to B6b-P12 as amended
+# by the pre-flight answers of 6 Dec 2026). A Site Engineer assigned to a visit slot
+# starts the visit, answers every snapshotted checklist point (photo on Yes / No, remark
+# on No) and submits; any No raises one ticket. Written by om_visits' writers only.
+# ---------------------------------------------------------------------------
+
+class ResidentialVisit(models.Model):
+    """One maintenance visit carried out against one ResidentialVisitSlot (B6b-P4 to P7).
+
+    MADE WHEN THE ASSIGNED SE STARTS IT: the active checklist points are snapshotted into
+    ResidentialVisitPoint rows then, so a point retired or added later never changes a
+    started visit (B6b-P4). `visit_date` is the IST day of the start; there is no limit of
+    one visit per site per day.
+
+    SUBMITTED ONCE (B6b-P7): every snapshotted point answered, the slot Done, and — when
+    any answer is No — one ticket raised (`ticket`, B6b-P8). There is no reopen in v1:
+    corrections are staff notes (ResidentialVisitNote). `done_late_days` is the IST submit
+    day minus the slot's current due date when positive, else 0 (answer 16).
+
+    The Site Engineer's authority comes from the slot's assignment and grants no view of
+    the site (RR-4, permissions.user_can_act_on_om_visit). WRITTEN BY om_visits' writers
+    only (start, submit), each in the transaction that also moves the slot.
+    """
+    IN_PROGRESS = 'in_progress'
+    SUBMITTED   = 'submitted'
+    STATUS_CHOICES = [
+        (IN_PROGRESS, 'In progress'),
+        (SUBMITTED,   'Submitted'),
+    ]
+
+    # PROTECT throughout: an accountability record; projects soft-delete.
+    slot = models.OneToOneField(ResidentialVisitSlot, on_delete=models.PROTECT,
+                                related_name='visit')
+    project = models.ForeignKey(Project, on_delete=models.PROTECT,
+                                related_name='om_visits')  # = slot.line.project, set by the start writer
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=IN_PROGRESS)
+    started_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                                   related_name='om_visits_started')
+    started_at = models.DateTimeField(default=timezone.now)
+    visit_date = models.DateField()  # IST day of started_at (B6b-P4)
+    submitted_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_visits_submitted')
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    customer_name = models.CharField(max_length=200, blank=True, default='')  # optional, on submit (B6b-P6)
+    done_late_days = models.PositiveIntegerField(default=0)  # submit day - slot's current due, when > 0
+    ticket = models.OneToOneField(
+        'ResidentialTicket', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='from_visit')  # the one ticket its No answers raised (B6b-P8)
+
+    class Meta:
+        ordering = ['-started_at', '-pk']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(status__in=['in_progress', 'submitted']),
+                                   name='om_visit_status_valid'),
+            # Submitted is who and when together, never before the start; in progress has
+            # neither, and no ticket or lateness yet.
+            models.CheckConstraint(
+                condition=((models.Q(status='in_progress') & models.Q(submitted_at__isnull=True)
+                            & models.Q(submitted_by__isnull=True) & models.Q(ticket__isnull=True)
+                            & models.Q(done_late_days=0))
+                           | (models.Q(status='submitted') & models.Q(submitted_at__isnull=False)
+                              & models.Q(submitted_by__isnull=False)
+                              & models.Q(submitted_at__gte=models.F('started_at')))),
+                name='om_visit_submit_fields'),
+        ]
+
+    def __str__(self):
+        return f"visit {self.pk} slot {self.slot_id} ({self.status})"
+
+
+class ResidentialVisitPoint(models.Model):
+    """One checklist point as snapshotted into a visit at its start (B6b-P4), and the
+    visit's current answer to it (B6b-P5): Yes / No / N/A, the remark (required on No),
+    who answered last and when. Blank answer = not answered yet; a visit is submitted only
+    when none is blank (the writer's cross-row rule). Every save is also kept in
+    ResidentialVisitAnswer, so a changed answer keeps its earlier versions.
+
+    WRITTEN BY om_visits.start_visit() (the snapshot) and save_answer() only.
+    """
+    YES = 'yes'
+    NO  = 'no'
+    NA  = 'na'
+    ANSWER_CHOICES = [
+        (YES, 'Yes'),
+        (NO,  'No'),
+        (NA,  'N/A'),
+    ]
+
+    visit = models.ForeignKey(ResidentialVisit, on_delete=models.PROTECT, related_name='points')
+    point = models.ForeignKey(OMChecklistPoint, on_delete=models.PROTECT,
+                              related_name='visit_points')
+    text = models.CharField(max_length=300)  # the point's text at the start (snapshot)
+    help_text = models.CharField(max_length=300, blank=True, default='')  # its hint at the start (snapshot)
+    order = models.PositiveIntegerField()  # its list position at the start (snapshot)
+    answer = models.CharField(max_length=3, choices=ANSWER_CHOICES, blank=True,
+                              default='')  # '' = not answered yet
+    remark = models.TextField(blank=True, default='')  # required on No
+    answered_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='om_visit_points_answered')  # the latest answer's SE (reassign keeps answers)
+    answered_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['visit', 'order', 'pk']
+        constraints = [
+            models.UniqueConstraint(fields=['visit', 'point'], name='uniq_om_visit_point'),
+            models.CheckConstraint(condition=models.Q(answer__in=['', 'yes', 'no', 'na']),
+                                   name='om_visit_point_answer_valid'),
+            models.CheckConstraint(condition=~models.Q(answer='no') | ~models.Q(remark=''),
+                                   name='om_visit_point_remark_on_no'),
+            models.CheckConstraint(condition=~models.Q(text=''),
+                                   name='om_visit_point_text_required'),
+            # Answered is the answer, who and when together.
+            models.CheckConstraint(
+                condition=((models.Q(answer='') & models.Q(answered_by__isnull=True)
+                            & models.Q(answered_at__isnull=True))
+                           | (~models.Q(answer='') & models.Q(answered_by__isnull=False)
+                              & models.Q(answered_at__isnull=False))),
+                name='om_visit_point_answered_fields'),
+        ]
+
+    def __str__(self):
+        return f"visit {self.visit_id} point {self.point_id}: {self.answer or '-'}"
+
+
+class ResidentialVisitAnswer(models.Model):
+    """One save of an answer to a visit point (B6b-P5): the answer, remark, who and when.
+    The point row holds the latest; these rows keep every version. Photos added by a save
+    point at it (ResidentialVisitPhoto.answer). WRITTEN BY om_visits.save_answer() only;
+    append-only."""
+    visit_point = models.ForeignKey(ResidentialVisitPoint, on_delete=models.PROTECT,
+                                    related_name='history')
+    answer = models.CharField(max_length=3, choices=ResidentialVisitPoint.ANSWER_CHOICES)
+    remark = models.TextField(blank=True, default='')
+    answered_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                                    related_name='om_visit_answers_made')
+    answered_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['visit_point', 'answered_at', 'pk']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(answer__in=['yes', 'no', 'na']),
+                                   name='om_visit_answer_valid'),
+            models.CheckConstraint(condition=~models.Q(answer='no') | ~models.Q(remark=''),
+                                   name='om_visit_answer_remark_on_no'),
+        ]
+
+    def __str__(self):
+        return f"visit point {self.visit_point_id} {self.answer}"
+
+
+class ResidentialVisitPhoto(models.Model):
+    """A photo on a visit: one of a point's photos (at most 3 current, B6b-P5), or the
+    customer's signature (no point, B6b-P6). Private: the bills bucket under
+    <site>/om-visit/<uuid>.<ext>, stored as the CHECKED type, opened by om_visits'
+    visit_photo, which signs a link at the click. No URL is stored.
+
+    A save with new photos REPLACES the point's current set (answer 11): the earlier ones
+    get `replaced_at` and stay as history with the answer they came with.
+
+    WRITTEN BY om_visits' writers only (save_answer, submit_visit).
+    """
+    visit = models.ForeignKey(ResidentialVisit, on_delete=models.PROTECT, related_name='photos')
+    visit_point = models.ForeignKey(
+        ResidentialVisitPoint, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='photos')  # NULL = the customer's signature
+    answer = models.ForeignKey(
+        ResidentialVisitAnswer, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='photos')  # the save that added it; NULL on the signature
+    file_name = models.CharField(max_length=255)  # original filename, as uploaded
+    bucket = models.CharField(max_length=100)  # the bills bucket at write time
+    path = models.CharField(max_length=500)  # <project_id>/om-visit/<uuid4>.<ext>
+    content_type = models.CharField(max_length=20)  # the CHECKED type: image/jpeg or image/png
+    size_kb = models.PositiveIntegerField()
+    uploaded_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                                    related_name='om_visit_photos_uploaded')
+    uploaded_at = models.DateTimeField(default=timezone.now)
+    replaced_at = models.DateTimeField(null=True, blank=True)  # NULL = current; set when a later save replaced it
+
+    class Meta:
+        ordering = ['visit', 'pk']
+        constraints = [
+            models.UniqueConstraint(fields=['bucket', 'path'], name='uniq_om_visit_photo_object'),
+            models.CheckConstraint(
+                condition=models.Q(content_type__in=['image/jpeg', 'image/png']),
+                name='om_visit_photo_type'),
+            models.CheckConstraint(
+                condition=(~models.Q(bucket='') & ~models.Q(path='') & ~models.Q(file_name='')),
+                name='om_visit_photo_location'),
+            # A point's photo comes with the save that added it; the signature with none.
+            models.CheckConstraint(
+                condition=((models.Q(visit_point__isnull=True) & models.Q(answer__isnull=True))
+                           | (models.Q(visit_point__isnull=False)
+                              & models.Q(answer__isnull=False))),
+                name='om_visit_photo_point_answer'),
+        ]
+
+    def __str__(self):
+        return f"visit {self.visit_id} photo {self.file_name}"
+
+
+class ResidentialVisitNote(models.Model):
+    """A staff note on a submitted visit (B6b-P7): the way to correct or add to a visit,
+    since a submitted visit is never reopened in v1. The O&M head and role Admin
+    (permissions.user_can_note_om_visit). WRITTEN BY om_visits.add_visit_note() only;
+    append-only."""
+    visit = models.ForeignKey(ResidentialVisit, on_delete=models.PROTECT, related_name='notes')
+    note = models.TextField()
+    actor = models.ForeignKey('UserProfile', on_delete=models.PROTECT,
+                              related_name='om_visit_notes_made')
+    at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['visit', 'at', 'pk']
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(note=''), name='om_visit_note_required'),
+        ]
+
+    def __str__(self):
+        return f"visit {self.visit_id} note {self.pk}"
 
 
 class QaqcVisit(models.Model):

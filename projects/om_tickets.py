@@ -18,10 +18,16 @@ from any unfinished state. Every change writes a ResidentialTicketEvent.
 
 THE ONLY WRITERS of ResidentialTicket, ResidentialTicketEvent, ResidentialTicketPhoto and
 OMPriorityTarget (after the seed): raise_ticket, assign_ticket, start_ticket,
-add_ticket_update, close_ticket, reopen_ticket, cancel_ticket and save_targets. Each
-locks its row, re-asks its permission helper under the lock, refuses when the ticket's
-status is not the one the person saw (`expected_status`), applies a conditional update and
-writes the event in the same transaction.
+add_ticket_update, close_ticket, reopen_ticket, cancel_ticket, change_ticket_priority,
+save_targets and raise_ticket_from_visit. Each locks its row, re-asks its permission
+helper under the lock, refuses when the ticket's status is not the one the person saw
+(`expected_status`), applies a conditional update and writes the event in the same
+transaction.
+
+OM-R-B6b. raise_ticket_from_visit() is the SYSTEM writer a submitted maintenance visit
+calls for its No answers (B6b-P8): it does not ask raise_ticket's staff gate, which stays
+as it was — the visit's submit writer has already asked user_can_act_on_om_visit under the
+project lock. change_ticket_priority() is the staff priority change (B6b-P9, answer 15).
 
 PHOTOS (B3a-P8, answers 11-12): the QA/QC visit photo check (jpg / jpeg / png, 20 MB,
 MIME matching the extension) PLUS the challan documents' first-bytes check, stored under
@@ -55,17 +61,19 @@ from .delivery_storage import DeliveryStorageError, validate_dc_document
 from .design_storage import _client, build_design_path
 from .forms import (
     OMPriorityTargetsForm, ResidentialTicketAssignForm, ResidentialTicketCancelForm,
-    ResidentialTicketCloseForm, ResidentialTicketRaiseForm, ResidentialTicketReopenForm,
-    ResidentialTicketStartForm, ResidentialTicketUpdateForm,
+    ResidentialTicketCloseForm, ResidentialTicketPriorityForm, ResidentialTicketRaiseForm,
+    ResidentialTicketReopenForm, ResidentialTicketStartForm, ResidentialTicketUpdateForm,
 )
 from .models import (
-    OMPriorityTarget, Project, ResidentialEquipment, ResidentialHandover, ResidentialTicket,
-    ResidentialTicketEvent, ResidentialTicketPhoto, UserProfile,
+    OM_PRIORITY_CHOICES, OM_PRIORITY_MEDIUM, OMPriorityTarget, Project, ResidentialEquipment,
+    ResidentialHandover, ResidentialTicket, ResidentialTicketEvent, ResidentialTicketPhoto,
+    ResidentialVisit, UserProfile,
 )
 from .om_equipment import warranty_start
 from .permissions import (
     om_residential_candidate, om_ticket_holder_ok, user_can_assign_om_ticket,
-    user_can_cancel_om_ticket, user_can_close_om_ticket, user_can_edit_om_targets,
+    user_can_cancel_om_ticket, user_can_change_ticket_priority, user_can_close_om_ticket,
+    user_can_edit_om_targets, user_can_read_om_visit,
     user_can_raise_om_ticket, user_can_read_om_ticket, user_can_reopen_om_ticket,
     user_can_start_om_ticket, user_can_update_om_ticket, user_can_view_my_om_tickets,
     user_can_view_om_site_tickets, user_can_view_om_ticket_queue, user_can_view_project,
@@ -271,6 +279,85 @@ def raise_ticket(project, user, cleaned, stored_photos):
             response_due_at=now + timedelta(hours=target.hours), status=T.OPEN)
         event = _event(ticket, EV.RAISE, '', T.OPEN, profile, now)
         _write_photos(ticket, event, stored_photos, profile)
+        return ticket
+
+
+def raise_ticket_from_visit(locked_project, visit, profile, no_points, visit_path, now):
+    """Raise the ONE ticket for a maintenance visit's No answers (OM-R-B6b, B6b-P8, answers
+    5-7). A system writer: called only by om_visits.submit_visit(), inside its transaction,
+    which holds the project row lock and has already asked user_can_act_on_om_visit for
+    `profile` (the submitting Site Engineer). raise_ticket's staff gate is not asked and
+    not weakened; and the O&M candidate rule is skipped on purpose (answer 7): an In
+    progress visit may be submitted after the site left Active, and the fault it found
+    must still be followed up.
+
+    The ticket: category Other, priority Medium with Medium's target snapshot as usual,
+    Open (unassigned), source 'visit', raised_by the SE (who gains no ticket right from
+    it: user_can_cancel_om_ticket skips the raiser term for visit tickets, answer 4),
+    reported on the visit date, the customer name from the submit as contact. The
+    description lists each No point with its remark and the visit's address.
+
+    `no_points` is [(point text, remark)] in checklist order; `visit_path` the visit
+    page's path. Raises TicketRefused when Medium has no target row (then the submit rolls
+    back). Returns the ticket."""
+    target = OMPriorityTarget.objects.filter(priority=OM_PRIORITY_MEDIUM).first()
+    if target is None:
+        raise TicketRefused('The Medium priority has no response target set, so the ticket '
+                            'for the No answers cannot be raised. Ask the O&M head or the '
+                            'Admin to set one. Nothing was saved.')
+    slot = visit.slot
+    lines = [f'Raised from the {slot.line.visit_type.name} visit due '
+             f'{slot.current_due:%d %b %Y}, done on {visit.visit_date:%d %b %Y}.', '',
+             f'{len(no_points)} point{"s" if len(no_points) != 1 else ""} answered No:']
+    lines += [f'{n}. {text} — {remark}' for n, (text, remark) in enumerate(no_points, start=1)]
+    lines += ['', f'Visit: {visit_path}']
+    ticket = T.objects.create(
+        project=locked_project, source=T.SOURCE_VISIT, category=T.CATEGORY_OTHER,
+        priority=OM_PRIORITY_MEDIUM, description='\n'.join(lines),
+        customer_contact_name=visit.customer_name, reported_on=visit.visit_date,
+        raised_on=timezone.localdate(now), raised_by=profile, raised_at=now,
+        target_hours=target.hours, response_due_at=now + timedelta(hours=target.hours),
+        status=T.OPEN)
+    _event(ticket, EV.RAISE, '', T.OPEN, profile, now)
+    return ticket
+
+
+def change_ticket_priority(project, user, ticket_pk, expected_status, priority, note):
+    """Change an unfinished ticket's priority with a note (OM-R-B6b, B6b-P9 as changed by
+    answer 15). The status does not change.
+
+    Before the ticket is attended, the response is re-timed: target_hours becomes the new
+    priority's current OMPriorityTarget and response_due_at = raised_at + that target —
+    which may already be past (then the ticket shows overdue at once). After it is
+    attended the response was already measured: target, due and the late result stay
+    frozen, and the event says so (due_kept). The event records old and new priority and
+    due either way."""
+    with transaction.atomic():
+        ticket = _lock_ticket(project, ticket_pk)
+        # B6b-P9: O&M ticket staff on an unfinished ticket; see user_can_change_ticket_priority.
+        if not user_can_change_ticket_priority(user, ticket):
+            raise TicketRefused("You cannot change this ticket's priority.")
+        _check_expected(ticket, expected_status)
+        if priority not in dict(OM_PRIORITY_CHOICES):
+            raise TicketRefused('Choose High, Medium or Low.')
+        if priority == ticket.priority:
+            raise TicketRefused(f'The ticket is already {ticket.get_priority_display()}.')
+        old_priority, old_due = ticket.priority, ticket.response_due_at
+        fields = {'priority': priority}
+        due_kept = ticket.attended_at is not None
+        if not due_kept:
+            target = OMPriorityTarget.objects.filter(priority=priority).first()
+            if target is None:
+                raise TicketRefused('This priority has no response target set. Ask the O&M '
+                                    'head or the Admin to set one.')
+            fields.update(target_hours=target.hours,
+                          response_due_at=ticket.raised_at + timedelta(hours=target.hours))
+        _conditional_update(ticket, ticket.status, **fields)
+        EV.objects.create(ticket=ticket, kind=EV.PRIORITY, from_status=ticket.status,
+                          to_status=ticket.status, actor=user.profile, at=timezone.now(),
+                          note=note, old_priority=old_priority, new_priority=priority,
+                          old_due_at=old_due, new_due_at=ticket.response_due_at,
+                          due_kept=due_kept)
         return ticket
 
 
@@ -645,6 +732,7 @@ def _detail_context(request, project, ticket, *, bound=None, action_errors=None)
         'close':  user_can_close_om_ticket(user, ticket),
         'reopen': user_can_reopen_om_ticket(user, ticket),
         'cancel': user_can_cancel_om_ticket(user, ticket),
+        'priority': user_can_change_ticket_priority(user, ticket),
     }
     initial = {'expected_status': ticket.status}
     forms = {
@@ -654,11 +742,21 @@ def _detail_context(request, project, ticket, *, bound=None, action_errors=None)
         'close':  ResidentialTicketCloseForm(initial=initial),
         'reopen': ResidentialTicketReopenForm(initial=initial),
         'cancel': ResidentialTicketCancelForm(initial=initial),
+        'priority': ResidentialTicketPriorityForm(initial=initial),
     }
     if bound is not None:
         name, form = bound
         forms[name] = form
+    # OM-R-B6b: a ticket raised by a visit links back to it, for whoever may read the
+    # visit (one query, visit tickets only).
+    from_visit = None
+    if ticket.source == T.SOURCE_VISIT:
+        from_visit = (ResidentialVisit.objects.select_related('slot__line__visit_type')
+                      .filter(ticket=ticket).first())
+        if from_visit is not None and not user_can_read_om_visit(user, from_visit.slot, project):
+            from_visit = None
     return {
+        'from_visit':     from_visit,
         'project':        project,
         'ticket':         ticket,
         'events':         events,
@@ -703,6 +801,8 @@ _ACTIONS = {
                'You cannot reopen this ticket.', None),
     'cancel': (ResidentialTicketCancelForm, user_can_cancel_om_ticket,
                'You cannot cancel this ticket.', None),
+    'priority': (ResidentialTicketPriorityForm, user_can_change_ticket_priority,
+                 "You cannot change this ticket's priority.", None),
 }
 
 _DONE = {
@@ -712,6 +812,7 @@ _DONE = {
     'close':  'Ticket closed.',
     'reopen': 'Ticket reopened.',
     'cancel': 'Ticket cancelled.',
+    'priority': 'Priority changed.',
 }
 
 
@@ -751,6 +852,9 @@ def _run_action(request, project_id, ticket_pk, action):
             reopen_ticket(project, request.user, ticket.pk, expected, data['reason'])
         elif action == 'cancel':
             cancel_ticket(project, request.user, ticket.pk, expected, data['note'])
+        elif action == 'priority':
+            change_ticket_priority(project, request.user, ticket.pk, expected,
+                                   data['priority'], data['note'])
     except TicketRefused as exc:
         discard_unrecorded_ticket_photos(stored)
         if str(exc):
@@ -814,6 +918,15 @@ def ticket_cancel(request, project_id, ticket_pk):
     """Cancel a ticket raised in error, with a note (B3a-P5). POST only. Access:
     user_can_cancel_om_ticket — its raiser, the O&M head or role Admin."""
     return _run_action(request, project_id, ticket_pk, 'cancel')
+
+
+@login_required
+@require_POST
+def ticket_priority(request, project_id, ticket_pk):
+    """Change the ticket's priority with a note (OM-R-B6b, B6b-P9, answer 15). POST only.
+    Access: user_can_change_ticket_priority — O&M ticket staff (the O&M head, the site's PM
+    or a coordinator, Admin) on an unfinished ticket."""
+    return _run_action(request, project_id, ticket_pk, 'priority')
 
 
 @login_required

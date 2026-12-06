@@ -9,7 +9,12 @@
    schedule line, no table; overdue visits first, then the next upcoming_shown, the rest
    and the cancelled ones folded into <details> (no script). The "Plan out of date with the
    AMC" banner is computed on read (om_schedules.rebuild_plan); nothing changes until
-   "Rebuild from AMC" is pressed (B6a-P7).{% endcomment %}
+   "Rebuild from AMC" is pressed (B6a-P7).
+   OM-R-B6b (T0, answers 8 and 10): on a site that is not Active a banner counts the
+   Planned and Assigned visits still ahead ("cancel or move them"); Add schedule, Change
+   schedule and Rebuild are not drawn there (the writers refuse them too). Each slot shows
+   its Site Engineer and visit link; Done visits fold into their own <details>; the history
+   names the SE an assign / reassign / unassign / start / done event concerns.{% endcomment %}
 <div class="mb-3">
   <a href="{% url 'project_overview' project.project_id %}#handover-card" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
 </div>
@@ -29,11 +34,19 @@
   {% endif %}
 </div></div>
 
+{% if not_active_open %}
+  <div class="alert alert-warning small" id="schedule-site-not-active">
+    Site is {{ project.status }} — {{ not_active_open }} planned or assigned visit{{ not_active_open|pluralize }} still ahead. Cancel or move {{ not_active_open|pluralize:"it,them" }}.
+  </div>
+{% endif %}
+
 {% if out_of_date %}
   <div class="alert alert-warning small" id="plan-out-of-date">
     <div class="fw-semibold mb-1">Plan out of date with the AMC — review</div>
     <ul class="mb-2">{% for cause in out_of_date %}<li>{{ cause }}</li>{% endfor %}</ul>
-    {% if can_manage %}
+    {% if can_manage and not site_active %}
+      <div class="text-muted" id="schedule-rebuild-not-active">Site is {{ project.status }} — the plan can only be rebuilt on an Active site.</div>
+    {% elif can_manage %}
       <form method="post" action="{% url 'om_schedule_rebuild' project.project_id %}" class="d-inline">
         {% csrf_token %}
         <button type="submit" class="btn btn-warning btn-sm" id="schedule-rebuild-btn">Rebuild from AMC</button>
@@ -66,6 +79,12 @@
         <details class="mb-2" data-more>
           <summary class="text-muted">{{ line.upcoming_more|length }} more upcoming visit{{ line.upcoming_more|length|pluralize }}</summary>
           <div class="list-group mt-1">{% for slot in line.upcoming_more %}{% include "projects/om/_schedule_slot.html" %}{% endfor %}</div>
+        </details>
+      {% endif %}
+      {% if line.done_slots %}
+        <details class="mb-2" data-done>
+          <summary class="text-muted">{{ line.done_slots|length }} done visit{{ line.done_slots|length|pluralize }}</summary>
+          <div class="list-group mt-1">{% for slot in line.done_slots %}{% include "projects/om/_schedule_slot.html" %}{% endfor %}</div>
         </details>
       {% endif %}
       {% if line.cancelled_slots %}
@@ -161,8 +180,9 @@
       {% for e in events %}
         <li class="mb-1">
           {{ e.at|date:"d M Y, H:i" }} · {{ e.actor.user.get_full_name|default:e.actor.user.username }} · <span class="fw-semibold">{{ e.get_kind_display }}</span> ({{ e.line.visit_type.name }})
-          {% if e.kind == 'slot_moved' %}{{ e.old_date|date:"d M Y" }} → {{ e.new_date|date:"d M Y" }}{% elif e.kind == 'slot_cancelled' %}{{ e.old_date|date:"d M Y" }}{% endif %}
+          {% if e.kind == 'slot_moved' %}{{ e.old_date|date:"d M Y" }} → {{ e.new_date|date:"d M Y" }}{% elif e.kind == 'slot_cancelled' %}{{ e.old_date|date:"d M Y" }}{% elif e.slot_id %}visit due {{ e.slot.current_due|date:"d M Y" }}{% endif %}
           {% if e.kind == 'line_added' or e.kind == 'line_changed' %}every {{ e.new_interval }} mo from {{ e.new_first_due|date:"d M Y" }}{% if e.kind == 'line_changed' %} (was every {{ e.old_interval }} mo from {{ e.old_first_due|date:"d M Y" }}){% endif %}{% endif %}
+          {% if e.assignee_id %}· {{ e.assignee.user.get_full_name|default:e.assignee.user.username }}{% endif %}{% if e.previous_assignee_id %} (was {{ e.previous_assignee.user.get_full_name|default:e.previous_assignee.user.username }}){% endif %}
           {% if e.slots_created or e.slots_cancelled %} · {{ e.slots_created }} planned, {{ e.slots_cancelled }} cancelled{% endif %}
           {% if e.reason %} — {{ e.reason }}{% endif %}
         </li>

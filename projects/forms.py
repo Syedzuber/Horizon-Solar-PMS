@@ -12,7 +12,7 @@ from .models import UserProfile, Project, ProjectPhase, Task, Vendor, VendorCate
 from .models import ActivityLog, BOQFormulaRule, BOQItem, DesignSettings, log_activity
 from .models import ResidentialEquipment, ResidentialHandover
 from .models import OM_PRIORITY_CHOICES, ResidentialTicket
-from .models import OMVisitType
+from .models import OMVisitType, ResidentialVisitPoint, ResidentialVisitSlot
 # B-3a: the configured-ACCB catalogue code is locked on every catalogue form.
 from .accb import ACCB_CONFIGURED_CODE, ACCB_CATALOGUE_LOCKED_MESSAGE
 from .units import UNIT_CHOICES, canonical_unit
@@ -2262,6 +2262,18 @@ class ResidentialTicketCancelForm(_ExpectedStatusMixin):
         return _required_text(self, 'note', 'Say why the ticket is being cancelled.')
 
 
+class ResidentialTicketPriorityForm(_ExpectedStatusMixin):
+    """Change the priority (OM-R-B6b, B6b-P9): the new priority and a required note. The
+    writer refuses the same priority and decides whether the due time moves (answer 15)."""
+    priority = forms.ChoiceField(label='New priority', choices=OM_PRIORITY_CHOICES)
+    note = forms.CharField(
+        label='Why', widget=forms.Textarea,
+        error_messages={'required': 'Say why the priority is changing.'})
+
+    def clean_note(self):
+        return _required_text(self, 'note', 'Say why the priority is changing.')
+
+
 class OMPriorityTargetsForm(forms.Form):
     """The three response targets in whole hours (B3a-P3), 1 to OM_TARGET_HOURS_MAX."""
     def __init__(self, *args, targets=(), **kwargs):
@@ -2384,3 +2396,79 @@ class ResidentialVisitSlotCancelForm(forms.Form):
 
     def clean_note(self):
         return _required_text(self, 'note', 'Say why the visit is being cancelled.')
+
+
+# ---------------------------------------------------------------------------
+# O&M Residential maintenance visits (OM-R-B6b). Shape only; who may act, the slot's
+# status, the site's status and the checklist are om_visits' writers' rules, re-checked
+# under their locks.
+# ---------------------------------------------------------------------------
+
+class _SlotActionForm(forms.Form):
+    """The slot status the person saw (a stale page is refused, not overwritten) and the
+    page to go back to: the Planned visits page (with its tab and filter) or the site's
+    schedule. Only these fixed values are accepted, so the redirect can go nowhere else."""
+    expected_status = forms.ChoiceField(choices=ResidentialVisitSlot.STATUS_CHOICES,
+                                        widget=forms.HiddenInput)
+    back = forms.ChoiceField(choices=[('site', 'site'), ('planned', 'planned'),
+                                      ('visit', 'visit')],
+                             required=False, widget=forms.HiddenInput)
+    tab = forms.ChoiceField(choices=[('overdue', ''), ('this_month', ''), ('next_month', ''),
+                                     ('upcoming', '')],
+                            required=False, widget=forms.HiddenInput)
+    unassigned = forms.BooleanField(required=False, widget=forms.HiddenInput)
+
+
+class ResidentialVisitAssignForm(_SlotActionForm):
+    """Assign or reassign a slot to one active Site Engineer (B6b-P1)."""
+    assignee = forms.ModelChoiceField(label='Site Engineer', queryset=UserProfile.objects.none(),
+                                      empty_label='Choose a Site Engineer',
+                                      error_messages={'required': 'Choose a Site Engineer.'})
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # permissions.om_ticket_assignees_q: active Site Engineers only (B6b-P1, the
+        # ticket holder rule); the assign writer asks om_ticket_holder_ok() again.
+        self.fields['assignee'].queryset = UserProfile.objects.filter(om_ticket_assignees_q())
+
+
+class ResidentialVisitUnassignForm(_SlotActionForm):
+    """Unassign an Assigned slot, back to Planned (B6b-P1; not once started)."""
+
+
+class ResidentialVisitAnswerForm(forms.Form):
+    """Answer one visit point (B6b-P5): Yes / No / N/A and a remark, required on No.
+    Photos (up to 3; at least one on Yes or No unless the point already has some) are the
+    screen's and the writer's."""
+    answer = forms.ChoiceField(label='Answer', choices=ResidentialVisitPoint.ANSWER_CHOICES,
+                               widget=forms.RadioSelect,
+                               error_messages={'required': 'Choose Yes, No or N/A.'})
+    remark = forms.CharField(label='Remark', widget=forms.Textarea, required=False)
+
+    def clean_remark(self):
+        return (self.cleaned_data.get('remark') or '').strip()
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get('answer') == ResidentialVisitPoint.NO and not cleaned.get('remark'):
+            self.add_error('remark', 'Say what is wrong — a remark is required on No.')
+        return cleaned
+
+
+class ResidentialVisitSubmitForm(forms.Form):
+    """Submit the visit (B6b-P6, P7): the customer's name, optional; the signature photo
+    (optional, one) is the screen's."""
+    customer_name = forms.CharField(label="Customer's name (optional)", max_length=200,
+                                    required=False)
+
+    def clean_customer_name(self):
+        return (self.cleaned_data.get('customer_name') or '').strip()
+
+
+class ResidentialVisitNoteForm(forms.Form):
+    """A staff note on a submitted visit (B6b-P7): the note is required."""
+    note = forms.CharField(label='Note', widget=forms.Textarea,
+                           error_messages={'required': 'Write the note.'})
+
+    def clean_note(self):
+        return _required_text(self, 'note', 'Write the note.')

@@ -33,10 +33,21 @@ date only when its earlier slot was cancelled as 'amc_changed' (Q5).
 
 THE ONLY WRITERS of OMVisitType, OMVisitTypeEvent, OMChecklistPoint, OMChecklistEvent,
 ResidentialScheduleLine, ResidentialVisitSlot and ResidentialScheduleEvent (after the
-0170 seed): the functions under "Writers" below. Each locks what it changes (the project
-row for a site's plan, the type row, or every checklist point), asks its permission
-helper again under the lock and writes its event row in the same transaction. No
-ActivityLog lines (answer Q9): the event tables are the history.
+0170 seed): the functions under "Writers" below, and — for a slot's Site Engineer and
+its visit (OM-R-B6b) — om_visits' assign / unassign / start / submit writers. Each locks
+what it changes (the project row for a site's plan, the type row, or every checklist
+point), asks its permission helper again under the lock and writes its event row in the
+same transaction. No ActivityLog lines (answer Q9): the event tables are the history.
+
+OM-R-B6b (pre-flight answers of 6 Dec 2026). Slots may now be Assigned (an SE, not
+started), In progress (visit started) or Done. A plan change — rule change, end, rebuild —
+cancels Assigned slots as it cancels Planned ones (the SE is cleared and a slot event
+names who lost it), never touches In progress or Done ones (answer 10). A person may move
+or cancel a Planned or Assigned slot, never an In progress one. Overdue counts Planned,
+Assigned and In progress. T0 (B6b-P10): adding or changing a schedule line, and "Rebuild
+from AMC", need the site Active; ending a line, moving, cancelling and assigning do not,
+and the site page and card show a banner when the site is not Active and visits are
+still planned.
 
 AUTHORITY (B6a-P2, RR-4): permissions.user_can_manage_om_schedules /
 user_can_manage_om_checklist (the O&M head and role Admin) and user_can_view_om_schedule
@@ -69,10 +80,11 @@ from .forms import (
 from .models import (
     OMChecklistEvent, OMChecklistPoint, OMVisitType, OMVisitTypeEvent, Project,
     ResidentialHandover, ResidentialScheduleEvent, ResidentialScheduleLine, ResidentialVisitSlot,
+    UserProfile,
 )
 from .permissions import (
-    user_can_manage_om_checklist, user_can_manage_om_schedules, user_can_view_om_schedule,
-    user_can_view_project,
+    om_ticket_assignees_q, user_can_manage_om_checklist, user_can_manage_om_schedules,
+    user_can_view_om_schedule, user_can_view_project,
 )
 from .site_pm import refuse_site_view_404
 from .views import _active_project
@@ -154,8 +166,9 @@ def rebuild_plan(amc, lines, slots, today):
     `amc` is the active paid/complimentary handover or None; `lines` every schedule line
     of the site; `slots` every slot of those lines.
 
-    cancel — Planned slots due today or later outside the AMC period (all of them when
-             there is no active AMC): causes (a) and (b).
+    cancel — Planned or Assigned slots due today or later outside the AMC period (all of
+             them when there is no active AMC): causes (a) and (b). In progress and Done
+             slots are never cancelled (B6b answer 10), so they never hold the banner up.
     create — (line, sequence, date) for each ACTIVE line's current rule dates from today
              inside the AMC period that have no slot, or whose slot was cancelled as
              'amc_changed' (answer Q5) — after this rebuild's own cancellations: cause (c).
@@ -164,7 +177,7 @@ def rebuild_plan(amc, lines, slots, today):
         return amc is None or slot.current_due < amc.amc_start or slot.current_due > amc.amc_end
 
     cancel = [s for s in slots
-              if s.status == S.PLANNED and s.current_due >= today and outside(s)]
+              if s.status in S.MOVABLE_STATUSES and s.current_due >= today and outside(s)]
     if amc is None:
         return cancel, []
     cancelled_now = {s.pk for s in cancel}
@@ -217,6 +230,15 @@ def active_amc(project):
             .first())
 
 
+def visit_assignees():
+    """The Site Engineers a visit slot may be given (B6b-P1): everyone
+    permissions.om_ticket_holder_ok() admits — the same rule as a ticket's holder — named
+    for the assign forms. One query; the assign writer asks om_ticket_holder_ok() again
+    under its lock."""
+    return list(UserProfile.objects.filter(om_ticket_assignees_q()).select_related('user')
+                .order_by('user__first_name', 'user__last_name', 'pk'))
+
+
 def checklist_confirmation():
     """The checklist's single 'confirmed' event with its actor, or None while the list is
     still a draft (B6a-P4, answer Q6). One query."""
@@ -242,13 +264,20 @@ def schedule_card_context(project, user, active, *, is_staff=None, today=None):
         return {'schedule_no_amc': False, 'schedule_line': None}
     today = today or timezone.localdate()
     # One query over lines LEFT JOIN slots: lines counted once each (distinct), overdue
-    # and next taken from every line, ended ones too — an ended line's past-due Planned
-    # slots stay overdue (answer Q10).
+    # and next taken from every line, ended ones too — an ended line's past-due slots
+    # stay overdue (answer Q10). OM-R-B6b (answer 10): overdue and next count Planned,
+    # Assigned and In progress; `assigned` is the slots an SE holds now, any date;
+    # `future_open` (Planned / Assigned from today) feeds the not-Active banner (B6b-P10).
     line = ResidentialScheduleLine.objects.filter(project=project).aggregate(
         lines=Count('pk', filter=Q(ended_at__isnull=True), distinct=True),
         next_due=Min('slots__current_due',
-                     filter=Q(slots__status=S.PLANNED, slots__current_due__gte=today)),
-        overdue=Count('slots', filter=Q(slots__status=S.PLANNED, slots__current_due__lt=today)))
+                     filter=Q(slots__status__in=S.OPEN_STATUSES, slots__current_due__gte=today)),
+        overdue=Count('slots', filter=Q(slots__status__in=S.OPEN_STATUSES,
+                                        slots__current_due__lt=today)),
+        assigned=Count('slots', filter=Q(slots__status__in=S.HELD_STATUSES)),
+        future_open=Count('slots', filter=Q(slots__status__in=S.MOVABLE_STATUSES,
+                                            slots__current_due__gte=today)))
+    line['site_not_active'] = project.status != 'Active'
     return {'schedule_no_amc': False, 'schedule_line': line}
 
 
@@ -268,6 +297,19 @@ def _lock_site(project, user):
     return locked
 
 
+def _require_active(locked, what):
+    """T0 (B6b-P10): refuse a writer that plans new visits on a site that is not Active.
+    Read on the locked project row, so a status change cannot slip in before commit; the
+    status writer itself is not touched (no hook)."""
+    if locked.status != 'Active':
+        raise PlanRefused(f'Site is {locked.status} — {what}')
+
+
+#: T0 (B6b-P10): the refusals of save_line and rebuild_from_amc on a site not Active.
+NOT_ACTIVE_LINE = 'schedules can only be added on Active sites.'
+NOT_ACTIVE_REBUILD = 'the plan can only be rebuilt on an Active site.'
+
+
 def _create_slots(line, dates, now):
     S.objects.bulk_create(
         S(line=line, rule_version=line.rule_version, sequence=sequence, original_due=day,
@@ -276,13 +318,34 @@ def _create_slots(line, dates, now):
     return len(dates)
 
 
+def _cancel_slots(queryset, kind, profile, now):
+    """Cancel the Planned and Assigned slots of `queryset` as `kind` and return how many
+    (B6b answer 10). An Assigned slot loses its SE (answer 9) and gets its own
+    'slot_cancelled' event naming who held it, so the SE's loss is on the record; In
+    progress and Done slots are never in the set.
+
+    Race: none — every caller holds the project row lock, which every plan and visit
+    writer takes first, so no other writer changes these slots before commit; the status
+    filter keeps a slot that moved meanwhile from being written twice."""
+    movable = queryset.filter(status__in=S.MOVABLE_STATUSES)
+    held = list(movable.filter(status=S.ASSIGNED).values('pk', 'line_id', 'assigned_to_id',
+                                                         'current_due'))
+    cancelled = movable.update(status=S.CANCELLED, cancel_kind=kind, cancelled_by=profile,
+                               cancelled_at=now, assigned_to=None)
+    reason = dict(S.CANCEL_KIND_CHOICES)[kind]
+    EV.objects.bulk_create(
+        EV(line_id=row['line_id'], slot_id=row['pk'], kind=EV.SLOT_CANCELLED,
+           old_date=row['current_due'], previous_assignee_id=row['assigned_to_id'],
+           reason=f'{reason} — the visit was assigned', actor=profile, at=now)
+        for row in held)
+    return cancelled
+
+
 def _cancel_from_today(line, kind, profile, now, today):
-    """Cancel `line`'s Planned slots due today or later as `kind`; returns how many.
-    Race: none — every caller holds the project row lock, which every plan writer takes
-    first, so no other writer changes these slots before commit; the status filter keeps
-    a slot cancelled meanwhile from being written twice."""
-    return S.objects.filter(line=line, status=S.PLANNED, current_due__gte=today).update(
-        status=S.CANCELLED, cancel_kind=kind, cancelled_by=profile, cancelled_at=now)
+    """Cancel `line`'s Planned and Assigned slots due today or later as `kind`; returns
+    how many (see _cancel_slots)."""
+    return _cancel_slots(S.objects.filter(line=line, current_due__gte=today), kind, profile,
+                         now)
 
 
 def _check_first_due(amc, interval, first_due):
@@ -310,11 +373,14 @@ def save_line(project, user, *, interval_months, first_due=None, visit_type_pk=N
     Returns (line, created, cancelled). A changed line whose interval and first due are
     both as they were changes nothing and returns (line, 0, 0).
 
-    Refused (PlanRefused): not an O&M manager; no active paid/complimentary AMC (B6a-P1,
-    Q8); interval outside 1-24; first due outside the AMC period; an inactive or unknown
-    visit type, or one this site already has an active line for; an ended line. A NEW
-    line whose dates start before today raises OverdueConfirmNeeded until the person
-    ticks to accept them as overdue (Q4).
+    Refused (PlanRefused): not an O&M manager; the site not Active (T0, B6b-P10); no active
+    paid/complimentary AMC (B6a-P1, Q8); interval outside 1-24; first due outside the AMC
+    period; an inactive or unknown visit type, or one this site already has an active line
+    for; an ended line. A NEW line whose dates start before today raises
+    OverdueConfirmNeeded until the person ticks to accept them as overdue (Q4).
+
+    A rule change cancels the line's Planned and Assigned slots from today; In progress
+    ones stay on the old rule and may still be submitted (B6b answer 10).
     """
     today = today or timezone.localdate()
     if not (ResidentialScheduleLine.INTERVAL_MIN <= interval_months
@@ -322,6 +388,7 @@ def save_line(project, user, *, interval_months, first_due=None, visit_type_pk=N
         raise PlanRefused('The interval must be a whole number of months from 1 to 24.')
     with transaction.atomic():
         locked = _lock_site(project, user)
+        _require_active(locked, NOT_ACTIVE_LINE)
         amc = active_amc(locked)
         if amc is None:
             raise PlanRefused(NO_AMC)
@@ -384,9 +451,10 @@ def save_line(project, user, *, interval_months, first_due=None, visit_type_pk=N
 
 
 def end_line(project, user, line_pk, note, today=None):
-    """End a schedule line with a note (B6a-P5, B6a-P7): its Planned slots due today or
-    later are cancelled ('schedule_ended'); past-due Planned slots stay overdue (answer
-    Q10). Allowed with or without an active AMC (Q8). Returns the number cancelled."""
+    """End a schedule line with a note (B6a-P5, B6a-P7): its Planned and Assigned slots due
+    today or later are cancelled ('schedule_ended'); past-due ones stay overdue (answer
+    Q10) and In progress ones stay (B6b answer 10). Allowed with or without an active AMC
+    (Q8) and on a site that is not Active (B6b-P10). Returns the number cancelled."""
     today = today or timezone.localdate()
     note = (note or '').strip()
     if not note:
@@ -412,14 +480,16 @@ def end_line(project, user, line_pk, note, today=None):
 
 
 def rebuild_from_amc(project, user, today=None):
-    """"Rebuild from AMC" (B6a-P7, answers Q5, Q7): cancel the Planned slots due today or
-    later that fall outside the active AMC (all of them when there is none) as
-    'amc_changed', and create each active line's missing rule dates inside it from today.
-    The only path by which an AMC change reaches the plan; B1's writers never call it.
-    Returns (created, cancelled); (0, 0) when the plan was already in date."""
+    """"Rebuild from AMC" (B6a-P7, answers Q5, Q7): cancel the Planned and Assigned slots
+    due today or later that fall outside the active AMC (all of them when there is none)
+    as 'amc_changed', and create each active line's missing rule dates inside it from
+    today. The only path by which an AMC change reaches the plan; B1's writers never call
+    it. Refused on a site that is not Active (T0, answer 8). Returns (created, cancelled);
+    (0, 0) when the plan was already in date."""
     today = today or timezone.localdate()
     with transaction.atomic():
         locked = _lock_site(project, user)
+        _require_active(locked, NOT_ACTIVE_REBUILD)
         amc = active_amc(locked)
         lines = list(ResidentialScheduleLine.objects.select_for_update().filter(project=locked))
         slots = list(S.objects.filter(line__project=locked))
@@ -428,12 +498,9 @@ def rebuild_from_amc(project, user, today=None):
             return 0, 0
         profile = user.profile
         now = timezone.now()
-        # Race: none — the project row lock (taken first by every plan writer) is held
-        # until commit; the status filter keeps a slot cancelled meanwhile from being
-        # written twice.
-        cancelled = S.objects.filter(pk__in=[s.pk for s in cancel], status=S.PLANNED).update(
-            status=S.CANCELLED, cancel_kind=S.CANCEL_AMC_CHANGED, cancelled_by=profile,
-            cancelled_at=now)
+        # Assigned slots lose their SE and get a slot event naming them (_cancel_slots).
+        cancelled = _cancel_slots(S.objects.filter(pk__in=[s.pk for s in cancel]),
+                                  S.CANCEL_AMC_CHANGED, profile, now)
         S.objects.bulk_create(
             S(line=line, rule_version=line.rule_version, sequence=sequence, original_due=day,
               current_due=day, status=S.PLANNED, created_at=now)
@@ -455,15 +522,17 @@ def _locked_slot(locked, slot_pk):
             .filter(pk=slot_pk, line__project=locked).first())
     if slot is None:
         raise PlanRefused('That visit is not on this site.')
-    if slot.status != S.PLANNED:
-        raise PlanRefused('Only a planned visit can be moved or cancelled.')
+    # B6b-P1: a started (In progress) or Done visit is never moved or cancelled.
+    if slot.status not in S.MOVABLE_STATUSES:
+        raise PlanRefused('Only a planned or assigned visit can be moved or cancelled.')
     return slot
 
 
 def move_slot(project, user, slot_pk, new_date, reason, today=None):
-    """Move one Planned slot's current due date, with a reason (B6a-P8, answer Q8). The
-    original due never changes, and no other slot moves. The new date is today or later
-    and, while the site has an active AMC, on or before its end."""
+    """Move one Planned or Assigned slot's current due date, with a reason (B6a-P8, answer
+    Q8, B6b-P1); an Assigned slot keeps its SE. The original due never changes, and no
+    other slot moves. The new date is today or later and, while the site has an active
+    AMC, on or before its end."""
     today = today or timezone.localdate()
     reason = (reason or '').strip()
     if not reason:
@@ -485,16 +554,17 @@ def move_slot(project, user, slot_pk, new_date, reason, today=None):
         now = timezone.now()
         old = slot.current_due
         # Race: none — the slot row is locked above; the status filter keeps a slot
-        # cancelled meanwhile from being moved.
-        S.objects.filter(pk=slot.pk, status=S.PLANNED).update(current_due=new_date)
+        # cancelled or started meanwhile from being moved.
+        S.objects.filter(pk=slot.pk, status__in=S.MOVABLE_STATUSES).update(current_due=new_date)
         EV.objects.create(line=slot.line, slot=slot, kind=EV.SLOT_MOVED, old_date=old,
                           new_date=new_date, reason=reason, actor=profile, at=now)
         return slot
 
 
 def cancel_slot(project, user, slot_pk, note):
-    """Cancel one Planned slot with a reason (B6a-P8): kind 'user', which a rebuild never
-    refills (answer Q5). Allowed with or without an active AMC (Q8)."""
+    """Cancel one Planned or Assigned slot with a reason (B6a-P8, B6b-P1): kind 'user',
+    which a rebuild never refills (answer Q5). An Assigned slot loses its SE (answer 9);
+    the event names who held it. Allowed with or without an active AMC (Q8)."""
     note = (note or '').strip()
     if not note:
         raise PlanRefused('Say why the visit is being cancelled.')
@@ -504,12 +574,13 @@ def cancel_slot(project, user, slot_pk, note):
         profile = user.profile
         now = timezone.now()
         # Race: none — the slot row is locked above; the status filter keeps it from
-        # being cancelled twice.
-        S.objects.filter(pk=slot.pk, status=S.PLANNED).update(
+        # being cancelled twice or after a start.
+        S.objects.filter(pk=slot.pk, status__in=S.MOVABLE_STATUSES).update(
             status=S.CANCELLED, cancel_kind=S.CANCEL_USER, cancel_note=note,
-            cancelled_by=profile, cancelled_at=now)
+            cancelled_by=profile, cancelled_at=now, assigned_to=None)
         EV.objects.create(line=slot.line, slot=slot, kind=EV.SLOT_CANCELLED,
-                          old_date=slot.current_due, reason=note, actor=profile, at=now)
+                          old_date=slot.current_due, reason=note,
+                          previous_assignee_id=slot.assigned_to_id, actor=profile, at=now)
         return slot
 
 
@@ -699,9 +770,10 @@ def rename_visit_type(user, type_pk, name):
 
 
 def future_planned_count(visit_type, today):
-    """Planned slots of `visit_type` due today or later on sites that are not deleted —
-    what blocks switching the type off (B6a-P3). One query."""
-    return S.objects.filter(line__visit_type=visit_type, status=S.PLANNED,
+    """Planned, Assigned or In progress slots of `visit_type` due today or later on sites
+    that are not deleted — what blocks switching the type off (B6a-P3, B6b answer 10).
+    One query."""
+    return S.objects.filter(line__visit_type=visit_type, status__in=S.OPEN_STATUSES,
                             current_due__gte=today, line__project__is_deleted=False).count()
 
 
@@ -775,41 +847,58 @@ def _site_context(request, project, *, add_form=None, line_forms=None, slot_erro
     lines = list(
         ResidentialScheduleLine.objects.filter(project=project)
         .select_related('visit_type', 'created_by__user', 'ended_by__user')
+        # OM-R-B6b: each slot's SE and its visit (a LEFT JOIN on the one-to-one), so the
+        # page stays flat whatever the number of slots.
         .prefetch_related(Prefetch('slots', queryset=S.objects.select_related(
-            'cancelled_by__user').order_by('current_due', 'pk')))
+            'cancelled_by__user', 'assigned_to__user', 'visit').order_by('current_due', 'pk')))
         .order_by(F('ended_at').asc(nulls_first=True), 'visit_type__order', 'pk'))
     all_slots = [slot for line in lines for slot in line.slots.all()]
     cancel, create = rebuild_plan(amc, lines, all_slots, today)
     can_manage = user_can_manage_om_schedules(user)
+    # T0 (B6b-P10): no new or changed line, and no rebuild, while the site is not Active.
+    site_active = project.status == 'Active'
     line_forms = line_forms or {}
     for line in lines:
         slots = list(line.slots.all())
         for slot in slots:
             slot.days_overdue = ((today - slot.current_due).days
-                                 if slot.status == S.PLANNED and slot.current_due < today else 0)
-        line.overdue_slots = [s for s in slots if s.status == S.PLANNED and s.current_due < today]
-        upcoming = [s for s in slots if s.status == S.PLANNED and s.current_due >= today]
+                                 if slot.status in S.OPEN_STATUSES and slot.current_due < today
+                                 else 0)
+        line.overdue_slots = [s for s in slots
+                              if s.status in S.OPEN_STATUSES and s.current_due < today]
+        upcoming = [s for s in slots if s.status in S.OPEN_STATUSES and s.current_due >= today]
         line.upcoming_shown = upcoming[:UPCOMING_SHOWN]
         line.upcoming_more = upcoming[UPCOMING_SHOWN:]
+        line.done_slots = [s for s in slots if s.status == S.DONE]
         line.cancelled_slots = [s for s in slots if s.status == S.CANCELLED]
         if can_manage and line.ended_at is None:
             edit, end = line_forms.get(line.pk, (None, None))
-            line.edit_form = edit or ResidentialScheduleLineEditForm(
+            line.edit_form = (edit or ResidentialScheduleLineEditForm(
                 prefix=f'line{line.pk}',
                 initial={'interval_months': line.interval_months, 'first_due': line.first_due})
+            ) if site_active or edit is not None else None
             line.end_form = end or ResidentialScheduleLineEndForm(prefix=f'end{line.pk}')
             line.form_open = line.pk in line_forms
-    if can_manage and amc is not None and add_form is None:
+    if can_manage and amc is not None and add_form is None and site_active:
         add_form = ResidentialScheduleLineForm(project=project)
     events = list(EV.objects.filter(line__project=project)
-                  .select_related('actor__user', 'line__visit_type', 'slot')
+                  .select_related('actor__user', 'line__visit_type', 'slot', 'assignee__user',
+                                  'previous_assignee__user')
                   .order_by('-at', '-pk')[:SITE_EVENTS_SHOWN])
+    future_open = sum(1 for s in all_slots
+                      if s.status in S.MOVABLE_STATUSES and s.current_due >= today)
     return {
         'project':        project,
         'amc':            amc,
         'today':          today,
         'lines':          lines,
         'can_manage':     can_manage,
+        'site_active':    site_active,
+        # B6b-P10: visits still planned on a site that is not Active stay, flagged for
+        # O&M to end or cancel by hand.
+        'not_active_open': 0 if site_active else future_open,
+        # B6b-P1: the assign forms' Site Engineers, for managers only (one query).
+        'se_choices':     visit_assignees() if can_manage else [],
         # A refused add on a site that has no AMC (any more) is drawn too, so its reason
         # shows; otherwise the form needs an AMC to plan against (B6a-P1).
         'add_form':       add_form if can_manage and (amc is not None or (
@@ -1063,18 +1152,21 @@ def _month_bounds(today):
 @login_required
 def planned_visits(request):
     """
-    Planned visits across every Residential site (B6a-P10), in four tabs: Overdue (due
-    before today, IST), Due this month (today to the month's end), Next month, and All
-    upcoming (today on). Rows: site, customer, visit type, current due (and the original
-    when moved), days overdue. OM-R-B6b hangs the Site Engineer assignment off this page.
+    Visits still to be done across every Residential site (B6a-P10, B6b-P11): Planned,
+    Assigned and In progress slots in four tabs: Overdue (due before today, IST), Due
+    this month (today to the month's end), Next month, and All upcoming (today on). Rows:
+    site, customer, visit type, current due (and the original when moved), days overdue,
+    the Site Engineer, and Assign / Reassign (B6b-P1). "Unassigned only" (?unassigned=1)
+    narrows rows and counts to Planned slots.
 
     Access: user_can_manage_om_schedules — the O&M head and the Admin; 403 for everyone
     else (site managers and the CEO read each site's plan from its card).
 
-    Two queries whatever the number of slots: the tab counts, and the active tab's rows
-    with their site and visit type. Deleted sites are left out (their slots are kept).
+    Three queries whatever the number of slots: the tab counts, the active tab's rows with
+    their site, visit type and SE, and the assign form's Site Engineers. Deleted sites are
+    left out (their slots are kept).
     """
-    # B6a-P10: the O&M head's planning queue.
+    # B6a-P10 / B6b-P1: the O&M head's planning and assignment queue.
     if not user_can_manage_om_schedules(request.user):
         return HttpResponseForbidden()
     today = timezone.localdate()
@@ -1085,36 +1177,41 @@ def planned_visits(request):
         'next_month': Q(current_due__gte=next_start, current_due__lte=next_end),
         'upcoming':   Q(current_due__gte=today),
     }
-    planned = S.objects.filter(status=S.PLANNED, line__project__is_deleted=False)
-    counts = planned.aggregate(**{key: Count('pk', filter=q) for key, q in filters.items()})
+    unassigned = request.GET.get('unassigned') == '1'
+    open_slots = S.objects.filter(status__in=(S.PLANNED,) if unassigned else S.OPEN_STATUSES,
+                                  line__project__is_deleted=False)
+    counts = open_slots.aggregate(**{key: Count('pk', filter=q) for key, q in filters.items()})
     active_tab = request.GET.get('tab', 'overdue')
     if active_tab not in filters:
         active_tab = 'overdue'
-    rows = list(planned.filter(filters[active_tab])
-                .select_related('line__project', 'line__visit_type')
+    rows = list(open_slots.filter(filters[active_tab])
+                .select_related('line__project', 'line__visit_type', 'assigned_to__user')
                 .order_by('current_due', 'line__project__project_id', 'pk'))
     for slot in rows:
         slot.days_overdue = (today - slot.current_due).days if slot.current_due < today else 0
     return render(request, 'projects/om/planned_visits.html', {
         'tabs':       [(key, label, counts[key]) for key, label in VISIT_TABS],
         'active_tab': active_tab,
+        'unassigned': unassigned,
         'rows':       rows,
         'today':      today,
+        'se_choices': visit_assignees(),
     })
 
 
 # -- visit types screen --------------------------------------------------------
 
 def _visit_types_context(form=None, rename_error=None):
-    """The visit types with, per type, its active lines and Planned visits due from
-    today on sites that are not deleted — ONE annotated query."""
+    """The visit types with, per type, its active lines and the visits still to do
+    (Planned, Assigned, In progress — what blocks switching it off, B6b answer 10) due
+    from today on sites that are not deleted — ONE annotated query."""
     today = timezone.localdate()
     types = list(OMVisitType.objects.annotate(
         active_lines=Count('schedule_lines', distinct=True,
                            filter=Q(schedule_lines__ended_at__isnull=True,
                                     schedule_lines__project__is_deleted=False)),
         future_planned=Count('schedule_lines__slots', distinct=True,
-                             filter=Q(schedule_lines__slots__status=S.PLANNED,
+                             filter=Q(schedule_lines__slots__status__in=S.OPEN_STATUSES,
                                       schedule_lines__slots__current_due__gte=today,
                                       schedule_lines__project__is_deleted=False)),
     ).order_by('order', 'pk'))

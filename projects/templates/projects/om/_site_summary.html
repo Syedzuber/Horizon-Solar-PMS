@@ -1,0 +1,43 @@
+{% comment %}OM-R-B3a, shared by OM-R-B6b — the read-only site summary on a ticket page and a
+   visit page (answer Q1 (c), RR-4): code, customer, address, PM, DC capacity, the handover
+   state without files, and the active equipment with warranty start. A Site Engineer
+   working from a ticket or visit has no view of the site, so "Open the site" is drawn only
+   for show_site_link. Expects project, handover, equipment (om_tickets._site_summary),
+   show_site_link and summary_id (the element id prefix: "ticket-site" / "visit-site").{% endcomment %}
+<details class="card shadow-sm mb-3" id="{{ summary_id }}" open>
+  <summary class="card-header small fw-semibold" style="cursor:pointer;">Site</summary>
+  <div class="card-body small">
+    <div class="row g-2">
+      <div class="col-6 col-md-3"><div class="text-muted">Site</div><div class="fw-semibold">{{ project.project_id }}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">Customer</div><div>{{ project.customer_name }}</div></div>
+      <div class="col-12 col-md-6"><div class="text-muted">Address</div><div>{{ project.site_address }}{% if project.city %}, {{ project.city }}{% endif %}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">PM</div><div>{% if project.assigned_pm %}{{ project.assigned_pm.user.get_full_name|default:project.assigned_pm.user.username }}{% else %}—{% endif %}</div></div>
+      <div class="col-6 col-md-3"><div class="text-muted">DC capacity</div><div>{% if project.dc_capacity_kw %}{{ project.dc_capacity_kw|floatformat:"-2" }} kWp{% else %}Not set{% endif %}</div></div>
+      <div class="col-12 col-md-6"><div class="text-muted">Handover</div><div id="{{ summary_id }}-handover">{% if handover %}Recorded {{ handover.recorded_at|date:"d M Y" }} · commissioned {{ handover.commissioning_date|date:"d M Y" }}{% else %}Not recorded{% endif %}</div></div>
+    </div>
+    {% if show_site_link %}<a href="{% url 'project_overview' project.project_id %}" class="d-inline-block mt-2">Open the site</a>{% endif %}
+
+    <div class="mt-3">
+      <div class="text-muted mb-1">Equipment ({{ equipment|length }})</div>
+      {% if equipment %}
+        <div class="table-responsive" style="max-height:18rem;overflow-y:auto;">
+          <table class="table table-sm mb-0" id="{{ summary_id }}-equipment">
+            <thead class="table-light" style="position:sticky;top:0;"><tr><th>Type</th><th>Make / model</th><th>Serial</th><th>Warranty from</th></tr></thead>
+            <tbody>
+              {% for item in equipment %}
+                <tr>
+                  <td>{{ item.type_label }}</td>
+                  <td>{{ item.make|default:'—' }}{% if item.model %} {{ item.model }}{% endif %}</td>
+                  <td class="font-monospace">{{ item.serial }}</td>
+                  <td class="text-nowrap">{% if item.warranty_start_date %}{{ item.warranty_start_date|date:"d M Y" }}{% else %}<span class="text-muted">not started</span>{% endif %}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <span class="text-muted">No equipment recorded.</span>
+      {% endif %}
+    </div>
+  </div>
+</details>

@@ -2,7 +2,10 @@
    status, priority, and the response state om_tickets.annotate_timing() set on the row —
    "Response overdue by N h" (not attended, past due: the Late tab, answer 8), "Response
    late by N h" (attended after the due time), and "Assigned SE inactive — reassign".
-   Expects `t` (a ResidentialTicket after annotate_timing).{% endcomment %}
+   Expects `t` (a ResidentialTicket after annotate_timing).
+   OM-R-B6b (answer 5): "From visit" for a ticket a maintenance visit raised — read from
+   the ticket's own source column, so no list pays a query for it.{% endcomment %}
+{% if t.source == 'visit' %}<span class="badge bg-light text-dark border" data-ticket-from-visit>From visit</span>{% endif %}
 {% if t.status == 'open' %}<span class="badge bg-secondary">Open</span>
 {% elif t.status == 'assigned' %}<span class="badge bg-info text-dark">Assigned</span>
 {% elif t.status == 'in_progress' %}<span class="badge bg-primary">In progress</span>

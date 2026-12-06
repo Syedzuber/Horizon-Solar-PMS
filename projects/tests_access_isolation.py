@@ -58,13 +58,15 @@ from django.urls import reverse
 from .models import (
     Checklist, ChecklistItem, ChecklistItemCompletion, ChecklistTaskLink,
     DCLineItem, DeliveryChallan, Issue, PaymentRequest, Project, PunchPoint,
-    ResidentialEquipment, ResidentialHandover, ResidentialTicket, Task,
+    OMChecklistEvent, OMChecklistPoint, OMVisitType, ResidentialEquipment,
+    ResidentialHandover, ResidentialScheduleLine, ResidentialTicket, ResidentialVisitSlot, Task,
     UserProfile, Vendor, VendorOrder, VendorOrderSite,
 )
 from .permissions import (
-    user_can_act_on_om_ticket, user_can_approve_task, user_can_edit_project_boq,
+    user_can_act_on_om_ticket, user_can_act_on_om_visit, user_can_approve_task, user_can_edit_project_boq,
     user_can_edit_residential_equipment, user_can_manage_project,
     user_can_mark_task_not_applicable, user_can_open_damage_photo, user_can_read_om_ticket,
+    user_can_read_om_visit,
     user_can_record_residential_handover, user_can_view_design, user_can_view_project,
     user_can_view_project_boq, user_can_withdraw_residential_handover, user_works_on_site,
 )
@@ -75,6 +77,7 @@ from .tests_qaqc_assignment import QaqcFixture
 # OM-R-B3a: the ticket fixture (project A an O&M candidate, the O&M head, two Site
 # Engineers with no task). It holds no test methods, so importing it runs nothing twice.
 from .tests_om_r_b3a import TicketFixture
+from . import om_visits
 from .utils import RESIDENTIAL_FINANCE_ASSIGNEE_EMAIL, assign_task_to, assign_tasks_to
 from .views import _user_can_complete_checklist_item
 
@@ -1171,3 +1174,46 @@ class OmTicketGrantsNoSiteTripwireTests(TicketFixture):
             with self.subTest(page=name):
                 html = client.get(reverse(name)).content.decode()
                 self.assertNotIn(self.project_a.project_id, html)
+
+
+# ---------------------------------------------------------------------------
+# OM-R-B6b — a visit assignment grants nothing on the site (RR-4, B6b-P2)
+# ---------------------------------------------------------------------------
+
+class OmVisitGrantsNoSiteTripwireTests(OmTicketGrantsNoSiteTripwireTests):
+    """OM-R-B6b, B6b-P2: assigning a maintenance visit slot to a Site Engineer adds NO
+    grant to _project_visibility / view_grants, exactly like a ticket. Every check of the
+    ticket tripwire above runs again with `se_t` holding a STARTED visit on project A
+    instead of a ticket (and still no task anywhere), compared with the twin `se_2`. The
+    visit page itself (the positive half) lives in tests_om_r_b6b.
+
+    `_hold_ticket` keeps the parent's name so every inherited test calls this version."""
+
+    def _hold_ticket(self):
+        """se_t is assigned a visit on project A and starts it — the most authority a
+        visit gives before submit. The plan rows are written directly (the fixture's
+        handover has no AMC, and the plan writers are pinned in tests_om_r_b6a); the
+        assignment goes through the writer and the start through the screen, as in use.
+        Asserts the visit side works, or the refusals would prove nothing."""
+        visit_type = OMVisitType.objects.create(name='Panel cleaning', order=1)
+        line = ResidentialScheduleLine.objects.create(
+            project=self.project_a, visit_type=visit_type, interval_months=3,
+            first_due=date.today(), created_by=self.sayan)
+        slot = ResidentialVisitSlot.objects.create(line=line, rule_version=1, sequence=1,
+                                                   original_due=date.today(),
+                                                   current_due=date.today())
+        OMChecklistPoint.objects.create(text='Modules clean', order=1)
+        OMChecklistEvent.objects.create(kind=OMChecklistEvent.CONFIRMED, actor=self.sayan)
+        om_visits.assign_slot(self.project_a, self.sayan.user, slot.pk,
+                              ResidentialVisitSlot.PLANNED, self.se_t)
+        response = _client_for(self.se_t).post(
+            reverse('om_visit_start', args=[self.project_a.project_id, slot.pk]))
+        self.assertEqual(response.status_code, 302)
+        slot.refresh_from_db()
+        self.assertEqual(slot.status, ResidentialVisitSlot.IN_PROGRESS)
+        self.assertTrue(user_can_read_om_visit(self.se_t.user, slot, self.project_a))
+        self.assertTrue(user_can_act_on_om_visit(self.se_t.user, slot))
+        self.assertEqual(_client_for(self.se_t).get(
+            reverse('om_visit', args=[self.project_a.project_id, slot.pk])).status_code, 200)
+        self.assertFalse(Task.objects.filter(assigned_to=self.se_t).exists())
+        return slot
