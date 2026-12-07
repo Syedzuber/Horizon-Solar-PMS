@@ -60,8 +60,9 @@ def file_rule(key, path=DW11_FILE):
 class FileTests(B2cBase):
 
     def test_the_dw11_file_is_kept_and_its_checksum_is_unchanged(self):
-        # DW-12 (T2): the default moved on to DW-12's file; DW-11's stays for the record.
-        self.assertEqual(Path(DEFAULT_FILE).name, 'dw12_formula_rules_2dec.json')
+        # DW-12 (T2) moved the default on to DW-12's file, DW-16 (T2) to its own; DW-11's
+        # stays for the record.
+        self.assertEqual(Path(DEFAULT_FILE).name, 'dw16_formula_rules_7dec.json')
         self.assertEqual(read_file(DW11_FILE)[2], DW11_CHECKSUM)
 
     def test_it_is_the_dw9b_file_with_only_r1_changed(self):
