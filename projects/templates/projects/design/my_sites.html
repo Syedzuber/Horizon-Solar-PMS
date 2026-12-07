@@ -14,6 +14,8 @@ head_sites.html for why not Tailwind. Functional workflow screen, not a dashboar
   </a>
 </div>{% endif %}
 
+{# DW-14C: the Formulas page, only for someone its gate admits (this page opens for anyone). #}
+{% if can_open_formulas %}<a href="{% url 'design_formulas' %}" class="btn btn-sm btn-outline-secondary float-end js-formulas-link">Formulas</a>{% endif %}
 <h5 class="mb-3">My design sites</h5>
 
 {# DW-10: tender / status / Site ID filter over the cards below; nothing when site_filter is None. #}

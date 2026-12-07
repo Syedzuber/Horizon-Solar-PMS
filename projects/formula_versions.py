@@ -369,9 +369,17 @@ class _Proposal:
     problems: list
 
 
-def _propose(version):
+def _propose(version, *, own_rule_key=None):
     """Parse the version, check it (V5, V6, V7) and build the proposed rule set beside the
-    current one. Reads: load_rules (3), groups (2), items (1), the whole graph (3)."""
+    current one. Reads: load_rules (3), groups (2), items (1), the whole graph (3).
+
+    `own_rule_key` (DW-14C, Zuber's answer 1; OFF by default, so the publish service is
+    unchanged): the Formulas page passes the key it knows owns the target's active rule
+    when no version records it (production before go-live: the key comes from the rules
+    file). Only then is "already has an active rule" skipped, because that rule IS this
+    formula's own and the proposed set replaces it (the target's spec is filtered out
+    below). A different key on a calculated item is still refused, and so is a second rule
+    named in the entry (rule_problems)."""
     groups = _read_groups()
     entry = parse_definition(version.definition, set(groups.by_name))
     problems = []
@@ -400,8 +408,8 @@ def _propose(version):
     if other is not None:
         problems.append(f'{version.key}: {version.target.code} is also the target of '
                         f'{other}; an item has at most one rule.')
-    elif (live_version(version.key) is None and BOQFormulaRule.objects.filter(
-            target=version.target, is_active=True).exists()):
+    elif (own_rule_key != version.key and live_version(version.key) is None
+          and BOQFormulaRule.objects.filter(target=version.target, is_active=True).exists()):
         problems.append(f'{version.key}: {version.target.code} already has an active rule; '
                         f'an item has at most one rule.')
     if target is None or problems:
@@ -670,6 +678,35 @@ def preview_version(version):
     boqs, sheets, ordered = _load_boqs()
     failures, below = _compare(proposal, boqs, sheets, ordered, preview)
     preview.failures, preview.below_zero = failures, below
+    return preview
+
+
+# ---------------------------------------------------------------------------
+# DW-14C — the Formulas page's reads: a formula that is never saved
+# ---------------------------------------------------------------------------
+
+def try_formula(definition, *, key, target, own_rule_key=None):
+    """The checks and the proposed rule set for a formula typed on the Formulas page.
+
+    NOTHING IS SAVED: the BOQFormulaVersion below is built in memory only and never
+    .save()d; _propose() reads only its key, target and definition. Returns a _Proposal; a
+    definition the parser refuses raises FormulaRefused, as preview_version() reports it."""
+    unsaved = BOQFormulaVersion(key=key, number=0, target=target,
+                                definition=definition_json(definition))
+    return _propose(unsaved, own_rule_key=own_rule_key)
+
+
+def formula_effect(proposal):
+    """What the proposal would do to every RESCO BOQ: preview_version()'s figures, from the
+    same _load_boqs() and _compare(), so the page and the publish service cannot disagree.
+    Reads only, three queries whatever the number of BOQs. No fingerprint or digest: the
+    page publishes nothing, so there is nothing for them to guard."""
+    preview = FormulaPreview(None, proposal.entry['key'], 0, proposal.entry['target'], '', '')
+    preview.problems = list(proposal.problems)
+    if proposal.proposed is None:
+        return preview
+    boqs, sheets, ordered = _load_boqs()
+    preview.failures, preview.below_zero = _compare(proposal, boqs, sheets, ordered, preview)
     return preview
 
 

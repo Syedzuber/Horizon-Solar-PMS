@@ -765,7 +765,9 @@ QUERY_PINS = [
     # field's help text (the items either side) and the used-position check.
     ('design_boq_catalogue_edit', 'head', DESIGN_IN_QC, 7),
     ('design_my_sites', 'designer', DESIGN_IN_QC, 9),         # before DW-8: 9
-    ('design_my_sites', 'pm', DESIGN_IN_QC, 5),               # before DW-8: 5
+    # DW-14C: +1 for the PM, the deputy lookup behind the Formulas link's gate
+    # (user_can_use_design_boq_groups); a role='Design' user short-circuits before it.
+    ('design_my_sites', 'pm', DESIGN_IN_QC, 6),               # before DW-8: 5
     ('dashboard_design', 'designer', DESIGN_IN_QC, 19),        # before DW-8: 19
 ]
 

@@ -1,0 +1,233 @@
+{% extends "base.html" %}
+{% comment %}
+DW-14C — the Formulas page (formula_page_views). Read and try only: NOTHING ON THIS PAGE IS
+SAVED. Every figure, working and effect is worked out on the server; the only script is
+Alpine adding and removing rows in the change form (local display state, no calls).
+
+Two panes: the list on the left, the open formula on the right. Below 860 px one pane at a
+time (the .fx-open class), with "← All formulas" back to the list. No x-show here at all,
+so none can sit on a Bootstrap d-flex element.
+{% endcomment %}
+
+{% block title %}Formulas — SolarPMS{% endblock %}
+
+{% block extra_head %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+<style>
+  .fx-panes { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 1rem; align-items: start; }
+  .fx-list-items { max-height: 70vh; overflow-y: auto; }
+  .fx-list-items a.active { background: #e8f3ed; border-left: 3px solid #1a7a4a; }
+  .fx-words { font-size: 1.25rem; line-height: 1.5; }
+  .fx-back { display: none; }
+  @media (max-width: 860px) {
+    .fx-panes { grid-template-columns: minmax(0, 1fr); }
+    .fx-panes.fx-open .fx-list { display: none; }
+    .fx-panes:not(.fx-open) .fx-main { display: none; }
+    .fx-back { display: inline-block; }
+    .fx-list-items { max-height: none; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+  <div>
+    <h5 class="mb-0">Formulas</h5>
+    <div class="text-muted small">How each calculated BOQ item is worked out. Try one on a site, or try a change and see its effect.</div>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    {% include "projects/design/_back_to_queue.html" %}
+  </div>
+</div>
+
+<div class="alert alert-secondary py-2 small mb-3" data-fx="test-line">{{ test_line }}</div>
+
+<div class="fx-panes{% if open %} fx-open{% endif %}">
+
+  {# ── The list ─────────────────────────────────────────────────────────── #}
+  <aside class="fx-list">
+    <form method="get" action="{% url 'design_formulas' %}" class="mb-2">
+      <input type="search" name="q" value="{{ query }}" class="form-control form-control-sm"
+             placeholder="Search by name or code" aria-label="Search by name or code">
+    </form>
+    <div class="list-group list-group-flush border rounded fx-list-items small">
+      {% for f in formulas %}
+        <a href="{% url 'design_formula_detail' code=f.target.code %}{% if query %}?q={{ query|urlencode }}{% endif %}"
+           class="list-group-item list-group-item-action{% if formula and formula.target.code == f.target.code %} active{% endif %}">
+          <div class="fw-semibold">{{ f.target.description|truncatechars:60 }}
+            {% if f.locked %}<span class="badge text-bg-secondary ms-1">Locked</span>{% endif %}</div>
+          <div class="text-muted">{{ f.target.code }}{% if f.shown_key %} · {{ f.shown_key }}{% endif %}</div>
+          <div>{{ f.words }}</div>
+        </a>
+      {% empty %}
+        <div class="list-group-item text-muted">No formula matches “{{ query }}”.</div>
+      {% endfor %}
+    </div>
+    <div class="mt-2 d-flex justify-content-between align-items-center small">
+      <span class="text-muted">{{ formula_count }} formulas</span>
+      <a href="{% url 'design_formula_add' %}" class="btn btn-sm btn-outline-secondary">Add a formula</a>
+    </div>
+
+    {% if is_head %}
+    <div class="card shadow-sm border-0 mt-3" data-fx="group-gaps">
+      <div class="card-body py-2 small">
+        <div class="fw-semibold mb-1">Catalogue items not in their group</div>
+        {% if group_gaps %}
+          <ul class="mb-0 ps-3">
+            {% for code, description, category, group in group_gaps %}
+              <li>{{ code }} {{ description }} is a {{ category }} item but isn't in “{{ group }}”.</li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <div class="text-muted">{{ all_in_group }}</div>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </aside>
+
+  {# ── The open formula ─────────────────────────────────────────────────── #}
+  <section class="fx-main">
+    {% if not open %}
+      <div class="card shadow-sm border-0"><div class="card-body text-muted small">
+        Open a formula on the left to see it in words, try it on a site, or try a change.
+      </div></div>
+    {% else %}
+      <a href="{% url 'design_formulas' %}{% if query %}?q={{ query|urlencode }}{% endif %}" class="fx-back small mb-2">← All formulas</a>
+
+      {% if adding %}
+        <div class="card shadow-sm border-0 mb-3"><div class="card-body">
+          <h6 class="mb-2">Add a formula</h6>
+          {% if candidates %}
+            <form method="get" action="{% url 'design_formula_add' %}" class="row g-2 align-items-end">
+              <div class="col-sm-9">
+                <label class="form-label small mb-1" for="fx-item">Item</label>
+                <select id="fx-item" name="item" class="form-select form-select-sm">
+                  <option value="">Pick an item…</option>
+                  {% regroup candidates by category as by_category %}
+                  {% for section in by_category %}
+                    <optgroup label="{{ section.grouper|default:'Other' }}">
+                      {% for m in section.list %}<option value="{{ m.code }}"{% if target and target.code == m.code %} selected{% endif %}>{{ m.code }} · {{ m.description|truncatechars:70 }}</option>{% endfor %}
+                    </optgroup>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-sm-3"><button class="btn btn-sm btn-brand w-100">Open</button></div>
+            </form>
+            <div class="form-text">Items that have no formula and can have one.</div>
+          {% else %}
+            <div class="text-muted small">{{ no_more_to_add }}</div>
+          {% endif %}
+          {% if item_error %}<div class="text-danger small mt-2" data-fx="item-error">{{ item_error }}</div>{% endif %}
+        </div></div>
+      {% endif %}
+
+      {% if target %}
+        <div class="card shadow-sm border-0 mb-3"><div class="card-body">
+          <div class="d-flex flex-wrap justify-content-between gap-2">
+            <div>
+              <h6 class="mb-0">{{ target.description }}</h6>
+              <div class="text-muted small">
+                {{ target.code }} · {{ target.unit }}
+                {% if formula and formula.shown_key %} · Key {{ formula.shown_key }}{% endif %}
+                {% if formula.locked %}<span class="badge text-bg-secondary ms-1">Locked</span>{% endif %}
+              </div>
+            </div>
+          </div>
+          {% if formula %}
+            <div class="fx-words mt-2" data-fx="words">{{ formula.words }}</div>
+            {% if formula.key_note %}<div class="text-muted small mt-1">{{ formula.key_note }}</div>{% endif %}
+            {% if formula.locked %}<div class="alert alert-light border small mt-2 mb-0">{{ locked_note }}</div>{% endif %}
+            {% if formula_groups %}
+              <div class="small mt-2">
+                {% for g in formula_groups %}
+                  <details class="mb-1"><summary>{{ g.name }} ({{ g.members|length }})</summary>
+                    <ul class="mb-0 ps-3">{% for code, description in g.members %}<li>{{ code }} · {{ description }}</li>{% endfor %}</ul>
+                  </details>
+                {% endfor %}
+              </div>
+            {% endif %}
+          {% else %}
+            <div class="text-muted small mt-2">No formula yet.</div>
+          {% endif %}
+        </div></div>
+
+        {# ── Try it on a site ── #}
+        <div class="card shadow-sm border-0 mb-3"><div class="card-body">
+          <h6 class="mb-2">Try it on a site</h6>
+          <form method="get" class="row g-2 align-items-end">
+            {% if query %}<input type="hidden" name="q" value="{{ query }}">{% endif %}
+            {% if adding %}<input type="hidden" name="item" value="{{ target.code }}">{% endif %}
+            <div class="col-sm-9">
+              <input name="site" list="fx-sites" value="{{ site_code }}" class="form-control form-control-sm"
+                     placeholder="Pick a site" aria-label="Pick a site" autocomplete="off">
+              <datalist id="fx-sites">
+                {% for pk, code, status in sites %}<option value="{{ code }}">{{ status }}</option>{% endfor %}
+              </datalist>
+            </div>
+            <div class="col-sm-3"><button class="btn btn-sm btn-outline-secondary w-100">Try it</button></div>
+          </form>
+          {% if site_error %}<div class="text-danger small mt-1" data-fx="site-error">{{ site_error }}</div>{% endif %}
+          {% if not sites %}<div class="text-muted small mt-1">No open BOQ you can open.</div>{% endif %}
+
+          {% if site %}
+            <div class="small mt-3" data-fx="site-figures">
+              <div class="fw-semibold mb-1">{{ site.1 }} · {{ site.2 }}</div>
+              {% if formula %}
+                {% if now.error %}<div class="text-danger">{{ now.error }}</div>
+                {% elif now.computed is not None %}
+                  <div>The formula gives <strong>{{ now.computed|floatformat:"-2" }} {{ target.unit }}</strong></div>
+                  <div class="text-muted">{{ now.working }}</div>
+                {% endif %}
+              {% endif %}
+              <div class="mt-1">
+                {% if line.lines == 0 %}Not on this BOQ
+                {% elif line.lines > 1 %}On {{ line.lines }} lines ({{ line.total|floatformat:"-2" }} in total); the formula doesn't write these
+                {% elif line.overridden %}{{ line.override_by }}: {{ line.total|floatformat:"-2" }} {{ target.unit }}{% if line.note %}. Note: {{ line.note }}{% endif %}
+                {% else %}On the BOQ: {{ line.total|floatformat:"-2" }} {{ target.unit }}{% endif %}
+              </div>
+            </div>
+          {% endif %}
+        </div></div>
+
+        {% if formula and formula.locked %}
+        {% else %}
+          {% include "projects/design/_formula_form.html" %}
+        {% endif %}
+        {% if formula and formula.locked and form.errors.form %}
+          <div class="alert alert-danger small" data-fx="form-error">{{ form.errors.form }}</div>
+        {% endif %}
+
+        {% if effect %}{% include "projects/design/_formula_effect.html" %}{% endif %}
+
+        {# ── Where it's used ── #}
+        <div class="card shadow-sm border-0 mb-3"><div class="card-body small" data-fx="usage">
+          <h6 class="mb-2">Where it's used</h6>
+          {% if usage.boqs %}
+            On {{ usage.boqs }} open BOQ{{ usage.boqs|pluralize }}. {{ usage.overridden }} overridden: {{ usage.above }} above the formula, {{ usage.below }} below.
+          {% else %}
+            Not on any open BOQ.
+          {% endif %}
+        </div></div>
+
+        {% if formula %}
+        <div class="card shadow-sm border-0 mb-3"><div class="card-body small" data-fx="history">
+          <h6 class="mb-2">History</h6>
+          {% if history is None %}
+            <div class="text-muted">{{ no_history }}</div>
+          {% elif history %}
+            <ul class="list-unstyled mb-0">
+              {% for v in history %}
+                <li class="mb-1">v{{ v.number }} · {{ v.words }} · {{ v.who }} · {{ v.when|date:"j M Y" }} · {{ v.reason }}</li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <div class="text-muted">{{ no_history }}</div>
+          {% endif %}
+        </div></div>
+        {% endif %}
+      {% endif %}
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

@@ -17,6 +17,7 @@ from . import om_schedules    # OM-R-B6a Residential O&M maintenance plan — se
 from . import om_visits       # OM-R-B6b Residential O&M visits — separate module, same pattern
 from . import site_drawings_views  # DR-2 site drawings card and drawing open — separate module, same pattern
 from . import design_boq_group_views  # B-5a design BOQ groups — separate module, same pattern
+from . import formula_page_views  # DW-14C the Formulas page (read and try only) — separate module, same pattern
 from . import notify_views   # T2 notification template Admin screens — separate module, same pattern
 from . import attendance_views  # ATT-B1 contractor attendance screens — separate module, same pattern
 from . import views_tender_documents  # TD-B2 tender documents manage page — separate module, same pattern
@@ -180,6 +181,11 @@ urlpatterns = [
     path('design/boq-catalogue/add/',                   design_views.design_boq_catalogue_create, name='design_boq_catalogue_create'),
     path('design/boq-catalogue/<int:item_id>/edit/',    design_views.design_boq_catalogue_edit,   name='design_boq_catalogue_edit'),
     path('design/boq-catalogue/<int:item_id>/toggle/',  design_views.design_boq_catalogue_toggle, name='design_boq_catalogue_toggle'),
+    # DW-14C: the Formulas page. Design users only; nothing on it is saved. 'add/' comes
+    # before '<code>/' so it is never read as an item code.
+    path('design/formulas/',                            formula_page_views.design_formulas,       name='design_formulas'),
+    path('design/formulas/add/',                        formula_page_views.design_formula_add,    name='design_formula_add'),
+    path('design/formulas/<str:code>/',                 formula_page_views.design_formula_detail, name='design_formula_detail'),
     # DW-5 (M8): the Head's design settings (the default module wattage). Head only.
     path('design/settings/',                            design_views.design_settings,             name='design_settings'),
 

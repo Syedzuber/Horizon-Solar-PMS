@@ -1351,3 +1351,17 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
   - `export_formula_rules` warns, rather than refuses, when a version and its live row disagree.
   - `start_formula_versions` needs open groups (the module group) to match the file exactly.
   - Drafting has no permission check; that is DW-14D's screen to decide.
+
+## From DW-14C — the Formulas page, read and try only (2026-12-07)
+
+- **`next_free_key()` returns `R1` on a database with no formula versions** (production today). R1 is already the rules file's key for OPX-089. The Formulas page never calls it: it checks a new formula under the placeholder `TRYNEW`, which is never shown. DW-14D's draft path (`draft_version` with only a target) would call it, so before go-live either `start_formula_versions` must run first (as planned) or `next_free_key()` must also count the file's keys.
+- **The prototype `docs/prototypes/formula-editor-7dec.html` is not in the repo.** The page follows the layout the DW-14C prompt describes. Commit the prototype if it should be followed exactly.
+- **Two stored driver labels read oddly in the formula words**: R24 and R25 say "= on the Tin Shade line × module Wp ÷ 1000" and "= on the Ballast line × …", because their labels begin with "on the". They are locked, so the page cannot change them. Praveen may want those labels reworded in a future rules file or version.
+- **One override equals its formula**: on local data, one OPX-154 override is neither above nor below the formula, so the "Where it's used" counts (overridden: above, below) do not add up for that item. This is correct, not a bug. Log only.
+- **Choices made without a ruling, for Zuber to confirm or overturn:**
+  - The "not in their group" box shows for the Head himself (the `is_design_head` flag), not his deputy, as the catalogue it points to does.
+  - In the formula words, "at least 1" is shortened to ", at least 1"; the form's checkbox keeps the full approved wording.
+  - A fixed formula reads "= 1, a fixed figure".
+  - "Then add" left blank is refused ("Enter a number."), like every other number on the form.
+  - A completely blank row (no item, no number) is dropped silently, because "Add a row" can leave one behind.
+  - A new item row's label (short description and code) is put in the formula itself, so the working on a site names the item the same way as the formula words do.

@@ -1,0 +1,57 @@
+{% comment %}
+DW-14C — See the effect (included by formulas.html). `effect` is formula_page.shape_effect():
+totals for everyone; site rows only for sites this user can open (C5), then "and N on sites
+you can't open". A failing site is named with a reason, never a figure. Nothing is saved.
+{% endcomment %}
+<div class="card shadow-sm border-0 mb-3" data-fx="effect"><div class="card-body small">
+  <h6 class="mb-2">{{ effect.changed }} of {{ effect.open_boqs }} open BOQs would change</h6>
+
+  {% if effect.failures %}
+    <div class="alert alert-danger py-2" data-fx="effect-failures">
+      This change would stop {{ effect.failures }} BOQ{{ effect.failures|pluralize }} from saving.
+      {% for site, reason in effect.failure_rows %}{{ site }}: {{ reason }}. {% endfor %}
+      {% if effect.hidden_failures %}And {{ effect.hidden_failures }} on sites you can't open.{% endif %}
+    </div>
+  {% endif %}
+
+  <div>{{ effect.up }} line{{ effect.up|pluralize }} go up · {{ effect.down }} go down · {{ effect.to_zero }} fall to 0 (line removed at the next save) · {{ effect.added }} get a new line</div>
+  <div>{{ effect.overrides_kept }} overridden line{{ effect.overrides_kept|pluralize }} keep their override</div>
+  <div>{{ effect.typed }} typed quantit{{ effect.typed|pluralize:"y,ies" }} would be replaced by the formula</div>
+  {% if effect.chain %}
+    <div>Other items that move: {% for code, name in effect.chain %}{{ code }}{% if name %} ({{ name }}){% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}</div>
+  {% endif %}
+
+  {% if effect.biggest %}
+    <div class="fw-semibold mt-3 mb-1">The ten biggest changes</div>
+    <table class="table table-sm mb-1" data-fx="biggest">
+      <thead><tr><th>Site</th><th>Item</th><th>Now</th><th>After</th></tr></thead>
+      <tbody>
+        {% for c in effect.biggest %}
+          <tr><td>{{ c.site }}</td><td>{{ c.code }}</td>
+              <td>{% if c.before is None %}—{% else %}{{ c.before|floatformat:"-2" }}{% endif %}</td>
+              <td>{% if c.after is None %}0 (removed){% else %}{{ c.after|floatformat:"-2" }}{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+
+  {% if effect.override_rows %}
+    <div class="fw-semibold mt-3 mb-1">Overrides kept</div>
+    <table class="table table-sm mb-1">
+      <thead><tr><th>Site</th><th>Item</th><th>On the BOQ</th><th>Formula after</th></tr></thead>
+      <tbody>{% for site, code, held, after in effect.override_rows %}<tr><td>{{ site }}</td><td>{{ code }}</td><td>{{ held|floatformat:"-2" }}</td><td>{{ after|floatformat:"-2" }}</td></tr>{% endfor %}</tbody>
+    </table>
+  {% endif %}
+
+  {% if effect.typed_rows %}
+    <div class="fw-semibold mt-3 mb-1">Typed quantities that would be replaced</div>
+    <table class="table table-sm mb-1">
+      <thead><tr><th>Site</th><th>Item</th><th>Typed</th><th>Formula</th></tr></thead>
+      <tbody>{% for site, code, typed, after in effect.typed_rows %}<tr><td>{{ site }}</td><td>{{ code }}</td><td>{{ typed|floatformat:"-2" }}</td><td>{% if after is None %}0 (removed){% else %}{{ after|floatformat:"-2" }}{% endif %}</td></tr>{% endfor %}</tbody>
+    </table>
+  {% endif %}
+
+  {% if effect.hidden_sites %}<div class="text-muted" data-fx="hidden-sites">and {{ effect.hidden_sites }} on sites you can't open</div>{% endif %}
+
+  <div class="text-muted mt-2">{{ effect.pm_approval }} BOQ{{ effect.pm_approval|pluralize }} with the PM and {{ effect.released }} released BOQ{{ effect.released|pluralize }} would change only if reopened and saved.</div>
+</div></div>

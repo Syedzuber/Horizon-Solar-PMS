@@ -1962,6 +1962,9 @@ def design_my_sites(request):
         # for the roles that dashboard admits (a role test, no query); it was a 403 for a
         # PM or SCM user who typed or followed the URL.
         'can_open_design_dashboard': user_can_open_design_dashboard(request.user),
+        # DW-14C: the Formulas link, on the Formulas page's own gate (design users), so a
+        # PM or SCM user who opens this screen is not shown a link that refuses them.
+        'can_open_formulas': user_can_use_design_boq_groups(request.user),
     })
 
 
