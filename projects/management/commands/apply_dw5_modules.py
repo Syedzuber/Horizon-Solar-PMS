@@ -30,6 +30,7 @@ from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
+from projects.formula_checks import GUARD_REFUSAL, formula_version_count
 from projects.forms import catalogue_snapshot, log_catalogue_change
 from projects.models import (
     BOQItemMaster, DesignSettings, MODULE_GROUP_NAME, log_activity,
@@ -88,6 +89,12 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         print_db_banner(self)
+        # DW-14B (V11): with any formula version on the database, refused outright, dry run
+        # included, because the dry run here writes and then rolls back (it is not a pure
+        # read) and the file it loads would replace published formulas.
+        versions = formula_version_count()
+        if versions:
+            raise CommandError(GUARD_REFUSAL.format(n=versions, command='apply_dw5_modules'))
         apply = options['apply']
         path = Path(options['file'])
         if not path.is_file():

@@ -6,6 +6,12 @@ load_formula_rules — make the BOQ formula rules match the rules file (B-2c, 24
     python manage.py load_formula_rules --deactivate R15      # dry run of a switch-off
     python manage.py load_formula_rules --deactivate R15 --apply
 
+DW-14B: ONCE ANY FORMULA VERSION EXISTS THE DATABASE IS IN CHARGE (V11). --apply, with or
+without --deactivate and with any --file, is then refused before anything is read or
+written; the dry run still works, as a comparison, and says so. Formulas are then changed
+only by publishing a version (projects/formula_versions.py). Until start_formula_versions
+has run on a database, everything below holds exactly as before.
+
 THE FILE IS THE SOURCE OF TRUTH (Zuber, B-2c Q6). projects/data/dw16_formula_rules_7dec.json
 (DW-16: the DW-12 file with the two 60 kW ACDBs, OPX-279 and OPX-280, in the closed group
 "all ACDBs", ruling F4-15, every ACDB counts; DW-12 was the DW-11 file with R11, the epoxy
@@ -84,11 +90,13 @@ from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from projects.accb import ACCB_CONFIGURED_CODE
 from projects.boq_formulas import (
     DRIVER_ROLE_CHECK, DRIVER_ROLE_SUM, ROUND_NONE, ROUND_UP, SITE_FACTOR_CHOICES,
-    SITE_FACTOR_MODULE_WP, WARNING_CHECK_CHOICES, DriverSpec, FormulaError, RuleSpec,
-    build_rule_set,
+    SITE_FACTOR_MODULE_WP, WARNING_CHECK_CHOICES, DriverSpec, RuleSpec,
+)
+from projects.formula_checks import (
+    GUARD_NOTICE, GUARD_REFUSAL, formula_version_count, graph_problems, named_codes,
+    rule_problems,
 )
 from projects.models import (
     BOQFormulaDriver, BOQFormulaRule, BOQItem, BOQItemGroup, BOQItemGroupMember,
@@ -222,60 +230,74 @@ def parse_rules(raw):
             raise RulesFileError(f'{where}: {target} is also the target of '
                                  f'{targets[target]}; an item has at most one rule.')
         targets[target] = key
-        rounding = entry.get('rounding')
-        if rounding not in (ROUND_UP, ROUND_NONE):
-            raise RulesFileError(f'{where}: rounding is "{ROUND_UP}" or "{ROUND_NONE}".')
-        for flag in ('floor_one_when_driven', 'active'):
-            if not isinstance(entry.get(flag), bool):
-                raise RulesFileError(f'{where}: {flag} must be true or false.')
-        divisor = _decimal(entry.get('divisor'), 'divisor', where, _PLACES['divisor'])
-        if divisor <= 0:
-            raise RulesFileError(f'{where}: the divisor must be above 0.')
-
-        drivers = []
-        for d in entry.get('drivers') or []:
-            weight = _decimal(d.get('weight', '1'), 'weight', where, _PLACES['weight'])
-            label = (d.get('label') or '').strip()
-            if ('item' in d) == ('group' in d):
-                raise RulesFileError(f'{where}: a driver names exactly one of "item" and '
-                                     f'"group".')
-            if 'item' in d:
-                driver = {'item': _text(d['item'], 'item', where).upper(),
-                          'unit': _text(d.get('unit'), 'driver unit', where),
-                          'weight': weight, 'label': label}
-            else:
-                name = _text(d['group'], 'group', where)
-                if name not in group_names:
-                    raise RulesFileError(f'{where}: group {name!r} is not in "groups".')
-                driver = {'group': name, 'weight': weight, 'label': label}
-            # DW-6: "role" stored only for a cross-check line, so a file without it parses
-            # (and checksums) exactly as before.
-            role = d.get('role', DRIVER_ROLE_SUM)
-            if role not in (DRIVER_ROLE_SUM, DRIVER_ROLE_CHECK):
-                raise RulesFileError(f'{where}: a driver role is "{DRIVER_ROLE_SUM}" or '
-                                     f'"{DRIVER_ROLE_CHECK}".')
-            if role == DRIVER_ROLE_CHECK:
-                driver['role'] = DRIVER_ROLE_CHECK
-            drivers.append(driver)
-        extras = _rule_extras(entry, where, drivers)
-        excel = entry.get('excel') or {}
-        rules.append({
-            'key': key, 'target': target,
-            'unit': _text(entry.get('unit'), 'unit', where),
-            'summary': _text(entry.get('summary'), 'summary', where),
-            'drivers': drivers,
-            'multiplier': _decimal(entry.get('multiplier'), 'multiplier', where,
-                                   _PLACES['multiplier']),
-            'divisor': divisor,
-            'constant': _decimal(entry.get('constant'), 'constant', where,
-                                 _PLACES['constant']),
-            'rounding': rounding,
-            'floor_one_when_driven': entry['floor_one_when_driven'],
-            'active': entry['active'],
-            'excel': {'row': excel.get('row'), 'formula': excel.get('formula', '')},
-            **extras,
-        })
+        rules.append(parse_rule_entry(entry, group_names))
     return groups, rules
+
+
+def parse_rule_entry(entry, group_names):
+    """One rule entry, every value normalised; raises RulesFileError naming the first
+    problem. Pure. DW-14B: split out of parse_rules() unchanged, so a formula version's
+    JSON (formula_versions) is read by exactly the code that reads the file. Checks that
+    need the whole file (a key or target listed twice) stay in parse_rules()."""
+    key = _text(entry.get('key'), 'key', 'rule')
+    where = f'rule {key}'
+    if not KEY_RE.fullmatch(key):
+        raise RulesFileError(f'{where}: a key is R, a number and at most one letter '
+                             f'(R7a), or capital letters and digits (INC2P).')
+    target = _text(entry.get('target'), 'target', where).upper()
+    rounding = entry.get('rounding')
+    if rounding not in (ROUND_UP, ROUND_NONE):
+        raise RulesFileError(f'{where}: rounding is "{ROUND_UP}" or "{ROUND_NONE}".')
+    for flag in ('floor_one_when_driven', 'active'):
+        if not isinstance(entry.get(flag), bool):
+            raise RulesFileError(f'{where}: {flag} must be true or false.')
+    divisor = _decimal(entry.get('divisor'), 'divisor', where, _PLACES['divisor'])
+    if divisor <= 0:
+        raise RulesFileError(f'{where}: the divisor must be above 0.')
+
+    drivers = []
+    for d in entry.get('drivers') or []:
+        weight = _decimal(d.get('weight', '1'), 'weight', where, _PLACES['weight'])
+        label = (d.get('label') or '').strip()
+        if ('item' in d) == ('group' in d):
+            raise RulesFileError(f'{where}: a driver names exactly one of "item" and '
+                                 f'"group".')
+        if 'item' in d:
+            driver = {'item': _text(d['item'], 'item', where).upper(),
+                      'unit': _text(d.get('unit'), 'driver unit', where),
+                      'weight': weight, 'label': label}
+        else:
+            name = _text(d['group'], 'group', where)
+            if name not in group_names:
+                raise RulesFileError(f'{where}: group {name!r} is not in "groups".')
+            driver = {'group': name, 'weight': weight, 'label': label}
+        # DW-6: "role" stored only for a cross-check line, so a file without it parses
+        # (and checksums) exactly as before.
+        role = d.get('role', DRIVER_ROLE_SUM)
+        if role not in (DRIVER_ROLE_SUM, DRIVER_ROLE_CHECK):
+            raise RulesFileError(f'{where}: a driver role is "{DRIVER_ROLE_SUM}" or '
+                                 f'"{DRIVER_ROLE_CHECK}".')
+        if role == DRIVER_ROLE_CHECK:
+            driver['role'] = DRIVER_ROLE_CHECK
+        drivers.append(driver)
+    extras = _rule_extras(entry, where, drivers)
+    excel = entry.get('excel') or {}
+    return {
+        'key': key, 'target': target,
+        'unit': _text(entry.get('unit'), 'unit', where),
+        'summary': _text(entry.get('summary'), 'summary', where),
+        'drivers': drivers,
+        'multiplier': _decimal(entry.get('multiplier'), 'multiplier', where,
+                               _PLACES['multiplier']),
+        'divisor': divisor,
+        'constant': _decimal(entry.get('constant'), 'constant', where,
+                             _PLACES['constant']),
+        'rounding': rounding,
+        'floor_one_when_driven': entry['floor_one_when_driven'],
+        'active': entry['active'],
+        'excel': {'row': excel.get('row'), 'formula': excel.get('formula', '')},
+        **extras,
+    }
 
 
 def _rule_extras(entry, where, drivers):
@@ -466,40 +488,14 @@ def _rules_with_drivers(queryset):
 def plan_load(groups, rules):
     """What --apply would write, and every refusal. Reads only."""
     plan = Plan()
-    codes = {r['target'] for r in rules}
-    for r in rules:
-        codes.update(d['item'] for d in r['drivers'] if 'item' in d)
-    for g in groups:
-        codes.update(g['members'])
+    codes = named_codes(rules, groups)
     # Every catalogue row the file names, in one query.
     items = {m.code: m for m in BOQItemMaster.objects.filter(code__in=codes)}
     plan.items = items
 
-    for code in sorted(codes - set(items)):
-        plan.problems.append(f'{code} is not in the catalogue.')
-    for code in sorted(c for c in codes & set(items) if items[c].project_type != 'OPEX'):
-        plan.problems.append(f'{code} is not a RESCO item; every rule here is RESCO.')
-    for r in rules:
-        item = items.get(r['target'])
-        if item is None:
-            continue
-        if r['target'] == ACCB_CONFIGURED_CODE:
-            plan.problems.append(f"{r['key']}: {ACCB_CONFIGURED_CODE} is written only by the "
-                                 f"ACCB section and cannot be calculated.")
-        if not item.is_active:
-            plan.problems.append(f"{r['key']}: the target {item.code} is retired.")
-        if item.is_mandatory:
-            plan.problems.append(f"{r['key']}: the target {item.code} is mandatory; a "
-                                 f"calculated item cannot also be filled in by hand on "
-                                 f"every BOQ.")
-        if item.unit != r['unit']:
-            plan.problems.append(f"{r['key']}: {item.code} is in {item.unit} in the "
-                                 f"catalogue, not {r['unit']}.")
-        for d in r['drivers']:
-            driver = items.get(d.get('item'))
-            if driver is not None and driver.unit != d['unit']:
-                plan.problems.append(f"{r['key']}: the driver {driver.code} is in "
-                                     f"{driver.unit} in the catalogue, not {d['unit']}.")
+    # DW-14B (V6): the per-item and per-rule checks live in formula_checks, shared with the
+    # publish service; the wording of every check that was here is unchanged.
+    plan.problems.extend(rule_problems(rules, groups, items))
 
     # B-2b's demo rules are test data on the same items (OPX-184, OPX-185): they must go
     # first, through their own command, which also removes their records.
@@ -587,21 +583,9 @@ def _check_loop(plan, groups, rules, items):
             # DW-9B (G2): a wattage rule raises the mixed-wattage warning, so it too may
             # read only hand-entered lines (raises_warnings).
             site_factor=r.get('site_factor', '')))
-    try:
-        build_rule_set(specs, {m.pk: m.code for m in items.values()}, {})
-    except FormulaError as exc:
-        plan.problems.append(str(exc))
-        return
-    # DW-6: a rule that raises warnings reads only hand-entered lines (the save-time check
-    # in validate_formula_rules() says the same); refused here first, with nothing written.
-    targets = {s.target_id for s in specs}
-    codes = {m.pk: m.code for m in items.values()}
-    for s in specs:
-        if s.raises_warnings and s.dependency_ids() & targets:
-            plan.problems.append(
-                f'{codes[s.target_id]}: a rule that raises warnings may read only lines '
-                f'entered by hand, not ' + ', '.join(sorted(codes[i] for i in
-                                                          s.dependency_ids() & targets)) + '.')
+    # DW-14B (V6): the loop and the DW-6 "reads only hand-entered lines" test are shared
+    # with the publish service (formula_checks.graph_problems), worded as before.
+    plan.problems.extend(graph_problems(specs, {m.pk: m.code for m in items.values()}))
 
 
 # ---------------------------------------------------------------------------
@@ -704,11 +688,22 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         print_db_banner(self)
+        apply = options['apply']
+        # DW-14B (V11): once any formula version exists, the database is in charge. --apply
+        # (with --deactivate too, and with any --file) is refused before the file is even
+        # read, so nothing is written; the dry run still compares the file with the
+        # database, and says who is in charge. With no versions, nothing here changes.
+        versions = formula_version_count()
+        if versions and apply:
+            raise CommandError(GUARD_REFUSAL.format(n=versions,
+                                                    command='load_formula_rules --apply'))
         path = Path(options['file'])
         if not path.is_file():
             raise CommandError(f'No such file: {path}')
         groups, rules, sha = read_file(path)
-        apply = options['apply']
+        if versions:
+            self._say('NOTE: ' + GUARD_NOTICE.format(n=versions) + ' This dry run only '
+                      'compares the file with the database; --apply is refused.')
         mode = 'APPLY' if apply else 'DRY RUN (nothing written; use --apply to write)'
         self._say(f'load_formula_rules - {mode}')
         self._say(f'file: {path}')

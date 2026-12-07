@@ -23,7 +23,7 @@ from .models import (
     NotificationTemplate, NotificationEventSetting, NotificationEventSettingChange,
     ContractorAttendance, ContractorAttendanceRevision,
     ScheduleBlock, ScheduleBlockTask, log_activity,
-    BOQItemGroup, BOQItemGroupMember, BOQFormulaRule, BOQFormulaDriver,
+    BOQItemGroup, BOQItemGroupMember, BOQFormulaRule, BOQFormulaDriver, BOQFormulaVersion,
     BOQLineOverride, BOQRecalculation,
     PaymentReceipt, PaymentReceiptQuery,
 )
@@ -1315,6 +1315,16 @@ class BOQFormulaDriverInline(_ReadOnlyInline):
 class BOQItemGroupAdmin(_ApprovalRecordAdmin):
     list_display = ['name', 'label', 'updated_at']
     inlines      = [BOQItemGroupMemberInline]
+
+
+@admin.register(BOQFormulaVersion)
+class BOQFormulaVersionAdmin(_ApprovalRecordAdmin):
+    """DW-14B: view-only, as the rules are. Versions are written by the publish service and
+    start_formula_versions only; a published one is never changed or deleted."""
+    list_display = ['key', 'number', 'target', 'status', 'drafted_by_name',
+                    'published_by_name', 'published_at']
+    list_filter  = ['status']
+    list_select_related = ['target']
 
 
 @admin.register(BOQFormulaRule)

@@ -94,6 +94,11 @@ NON_ACTIVITY_CODES = frozenset({
     # show each site "Active today" and credit the admin with Design work in the Reports. The
     # entry still shows on the site's overview feed and timeline, which do not read this set.
     'boq_formula_catch_up',             # recalculate_open_boqs --apply
+    # DW-14B (Zuber, Q13): creating the starting formula versions is a one-off data step
+    # with no site. 'boq_formula_version_published' is deliberately NOT here: publishing a
+    # formula is the Design Head's own act (it carries no site either, so it never makes a
+    # site "Active today").
+    'boq_formula_versions_started',     # start_formula_versions --apply
 })
 # 'milestone_amounts_imported' is deliberately NOT 'milestone_amounts_set': the Finance
 # Head check "Amount changed after Received" reads only the latter, so Finance's first

@@ -2180,6 +2180,152 @@ class BOQRecalculation(models.Model):
                 f"{self.quantity_before} → {self.quantity_after} ({self.source})")
 
 
+# ---------------------------------------------------------------------------
+# DW-14B — formula versions (groundwork for the formula editor; no screen yet)
+#
+# A VERSION IS A JSON COPY OF ONE RULE, in the rules file's own entry format (target, unit,
+# summary, drivers, multiplier, divisor, constant, rounding, floor, active, and DW-6's
+# optional keys). Drafts may be incomplete. THE LIVE TABLES (BOQFormulaRule and its drivers)
+# ARE WRITTEN ONLY BY THE PUBLISH SERVICE (formula_versions.publish_version), exactly as the
+# loader's replace writes them; load_rules() and evaluate() never read this table.
+#
+# ONCE ANY ROW EXISTS HERE THE DATABASE IS IN CHARGE: load_formula_rules --apply,
+# apply_dw5_modules and seed_formula_demo refuse (formula_versions_exist()).
+#
+# A SWITCH-OFF IS A VERSION TOO: its definition says "active": false (as in the rules file),
+# publishing it retires the live rule row and creates none, and its `rule` stays empty.
+# Switching back on is a version with "active": true; its publish reactivates the identical
+# retired row (as the loader's reactivate does), so the rule's history stays on one row.
+#
+# A PUBLISHED VERSION IS NEVER CHANGED OR DELETED, by the model or by its QuerySet, as the
+# B-5b snapshots (SnapshotImmutableError). Drafts stay editable for the DW-14D screen.
+# ---------------------------------------------------------------------------
+
+FORMULA_VERSION_DRAFT     = 'draft'
+FORMULA_VERSION_SUBMITTED = 'submitted'
+FORMULA_VERSION_PUBLISHED = 'published'
+FORMULA_VERSION_RETURNED  = 'returned'
+FORMULA_VERSION_STATUS_CHOICES = [
+    (FORMULA_VERSION_DRAFT,     'Draft'),
+    (FORMULA_VERSION_SUBMITTED, 'Submitted to the Design Head'),
+    (FORMULA_VERSION_PUBLISHED, 'Published'),
+    (FORMULA_VERSION_RETURNED,  'Returned to the drafter'),
+]
+
+
+class FormulaVersionImmutableError(Exception):
+    """Raised on any attempt to change or delete a PUBLISHED BOQFormulaVersion (V2)."""
+
+
+class BOQFormulaVersionQuerySet(models.QuerySet):
+    """Refuses bulk writes that would change or delete a published version (V2).
+
+    THE ONE UPDATE ALWAYS ALLOWED sets drafted_by and/or published_by to None: Django's
+    delete collector applies SET_NULL through QuerySet.update() when a profile is deleted,
+    and the *_name columns keep who it was."""
+
+    def _touches_published(self):
+        return self.filter(status=FORMULA_VERSION_PUBLISHED).exists()
+
+    def update(self, **kwargs):
+        if kwargs and set(kwargs) <= {'drafted_by', 'published_by'} \
+                and all(value is None for value in kwargs.values()):
+            return super().update(**kwargs)
+        if self._touches_published():
+            raise FormulaVersionImmutableError('A published formula version is never changed.')
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if self.filter(pk__in=[o.pk for o in objs],
+                       status=FORMULA_VERSION_PUBLISHED).exists():
+            raise FormulaVersionImmutableError('A published formula version is never changed.')
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._touches_published():
+            raise FormulaVersionImmutableError('A published formula version is never deleted.')
+        return super().delete()
+
+
+class BOQFormulaVersion(models.Model):
+    """One numbered version of one formula rule: R11 v1, v2 ... (DW-14B, V2)."""
+
+    key    = models.CharField(max_length=16)  # R11, INC2P, R26: fixed to one target for ever; never reused (V3)
+    number = models.PositiveIntegerField()  # 1, 2, ... within the key
+    target = models.ForeignKey('BOQItemMaster', on_delete=models.PROTECT,
+                               related_name='formula_versions')  # The item the rule computes; PROTECT: catalogue rows are retired, never deleted
+    definition = models.JSONField()  # The rule as one rules-file entry; may be incomplete while a draft
+    status = models.CharField(max_length=12, choices=FORMULA_VERSION_STATUS_CHOICES,
+                              default=FORMULA_VERSION_DRAFT)
+    based_on = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT,
+                                 related_name='+')  # The version whose definition was copied (go back: the older one); empty for a new rule and for v1
+    replaces = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT,
+                                 related_name='+')  # Addition A: the key's LIVE version when this draft was made; empty for a new rule. Publish refuses once it is no longer live
+    reason = models.TextField(blank=True, default='')  # Why; required to publish (CHECK)
+    drafted_by = models.ForeignKey('UserProfile', null=True, blank=True,
+                                   on_delete=models.SET_NULL,
+                                   related_name='formula_versions_drafted')  # SET_NULL: profiles are deactivated, not deleted
+    drafted_by_name = models.CharField(max_length=150)  # Display name at the time; survives drafted_by going NULL
+    published_by = models.ForeignKey('UserProfile', null=True, blank=True,
+                                     on_delete=models.SET_NULL,
+                                     related_name='formula_versions_published')  # SET_NULL, as drafted_by
+    published_by_name = models.CharField(max_length=150, blank=True, default='')
+    created_at   = models.DateTimeField(auto_now_add=True)
+    updated_at   = models.DateTimeField(auto_now=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    returned_at  = models.DateTimeField(null=True, blank=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+    rule = models.ForeignKey('BOQFormulaRule', null=True, blank=True, on_delete=models.PROTECT,
+                             related_name='versions')  # The live row active after publish; empty for a switch-off and for drafts
+    preview = models.JSONField(null=True, blank=True)  # The confirmed preview's figures (counts, ten biggest), as published
+    preview_fingerprint = models.CharField(max_length=64, blank=True, default='')  # Live-rules fingerprint the preview was made against
+
+    objects = BOQFormulaVersionQuerySet.as_manager()
+
+    class Meta:
+        ordering = ['key', 'number']
+        constraints = [
+            models.UniqueConstraint(fields=['key', 'number'],
+                                    name='boqformulaversion_unique_number_per_key'),
+            models.CheckConstraint(
+                condition=models.Q(status__in=[v for v, _ in FORMULA_VERSION_STATUS_CHOICES]),
+                name='boqformulaversion_status_known'),
+            # A published version always says why, who and when; the service checks first,
+            # the database is the backstop.
+            models.CheckConstraint(
+                condition=(~models.Q(status=FORMULA_VERSION_PUBLISHED)
+                           | (~models.Q(reason='') & models.Q(published_at__isnull=False)
+                              & ~models.Q(published_by_name=''))),
+                name='boqformulaversion_published_complete'),
+        ]
+        indexes = [
+            # The latest published version per target: the export and the loader's notice.
+            models.Index(fields=['target', 'status', '-number'],
+                         name='boqformulaversion_target_idx'),
+        ]
+
+    def save(self, *args, **kwargs):
+        # RACE: two saves of one draft race only on the draft (last wins); a published row
+        # is re-read here, so a stale in-memory copy cannot overwrite it.
+        if not self._state.adding:
+            stored = (BOQFormulaVersion.objects.filter(pk=self.pk)
+                      .values_list('status', flat=True).first())
+            if stored == FORMULA_VERSION_PUBLISHED:
+                raise FormulaVersionImmutableError(
+                    'A published formula version is never changed.')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        stored = (BOQFormulaVersion.objects.filter(pk=self.pk)
+                  .values_list('status', flat=True).first())
+        if stored == FORMULA_VERSION_PUBLISHED:
+            raise FormulaVersionImmutableError('A published formula version is never deleted.')
+        return super().delete(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.key} v{self.number} ({self.status})"
+
+
 class Notification(models.Model):
     """In-app notification for a UserProfile. Marked read when they visit the notifications page."""
 

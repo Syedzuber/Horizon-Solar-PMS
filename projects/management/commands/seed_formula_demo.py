@@ -60,6 +60,15 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         print_db_banner(self)
+        # DW-14B (V11): with any formula version on the database, refused outright, --remove
+        # included. Demo rules beside published formulas would change real figures, and
+        # start_formula_versions refuses while demo rules exist, so there are none to remove.
+        # Lazy import: the module docstring explains this command keeps `manage.py help`
+        # cheap by importing project modules at call time (no circular import here).
+        from projects.formula_checks import GUARD_REFUSAL, formula_version_count
+        versions = formula_version_count()
+        if versions:
+            raise CommandError(GUARD_REFUSAL.format(n=versions, command='seed_formula_demo'))
         if not settings.DEBUG:
             raise CommandError(REFUSE_DEBUG)
         if not database_is_local():
