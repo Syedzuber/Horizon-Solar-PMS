@@ -400,7 +400,7 @@ BAD_SETUPS = [
                       'out_option': ['MCB-25'], 'out_spd': ['0']}),
     ('blank incomer', {'accb_type': 'Type-1', 'in_option': [''],
                        'out_option': ['MCB-25'], 'out_spd': ['0']}),
-    ('a rating not in the list', {'accb_type': 'Type-1', 'in_option': ['MCCB-150'],
+    ('a rating not in the list', {'accb_type': 'Type-1', 'in_option': ['MCCB-160'],
                                   'out_option': ['MCB-25'], 'out_spd': ['0']}),
     ('missing SPD value', {'accb_type': 'Type-1', 'in_option': ['MCB-25'],
                            'out_option': ['MCB-25', 'MCB-30'], 'out_spd': ['0']}),

@@ -9,7 +9,7 @@ page's json_script "accbData"; `reviewer` in that data switches on the pop-up be
 (function () {
   var DATA = JSON.parse(document.getElementById('accbData').textContent);
   // B-3c: the fixed switchgear list, by option code. From the server (accb.ACCB_SWITCHGEAR)
-  // so the page never holds its own copy of the 11 texts.
+  // so the page never holds its own copy of the fixed list's texts.
   var OPTIONS = {};
   DATA.switchgear.forEach(function (o) { OPTIONS[o.code] = o; });
 

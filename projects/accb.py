@@ -6,14 +6,14 @@ PURE, AND THAT IS THE POINT. Nothing here touches the database, a request or a m
 The functions below are the single definition of the approved description wording, of the
 SCM grouping identity, of the one-line summary the activity log carries, and of the
 server-side validation. The ACCB view, the B-4 copy, the SCM aggregate and the tests all
-call these; the designer's live preview in opex_boq_entry.html is a JavaScript COPY of
-accb_description() for display only, and the server always regenerates the text from the
-stored configuration.
+call these; the designer's live preview in partials/accb_configurator_script.html is a
+JavaScript COPY of accb_description() for display only, and the server always regenerates
+the text from the stored configuration.
 
 B-3c (Zuber, 23 Nov) — SWITCHGEAR FROM A FIXED LIST, SPD PER O/G FEEDER. Every feeder picks
-one of the 11 options in ACCB_SWITCHGEAR (no typed rating, no separate breaker choice) and
-each O/G feeder carries its own SPD tick. This supersedes ruling 26 and the B-3 decisions
-on ratings and on one SPD per ACCB.
+one option of the fixed list in ACCB_SWITCHGEAR (no typed rating, no separate breaker
+choice) and each O/G feeder carries its own SPD tick. This supersedes ruling 26 and the
+B-3 decisions on ratings and on one SPD per ACCB.
 
 THIS MODULE IMPORTS NO MODELS. models.py imports the constants from here (the catalogue
 code, the type list), so an import in the other direction would be circular.
@@ -53,11 +53,14 @@ ACCB_POLES_VOLTAGE = '4P 415V'
 _MCCB_TEXT = ('4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + '
               'Spreader Terminals')
 
-#: B-3c ruling 1 — THE switchgear list: (breaker, rating, text), in the ruling's order.
-#: The same 11 on the I/C and the O/G side. The dropdown, the validator, the description,
+#: B-3c ruling 1 — THE switchgear list: (breaker, rating, text), in rating order.
+#: The same 13 on the I/C and the O/G side. The dropdown, the validator, the description,
 #: the grouping key and the tests all read this one constant; nothing else may list them.
 #: Every rating belongs to exactly one breaker, which is what lets the description and the
 #: key sort by rating alone.
+#: DW-15 (DW-R23, 7 Dec): 150A and 225A added, worded exactly as the 125A MCCB. Inserting
+#: them mid-list is safe because nothing identifies an option by its position: a stored
+#: feeder, a posted value and the key all name the (breaker, rating) pair (accb_option_code).
 ACCB_SWITCHGEAR = (
     ('MCB', 25, '25A, 4P, MCB'),
     ('MCB', 30, '30A, 4P, MCB'),
@@ -65,7 +68,9 @@ ACCB_SWITCHGEAR = (
     ('MCB', 63, '63A, 4P, MCB'),
     ('MCCB', 100, f'100A, {_MCCB_TEXT}'),
     ('MCCB', 125, f'125A, {_MCCB_TEXT}'),
+    ('MCCB', 150, f'150A, {_MCCB_TEXT}'),
     ('MCCB', 200, f'200A, {_MCCB_TEXT}'),
+    ('MCCB', 225, f'225A, {_MCCB_TEXT}'),
     ('MCCB', 250, f'250A, {_MCCB_TEXT}'),
     ('MCCB', 320, f'320A, {_MCCB_TEXT}'),
     ('MCCB', 400, f'400A, {_MCCB_TEXT}'),
@@ -162,8 +167,8 @@ def accb_description(config):
     THE SOURCE OF TRUTH for the wording. It is stored on BOQItem.description when the
     designer saves, so the download, the snapshots, the review panel, the SE drawings card
     and the vendor order line all show it without knowing it was generated. The longest
-    text the rules can produce is 2,446 characters (B-3c pre-flight P5); every column it is
-    copied into automatically is unbounded text.
+    text the rules can produce is 2,937 characters (DW-15 pre-flight P4, 13 options); every
+    column it is copied into automatically is unbounded text.
     """
     return (f'ACCB {config["type"]}, {ACCB_POLES_VOLTAGE}. '
             f'I/C Feeder {_count_text(len(config["in"]))}: {_incomer_groups(config["in"])}. '
@@ -243,7 +248,7 @@ def _parse_side(label, options, errors):
         pair = _PAIR_BY_CODE.get(str(raw if raw is not None else '').strip())
         if pair is None:
             # A rating not in the list, a swapped breaker/rating pair and a blank all land
-            # here: none of them is one of the 11 options.
+            # here: none of them is an option of the fixed list.
             errors.append(f'{label} feeder {position}: choose the switchgear from the list.')
             continue
         pairs.append(pair)
@@ -261,7 +266,7 @@ def validate_accb_config(accb_type, in_options, out_options, out_spds, in_spds=(
     (stored_accb_config).
 
     Rules (B-3c T1): type in Type-1 / Type-2; 1 to 20 feeders on each side; each feeder one
-    of the 11 options in ACCB_SWITCHGEAR; each O/G feeder a '1'/'0' SPD value; no SPD value
+    of the 13 options in ACCB_SWITCHGEAR; each O/G feeder a '1'/'0' SPD value; no SPD value
     on any I/C feeder. No check that the output rating covers the inputs (prototype answer
     3 — the designer's judgement).
     """
@@ -293,7 +298,7 @@ def validate_accb_config(accb_type, in_options, out_options, out_spds, in_spds=(
 
 
 def stored_feeder_option(feeder):
-    """A stored feeder's option code, or '' when it is not one of the 11 (a configuration
+    """A stored feeder's option code, or '' when it is not on the fixed list (a configuration
     saved before B-3c, or a malformed entry). Never raises."""
     if not isinstance(feeder, dict):
         return ''

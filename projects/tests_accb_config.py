@@ -3,7 +3,8 @@ B-3a verification — configured ACCBs: one configured BOQ line per ACCB.
 
 WHAT THIS FILE PROVES
 ---------------------
-  * B-3c: the switchgear list is the ruling's 11 options word for word.
+  * B-3c + DW-15 (DW-R23): the switchgear list is the fixed list's 13 options word for
+    word, in order.
   * The wording. accb_description() reproduces B-3c ruling 3's two examples word for word,
     and each rule behind them (1 vs N feeders, grouping, rating high to low, "with SPD"
     before "without SPD" for the same option).
@@ -47,8 +48,8 @@ from django.utils.html import escape
 
 from .accb import (
     ACCB_CATALOGUE_LOCKED_MESSAGE, ACCB_CONFIGURED_CODE, ACCB_REENTER_MESSAGE,
-    ACCB_REVIEWER_MESSAGE, ACCB_SWITCHGEAR, ACCB_UPLOAD_REFUSED_MESSAGE, accb_config_key,
-    accb_description, accb_summary, stored_accb_config, validate_accb_config,
+    ACCB_MAX_FEEDERS, ACCB_REVIEWER_MESSAGE, ACCB_SWITCHGEAR, ACCB_UPLOAD_REFUSED_MESSAGE,
+    accb_config_key, accb_description, accb_summary, stored_accb_config, validate_accb_config,
 )
 from .design_views import _boq_review_panel, aggregate_group_boq
 from .forms import BOQItemMasterForm
@@ -92,7 +93,8 @@ EX_TYPE1_TEXT = (
     'Spreader Terminals, with SPD; 1 x 125A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended '
     'Rotary Handle + Spreader Terminals, without SPD.')
 
-#: B-3c ruling 1, copied from the ruling's table by hand: the constant must equal it.
+#: B-3c ruling 1 plus DW-R23's 150A and 225A (DW-15), copied by hand, never read from the
+#: constant: the constant must equal it.
 RULING_SWITCHGEAR = (
     ('MCB', 25, '25A, 4P, MCB'),
     ('MCB', 30, '30A, 4P, MCB'),
@@ -100,7 +102,9 @@ RULING_SWITCHGEAR = (
     ('MCB', 63, '63A, 4P, MCB'),
     ('MCCB', 100, '100A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + Spreader Terminals'),
     ('MCCB', 125, '125A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + Spreader Terminals'),
+    ('MCCB', 150, '150A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + Spreader Terminals'),
     ('MCCB', 200, '200A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + Spreader Terminals'),
+    ('MCCB', 225, '225A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + Spreader Terminals'),
     ('MCCB', 250, '250A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + Spreader Terminals'),
     ('MCCB', 320, '320A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + Spreader Terminals'),
     ('MCCB', 400, '400A, 4P, 36kA, MCCB with S/C & O/L TM Based Extended Rotary Handle + Spreader Terminals'),
@@ -110,13 +114,15 @@ RULING_SWITCHGEAR = (
 
 #: What B-3 wrote on the line of the legacy ACCB the tests seed (_seed_legacy_accb).
 LEGACY_TEXT = ('ACCB Type-2, I/C Feeder 1 No. with MCCB 4P 415V 100A; O/G Feeder 1 No. with '
-               'MCCB 4P 415V 150A, with SPD')
+               'MCCB 4P 415V 160A, with SPD')
 
 
 def _longest_config():
     """The longest description the rules allow (B-3c pre-flight P5): 20 I/C feeders using
-    all 11 options, and 20 O/G feeders in 20 different (option, SPD) groups, MCCBs first."""
-    incomers = [(b, r) for b, r, _t in ACCB_SWITCHGEAR] + [('MCCB', 630)] * 9
+    every option of the fixed list, and 20 O/G feeders in 20 different (option, SPD)
+    groups, MCCBs first. Sized from the list, so it stays 20 + 20 when the list grows."""
+    incomers = ([(b, r) for b, r, _t in ACCB_SWITCHGEAR] +
+                [('MCCB', 630)] * (ACCB_MAX_FEEDERS - len(ACCB_SWITCHGEAR)))
     groups = [(b, r, s) for b, r, _t in ACCB_SWITCHGEAR for s in (True, False)]
     outgoings = sorted(groups, key=lambda g: g[0] != 'MCCB')[:20]
     return cfg('Type-2', incomers, outgoings)
@@ -183,9 +189,12 @@ class DescriptionTests(SimpleTestCase):
             f'O/G Feeder 5 Nos.: 1 x 250A, {MCCB}, with SPD; 1 x 250A, {MCCB}, without SPD; '
             f'1 x 30A, 4P, MCB, with SPD; 2 x 30A, 4P, MCB, without SPD.'))
 
-    def test_the_longest_description_is_2446_characters(self):
-        # Pre-flight P5: every column it is copied into automatically is unbounded text.
-        self.assertEqual(len(accb_description(_longest_config())), 2446)
+    def test_the_longest_description_is_2937_characters(self):
+        # DW-15 pre-flight P4 (13 options; B-3c's 11 gave 2,446): every column it is
+        # copied into automatically is unbounded text.
+        longest = _longest_config()
+        self.assertEqual((len(longest['in']), len(longest['out'])), (20, 20))
+        self.assertEqual(len(accb_description(longest)), 2937)
 
 
 class ConfigKeyTests(SimpleTestCase):
@@ -243,8 +252,8 @@ class SummaryAndLogTests(SimpleTestCase):
         self.assertEqual(accb_summary(EX_TYPE1), 'Type-1 · I/C 3 · O/G 2 · SPD 1')
 
     def test_a_stored_feeder_without_spd_counts_as_no_spd(self):
-        legacy = {'type': 'Type-2', 'in': [{'breaker': 'MCCB', 'rating': 150}],
-                  'out': [{'breaker': 'MCCB', 'rating': 150}]}
+        legacy = {'type': 'Type-2', 'in': [{'breaker': 'MCCB', 'rating': 160}],
+                  'out': [{'breaker': 'MCCB', 'rating': 160}]}
         self.assertEqual(accb_summary(legacy), 'Type-2 · I/C 1 · O/G 1 · SPD 0')
 
     def test_the_longest_log_line_fits_in_255(self):
@@ -276,7 +285,9 @@ class ValidationTests(SimpleTestCase):
 
     def test_every_option_and_twenty_feeders_are_accepted(self):
         codes = [f'{b}-{r}' for b, r, _t in ACCB_SWITCHGEAR]
-        config = self._ok(in_options=codes, out_options=codes, out_spds=['1', '0'] * 5 + ['1'])
+        # One SPD value per O/G feeder, alternating, sized from the list (DW-15: 13 options).
+        config = self._ok(in_options=codes, out_options=codes,
+                          out_spds=[('1', '0')[i % 2] for i in range(len(codes))])
         self.assertEqual([(f['breaker'], f['rating']) for f in config['out']],
                          [(b, r) for b, r, _t in ACCB_SWITCHGEAR])
         config = self._ok(in_options=['MCB-25'] * 20, out_options=['MCB-25'] * 20,
@@ -326,7 +337,7 @@ class StoredConfigTests(SimpleTestCase):
 
     def test_an_old_format_configuration_is_refused(self):
         cases = {
-            'typed rating':      {'in': [{'breaker': 'MCCB', 'rating': 150}],
+            'typed rating':      {'in': [{'breaker': 'MCCB', 'rating': 160}],
                                   'out': [{'breaker': 'MCCB', 'rating': 200, 'spd': True}]},
             'no per-feeder SPD': {'in': [{'breaker': 'MCCB', 'rating': 100}],
                                   'out': [{'breaker': 'MCCB', 'rating': 200}]},
@@ -426,7 +437,7 @@ class ACCBBase(TestCase):
 
     def _seed_legacy_accb(self, site=None):
         """An ACCB exactly as B-3 saved it, before the fixed switchgear list: a typed
-        rating (150, not in the list), one SPD per ACCB, no per-feeder SPD, the old wording
+        rating (160, not in the list), one SPD per ACCB, no per-feeder SPD, the old wording
         and the old key."""
         boq = self._boq(site)
         line = BOQItem.objects.create(
@@ -438,8 +449,8 @@ class ACCBBase(TestCase):
         return ACCBConfig.objects.create(
             boq=boq, boq_item=line, number=number, accb_type='Type-2', has_spd=True,
             feeders={'in': [{'breaker': 'MCCB', 'rating': 100}],
-                     'out': [{'breaker': 'MCCB', 'rating': 150}]},
-            config_key='Type-2|SPD|IN:MCCB-100|OUT:MCCB-150')
+                     'out': [{'breaker': 'MCCB', 'rating': 160}]},
+            config_key='Type-2|SPD|IN:MCCB-100|OUT:MCCB-160')
 
     def _design_lock(self, assignment=None):
         assignment = assignment or self.assignment
@@ -693,7 +704,7 @@ class DesignerACCBTests(ACCBBase):
                           .split('</script>', 1)[0])
         return html, data
 
-    def test_each_feeder_offers_the_11_options_and_saved_ones_come_back_by_code(self):
+    def test_each_feeder_offers_the_13_options_and_saved_ones_come_back_by_code(self):
         """B-3c: one dropdown of the fixed list; no ampere box, breaker select or card-level
         SPD; the saved ACCB's feeders come back as option codes with their SPD ticks."""
         self._seed_accb(EX_TYPE1)
@@ -745,7 +756,7 @@ class DesignerACCBTests(ACCBBase):
             'out_spd': ['1']})
         legacy.refresh_from_db()
         self.assertEqual(legacy.boq_item.description, LEGACY_TEXT)
-        self.assertEqual(legacy.config_key, 'Type-2|SPD|IN:MCCB-100|OUT:MCCB-150')
+        self.assertEqual(legacy.config_key, 'Type-2|SPD|IN:MCCB-100|OUT:MCCB-160')
         self._accb_post('save', EX_TYPE2, accb_id=legacy.pk)
         legacy.refresh_from_db()
         legacy.boq_item.refresh_from_db()

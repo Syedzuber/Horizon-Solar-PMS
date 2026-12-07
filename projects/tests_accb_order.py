@@ -167,13 +167,13 @@ class ACCBRaiseTests(ACCBOrderFixture):
         self.assertEqual(order.lines.count(), 4)
 
     def test_the_longest_description_is_carried_onto_the_order_line_in_full(self):
-        """B-3c pre-flight P5: the 2,446-character worst case, uncut."""
+        """DW-15 pre-flight P4: the 2,937-character worst case (13 options), uncut."""
         longest = _longest_config()
         self.accb(self.a1, longest)
         self.raise_a1_a2()
         line = self.accb_lines()[accb_config_key(longest)]
         self.assertEqual(line.item_description, accb_description(longest))
-        self.assertEqual(len(line.item_description), 2446)
+        self.assertEqual(len(line.item_description), 2937)
 
     def test_an_unpriced_accb_is_still_an_order_line(self):
         self.accb(self.a1, EX_TYPE1)
