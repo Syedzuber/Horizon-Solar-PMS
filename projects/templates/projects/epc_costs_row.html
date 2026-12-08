@@ -1,0 +1,121 @@
+{% comment %}FIN-P-B2 — one row of the EPC costs screen (views_epc_profit._display). Alpine keeps
+   two pieces of local state only: whether the row is open, and which note form (leave out,
+   bring back, undo) is open. The direct-cost field unticks "All costs are in" as it is
+   edited (B2 ruling 9). No fetch: every button posts a form with CSRF.{% endcomment %}
+{% for m in r.notes_before %}
+  <div class="epcnote {% if m.level_tag == 'danger' %}crit{% else %}{{ m.level_tag }}{% endif %}"{% if r.anchor and forloop.first %} id="epc-msg"{% endif %} role="status" data-note-before="{{ r.key }}">{{ m }}</div>
+{% endfor %}
+<div class="qitem{% if r.costs_needed %} warn{% endif %}{% if r.error %} crit{% endif %}" id="row-{{ r.key }}" data-row="{{ r.key }}" data-tab="{{ r.tab }}"
+     x-data="{ open: {% if r.open %}true{% else %}false{% endif %}, sub: '{{ r.sub }}' }">
+  {% for m in r.notes %}
+    <div class="epcnote {% if m.level_tag == 'danger' %}crit{% else %}{{ m.level_tag }}{% endif %}"{% if r.anchor and forloop.first and not r.notes_before %} id="epc-msg"{% endif %} role="status" data-note="{{ r.key }}">{{ m }}</div>
+  {% endfor %}
+  {% if r.error %}<div class="epcnote crit"{% if r.anchor and not r.notes_before and not r.notes %} id="epc-msg"{% endif %} role="alert" data-error>{{ r.error }}</div>{% endif %}
+  <div class="qline">
+    {% if r.tickable %}
+      <label class="tickcell"><input type="checkbox" class="tick" name="rows" value="{{ r.record_pk }}" form="bulk-confirm" aria-label="Confirm {{ r.name }}" data-tick></label>
+      <input type="hidden" name="v{{ r.record_pk }}" value="{{ r.version }}" form="bulk-confirm">
+    {% endif %}
+    <button type="button" class="qrow" style="--cols: var(--epc-cols);"
+            @click="open = !open" :aria-expanded="open ? 'true' : 'false'" aria-expanded="{% if r.open %}true{% else %}false{% endif %}" aria-controls="det-{{ r.key }}">
+      <span><b data-name>{{ r.name }}</b><span class="meta">{% if r.code %}<span class="code">{{ r.code }}</span>{% endif %}{% if r.city %} · {{ r.city }}{% endif %}</span>{% for m in r.marks %}<span class="pill {{ m.tone }}" data-mark="{{ m.key }}">{{ m.text }}</span>{% endfor %}</span>
+      {% with f=r.figures.advance_month %}<span><span class="lbl">Month</span>{% if f.text %}<span class="{% if f.from_pms %}pms{% else %}fig{% endif %}" data-fig="advance_month">{{ f.text }}{% if f.from_pms %}<span class="src">from PMS</span>{% endif %}</span>{% else %}<span class="none">—</span>{% endif %}</span>{% endwith %}
+      {% with f=r.figures.sold_size_kw %}<span><span class="lbl">Size</span>{% if f.text %}<span class="{% if f.from_pms %}pms{% else %}fig{% endif %}" data-fig="sold_size_kw">{{ f.text }}{% if f.from_pms %}<span class="src">from PMS</span>{% endif %}</span>{% else %}<span class="none">—</span>{% endif %}</span>{% endwith %}
+      {% with f=r.figures.order_amount %}<span><span class="lbl">Order</span>{% if f.text %}<span class="{% if f.from_pms %}pms{% else %}fig amt{% endif %}" data-fig="order_amount">{{ f.text }}{% if f.from_pms %}<span class="src">from PMS</span>{% endif %}</span>{% else %}<span class="none">—</span>{% endif %}</span>{% endwith %}
+      {% with f=r.figures.direct_cost %}<span><span class="lbl">Cost</span>{% if f.text %}<span class="fig amt" data-fig="direct_cost">{{ f.text }}</span>{% if r.form.complete %}<span class="meta">all costs in</span>{% endif %}{% else %}<span class="none">—</span>{% endif %}</span>{% endwith %}
+      <span><span class="lbl">Profit · missing</span>
+        {% if r.profit %}<span class="amt{% if r.profit.loss %} loss{% endif %}" data-profit>{{ r.profit.amount }} · {{ r.profit.margin }}</span><span class="meta">GST-inclusive</span>{% if r.profit.check %}<span class="pill warn" data-check>Check: are all costs in?</span>{% endif %}{% endif %}
+        {% if r.missing %}<span class="miss" data-missing>Missing: {{ r.missing }}</span>{% endif %}
+        {% if r.confirmed %}<span class="pill ok">Confirmed {{ r.confirmed_at|date:"j M" }}</span>{% endif %}
+      </span>
+      <i data-lucide="chevron-down" class="chev" aria-hidden="true"></i>
+    </button>
+  </div>
+
+  <div class="qdet" id="det-{{ r.key }}" x-show="open"{% if not r.open %} x-cloak{% endif %}>
+    {% if r.can_edit %}
+    <form class="epcform" method="post" action="{% url 'finance_epc_save' %}" data-save-form>
+      {% csrf_token %}
+      <input type="hidden" name="record" value="{{ r.record_pk }}">
+      <input type="hidden" name="project" value="{{ r.project_pk }}">
+      <input type="hidden" name="version" value="{{ r.version }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="hidden" name="q" value="{{ q }}">
+      <input type="hidden" name="next" value="{{ r.next_key }}">
+      <label class="namef">Customer name
+        <input type="text" name="customer_name" value="{{ r.form.customer_name }}" maxlength="200" required>
+      </label>
+      <div class="fgrid">
+        <label>Advance month
+          <input type="month" name="advance_month" value="{{ r.form.advance_month }}" min="2020-01" placeholder="2026-05"{% if r.figures.advance_month.from_pms %} class="frompms"{% endif %}>
+          <span class="hint">{{ r.figures.advance_month.hint }}</span>
+        </label>
+        <label>Size (kW)
+          <input type="text" inputmode="decimal" name="sold_size_kw" value="{{ r.form.sold_size_kw }}" autocomplete="off"{% if r.figures.sold_size_kw.from_pms %} class="frompms"{% endif %}>
+          <span class="hint">{{ r.figures.sold_size_kw.hint }}</span>
+        </label>
+        <label>Order amount (₹, incl. GST)
+          <input type="text" inputmode="decimal" name="order_amount" value="{{ r.form.order_amount }}" autocomplete="off"{% if r.figures.order_amount.from_pms %} class="frompms"{% endif %}>
+          <span class="hint">{{ r.figures.order_amount.hint }}</span>
+        </label>
+        <label>Direct cost (₹, incl. GST)
+          <input type="text" inputmode="decimal" name="direct_cost" value="{{ r.form.direct_cost }}" autocomplete="off"
+                 @input="$refs.complete.checked = false">
+          <span class="hint">{{ r.figures.direct_cost.hint }}</span>
+        </label>
+      </div>
+      <label class="chk"><input type="checkbox" name="complete" x-ref="complete"{% if r.form.complete %} checked{% endif %}> All costs are in</label>
+      <div class="wbtns"><button type="submit" class="wbtn pri" data-save>Save</button><span class="meta">Values shown from PMS are saved as they are, marked “PMS”. Empty a saved figure to clear it.</span></div>
+    </form>
+    {% endif %}
+
+    {% if r.profit %}
+      <div class="profit" data-profit-line>Profit <b class="amt{% if r.profit.loss %} loss{% endif %}">{{ r.profit.amount }}</b> · {{ r.profit.margin }} of the order amount <span class="meta d-inline">(GST-inclusive)</span>{% if r.profit.check %} <span class="pill warn">Check: are all costs in?</span>{% endif %}</div>
+    {% elif r.can_edit %}
+      <div class="profit mut">Profit shows once the order amount and direct cost are in.</div>
+    {% endif %}
+
+    {% if r.confirmed %}
+      <dl class="kv">
+        <dt>Confirmed by</dt><dd>{{ r.confirmed_by }}, {{ r.confirmed_at|date:"j M Y, H:i" }}</dd>
+        <dt>Month · size</dt><dd>{{ r.figures.advance_month.text|default:"—" }} · {{ r.figures.sold_size_kw.text|default:"—" }}</dd>
+      </dl>
+      {% for c in r.pms_changes %}<div class="epcnote crit" data-pms-change>{{ c }}</div>{% endfor %}
+    {% endif %}
+    {% if r.left_out %}<div class="epcnote mut" data-left-note>Left out: {{ r.left_out_note }}</div>{% endif %}
+
+    <div class="wbtns sec">
+      {% if r.can_leave %}<button type="button" class="wbtn" @click="sub = (sub === 'leave' ? '' : 'leave')" data-open-leave>Leave out…</button>{% endif %}
+      {% if r.can_back %}<button type="button" class="wbtn" @click="sub = (sub === 'back' ? '' : 'back')" data-open-back>Bring back…</button>{% endif %}
+      {% if r.can_undo %}<button type="button" class="wbtn" @click="sub = (sub === 'undo' ? '' : 'undo')" data-open-undo>Undo confirmation…</button>{% endif %}
+      {% if r.history_href %}<a class="wbtn" href="{{ r.history_href }}?tab={{ tab }}{% if q %}&amp;q={{ q|urlencode }}{% endif %}" data-history>History</a>{% else %}<span class="meta">No history yet: nothing has been saved for this customer.</span>{% endif %}
+    </div>
+    {% if r.can_leave %}
+    <form class="noteform" method="post" action="{% url 'finance_epc_leave_out' %}" x-show="sub === 'leave'"{% if r.sub != 'leave' %} x-cloak{% endif %} data-leave-form>
+      {% csrf_token %}
+      <input type="hidden" name="record" value="{{ r.record_pk }}"><input type="hidden" name="project" value="{{ r.project_pk }}">
+      <input type="hidden" name="version" value="{{ r.version }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="next" value="{{ r.next_key }}">
+      <label>Why is this customer left out of the report?<textarea name="note" rows="2" maxlength="2000">{% if r.sub == 'leave' %}{{ r.note }}{% endif %}</textarea></label>
+      <div class="wbtns"><button type="submit" class="wbtn pri">Leave out</button></div>
+    </form>
+    {% endif %}
+    {% if r.can_back %}
+    <form class="noteform" method="post" action="{% url 'finance_epc_bring_back' %}" x-show="sub === 'back'"{% if r.sub != 'back' %} x-cloak{% endif %} data-back-form>
+      {% csrf_token %}
+      <input type="hidden" name="record" value="{{ r.record_pk }}">
+      <input type="hidden" name="version" value="{{ r.version }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="next" value="{{ r.next_key }}">
+      <label>Why is this customer brought back?<textarea name="note" rows="2" maxlength="2000">{% if r.sub == 'back' %}{{ r.note }}{% endif %}</textarea></label>
+      <div class="wbtns"><button type="submit" class="wbtn pri">Bring back</button></div>
+    </form>
+    {% endif %}
+    {% if r.can_undo %}
+    <form class="noteform" method="post" action="{% url 'finance_epc_undo' %}" x-show="sub === 'undo'"{% if r.sub != 'undo' %} x-cloak{% endif %} data-undo-form>
+      {% csrf_token %}
+      <input type="hidden" name="record" value="{{ r.record_pk }}">
+      <input type="hidden" name="version" value="{{ r.version }}"><input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="next" value="{{ r.next_key }}">
+      <label>Why is the confirmation being undone?<textarea name="note" rows="2" maxlength="2000">{% if r.sub == 'undo' %}{{ r.note }}{% endif %}</textarea></label>
+      <div class="wbtns"><button type="submit" class="wbtn pri">Undo confirmation</button></div>
+    </form>
+    {% endif %}
+  </div>
+</div>

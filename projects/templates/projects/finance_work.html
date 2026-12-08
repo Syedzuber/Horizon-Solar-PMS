@@ -42,6 +42,7 @@
     <div class="wbtns">
       <a class="wbtn" href="{% url 'site_dashboard' %}" data-site-list>Site list →</a>
       <a class="wbtn" href="{% url 'payment_queue' %}">Payments queue →</a>
+      {% if epc_costs_shown %}<a class="wbtn" href="{% url 'finance_epc' %}" data-epc-costs>EPC costs →</a>{% endif %}
     </div>
   </div>
 

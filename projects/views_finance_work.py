@@ -83,7 +83,8 @@ from .milestone_queries import annotate_trigger_done
 from .client_money import owed, unreceived_money  # FIN-M-B5-6 (J2), switch on only
 from .money_format import format_rupees
 from .payments import payment_counts, payment_type_q
-from .permissions import (milestone_card_mode, user_can_invoice_milestone,
+from .permissions import (milestone_card_mode, user_can_enter_epc_profit,
+                          user_can_invoice_milestone,
                           user_can_see_contract_value, user_can_view_finance_work,
                           user_has_dc_read_role, user_is_receipt_finance)
 from .receipts import receipts_live
@@ -860,4 +861,8 @@ def finance_work(request):
         'clear_href': _query(params, q='', focus=''),
         'filtered': bool(params['q'] or focus),
         'today': today,
+        # FIN-P-B2 G13: the EPC costs link, only for those that screen admits (active
+        # Finance, user_can_enter_epc_profit). CEO, Admin and System Admin read this page
+        # but would get the EPC screen's 403, so are not shown the link. No query.
+        'epc_costs_shown': user_can_enter_epc_profit(request.user),
     })

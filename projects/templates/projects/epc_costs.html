@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}EPC costs — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}FIN-P-B2 — the EPC costs screen (views_epc_profit). The Finance work page's stack and
+   styles (G1): Bootstrap from base.html, sd_base.css + sd_queue.css, the same inline rules
+   finance_work.html keeps for .head/.meta/.ctrl/.seg/.pill/.kv, and this screen's own rules
+   below them (figures from PMS, the row form, ticks, notes, the phone layout). Alpine only
+   opens and closes rows and note forms, unticks "All costs are in" when the cost is edited
+   (B2 ruling 9) and ticks every row for "Select all on this page" (G8). No fetch.{% endcomment %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+<link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
+<style>
+  .sd .head { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+  .sd .meta { font-size: 12px; color: var(--sd-muted); display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sd .ctrl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-width: 0; margin: 12px 0 10px; }
+  .sd .ctrl input[type=search] { width: 260px; }
+  .sd .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--sd-line); border-radius: 8px; overflow: hidden; background: var(--sd-surface); }
+  .sd .seg a { padding: 6px 11px; color: var(--sd-muted); text-decoration: none; font-size: .875rem; white-space: nowrap; }
+  .sd .pill { font-size: 11.5px; padding: 2px 7px; border-radius: 99px; white-space: nowrap; font-weight: 500; display: inline-block; }
+  .sd .kv { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px 10px; font-size: 12.5px; margin: 0; max-width: 540px; }
+</style>
+<link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
+<style>
+  .sd { --epc-cols: minmax(0,1.7fr) minmax(0,.7fr) minmax(0,.6fr) minmax(0,.9fr) minmax(0,.9fr) minmax(0,1.3fr); }
+  .sd .qrow > span:first-child .pill { margin: 3px 4px 0 0; }
+  .sd .pms { color: var(--sd-muted); font-style: italic; font-variant-numeric: tabular-nums; }
+  .sd .pms .src { display: block; font-style: normal; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--sd-faint); }
+  .sd .fig { font-variant-numeric: tabular-nums; }
+  .sd .none { color: var(--sd-faint); }
+  .sd .miss { display: block; font-size: 12.5px; color: var(--sd-warn); }
+  .sd .amt.loss { color: var(--sd-crit); }
+  .sd .lbl { display: none; }
+  .sd .legend { margin: 0 0 10px; }
+  .sd .legend .src { display: inline; margin-left: 4px; }
+  .sd .qline { display: flex; align-items: stretch; }
+  .sd .qline > .qrow { flex: 1 1 auto; min-width: 0; }
+  .sd .tickcell { display: flex; align-items: center; padding: 0 0 0 14px; cursor: pointer; }
+  .sd .tick { width: 18px; height: 18px; }
+  .sd .qcols.ticked { padding-left: 46px; }
+  .sd .epcform, .sd .noteform { display: flex; flex-direction: column; gap: 10px; }
+  .sd .fgrid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; }
+  .sd .epcform label, .sd .noteform label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--sd-muted); font-weight: 500; }
+  .sd .namef { max-width: 420px; }
+  .sd .epcform input[type=text], .sd .epcform input[type=month], .sd .noteform textarea { border: 1px solid var(--sd-line); border-radius: 7px; padding: 6px 8px; font-size: 14px; color: var(--sd-ink); width: 100%; background: var(--sd-surface); }
+  .sd .epcform input.frompms { background: #f4f6f3; font-style: italic; }
+  .sd .hint { font-size: 11px; color: var(--sd-faint); font-weight: 400; }
+  .sd .epcform .chk { flex-direction: row; gap: 8px; align-items: center; font-size: 13.5px; color: var(--sd-ink); }
+  .sd .profit { font-size: 13px; }
+  .sd .profit.mut { color: var(--sd-faint); }
+  .sd .wbtns.sec { border-top: 1px dashed var(--sd-line); padding-top: 10px; }
+  .sd button.wbtn { cursor: pointer; }
+  .sd .epcnote { margin: 8px 14px 0; padding: 7px 10px; border-radius: 8px; font-size: 13px; background: var(--sd-info-bg); color: var(--sd-navy); }
+  .sd .qdet > .epcnote { margin: 0; }
+  .sd .qlist > .epcnote { margin: 4px 0 0; }
+  .sd .epcnote.success { background: var(--sd-ok-bg); color: var(--sd-ok); }
+  .sd .epcnote.warning, .sd .epcnote.warn { background: var(--sd-warn-bg); color: var(--sd-warn); }
+  .sd .epcnote.crit { background: var(--sd-crit-bg); color: var(--sd-crit); }
+  .sd .epcnote.mut { background: var(--sd-surface-2); color: var(--sd-muted); }
+  .sd .bulk { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+  .sd .bulk .chk { display: flex; gap: 8px; align-items: center; font-weight: 500; margin: 0; }
+  .sd .result { background: var(--sd-surface); border: 1px solid var(--sd-line); border-left: 4px solid var(--sd-navy); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; }
+  .sd .result ul { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 4px; }
+  @media (max-width: 760px) {
+    .sd .fgrid { grid-template-columns: 1fr 1fr; }
+    .sd .lbl { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--sd-faint); }
+    .sd .qrow > span:not(:first-child) { flex: 1 1 40%; }
+    .sd .seg a { padding: 6px 8px; font-size: .8rem; }
+  }
+  @media (max-width: 420px) { .sd .fgrid { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}
+
+{% comment %}Messages from a row's save go on that row (or above the next row); only the rest show
+   here, so none shows twice (views_epc_profit._split_messages).{% endcomment %}
+{% block messages %}{% for message in page_messages %}
+      <div class="alert alert-{{ message.level_tag|default:'info' }} alert-dismissible fade show" role="alert" data-page-message>
+        {{ message }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+      </div>
+    {% endfor %}{% endblock %}
+
+{% block content %}
+<div class="sd" id="epc">
+  <div class="head">
+    <div>
+      <div class="eyebrow">Finance · Residential</div>
+      <h1>EPC costs</h1>
+      <p class="sub">Every live Residential site. Name, size and order amount come from PMS until you save. All amounts include GST.</p>
+    </div>
+    <div class="wbtns"><a class="wbtn" href="{% url 'finance_work' %}" data-finance-work>Finance work →</a></div>
+  </div>
+
+  {% if results %}
+  <div class="result" id="epc-result" role="status" data-results>
+    <b>Confirmed {{ results_confirmed }} of {{ results|length }}.</b>
+    <ul>
+      {% for m in results %}<li data-result="{{ m.level_tag }}">{% if m.level_tag == 'success' %}<span class="pill ok">Confirmed</span>{% else %}<span class="pill crit">Not confirmed</span>{% endif %} {{ m }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  <nav class="seg" aria-label="Tabs" id="tabs">
+    {% for t in tabs %}<a href="{{ t.href }}" aria-current="{% if t.active %}true{% else %}false{% endif %}" data-tab="{{ t.key }}">{{ t.label }} <span class="num" data-count>{{ t.count }}</span></a>{% endfor %}
+  </nav>
+
+  <form method="get" class="ctrl" role="search" aria-label="Search customers">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    <input type="search" name="q" value="{{ q }}" class="form-control form-control-sm" placeholder="Search customer or project code" aria-label="Search customer or project code" maxlength="100">
+    <button type="submit" class="btn btn-sm btn-brand">Search</button>
+    {% if q %}<a href="{{ clear_href }}" class="btn btn-sm btn-outline-secondary">Clear search</a>{% endif %}
+  </form>
+
+  <p class="meta legend"><span class="pms">₹1,89,819<span class="src">from PMS</span></span> = not saved yet, shown from PMS. Rows marked “Handed over · costs needed” come first, then the oldest site; Draft sites last. Profit is GST-inclusive.</p>
+
+  {% if bulk %}
+  <form method="post" action="{% url 'finance_epc_confirm' %}" id="bulk-confirm" class="bulk" x-data data-bulk>
+    {% csrf_token %}
+    <input type="hidden" name="tab" value="{{ tab }}"><input type="hidden" name="q" value="{{ q }}">
+    <label class="chk"><input type="checkbox" class="tick" @change="document.querySelectorAll('input[data-tick]').forEach(c => { c.checked = $event.target.checked })" data-select-all> Select all on this page</label>
+    <button type="submit" class="btn btn-sm btn-brand" data-confirm-button>Confirm selected</button>
+    <span class="meta">Each ticked customer is confirmed or refused on its own; the result lists every one.</span>
+  </form>
+  {% endif %}
+
+  <div class="qcols{% if bulk %} ticked{% endif %}" style="--cols: var(--epc-cols);" aria-hidden="true">
+    <div>Customer</div><div>Month</div><div>Size</div><div>Order amount</div><div>Direct cost</div><div>Profit · missing</div>
+  </div>
+  <div class="qlist" id="epc-rows">
+    {% for r in rows %}
+      {% include "projects/epc_costs_row.html" %}
+    {% empty %}
+      <div class="qempty" data-empty>{{ empty_text }}</div>
+    {% endfor %}
+  </div>
+</div>
+<script>
+  // Draw the Lucide icons once; Alpine only toggles visibility, so nothing is re-rendered.
+  if (window.lucide && typeof window.lucide.createIcons === 'function') { window.lucide.createIcons(); }
+</script>
+{% endblock %}

@@ -1431,3 +1431,11 @@ Local `solarpms_local` = production copy of 7 Dec 2026 (last outside login 09:55
 - **The advance month has no lower bound.** The writer refuses a month after the current IST month, as ruled, but accepts any earlier one (for example 1990-01). `check_typed_date()` applies 2020..today+5y elsewhere. Question for the entry-screen session.
 - **Running one test file on Postgres takes about 10 minutes**, almost all of it building the test database through the full migration chain (0001-0174, with seeds). `--keepdb` brings a re-run down to seconds. Log only.
 - **The first-save race is covered by a simulated test, not a real two-connection one.** On Postgres under READ COMMITTED the losing insert waits for the winner and then fails on the one-to-one; the writer catches that in a savepoint and continues as an ordinary change. The test forces the "nothing found" lookup with a mock. Log only.
+
+## From FIN-P-B2 — Finance screen to fill and confirm EPC costs (2026-12-08)
+
+- **Ruling 11 shortens 8 of the 18 in-scope names that contain " - "; the other 10 stay as they are**, because their two sides differ: mostly "Full Name - Surname" ("Saurabh Rana - Rana", "Pankaj Chaddha - Chaddha", "Suresh Tanwar - Suresh"), plus a few with a company or hospital after the dash. Finance can correct each one in the row form (ruling 12). Question for Zuber: should "X Y - Y" also become "X Y"?
+- **The B1 note "The advance month has no lower bound" is now closed:** the writer refuses months before January 2020 (G12).
+- **The version check relies on every write going through epc_profit.py**, which stamps `updated_at`. A future `filter().update()` on EpcProfitRecord that skips the stamp would make a stale form look current. The B1 tripwire test already stops any other module from writing these models. Log only.
+- **The screen loads Alpine and Lucide from public CDNs**, as Finance work and the Site Dashboard do. If the CDN is unreachable, rows cannot be opened (the form stays hidden). Pre-existing pattern. Log only.
+- **Bulk confirm works through the ticked rows one by one** (one read and one locked write per row). That is fine at today's 47 sites; a few hundred ticked rows in one click would make a slow request under gunicorn's 30-second default (see DW-14E-2 above). Log only.

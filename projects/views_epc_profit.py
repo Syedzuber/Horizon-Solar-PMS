@@ -1,0 +1,701 @@
+"""
+FIN-P-B2 — the EPC costs screen (/finance/epc/): Finance fills in each Residential
+customer's advance month, sold size, order amount and direct cost; the Finance Head
+confirms them, one or many at a time, and can undo with a note.
+
+ACCESS (F11, F12): active Finance users only — the Finance Head is one
+(permissions.user_can_enter_epc_profit). CEO, Admin, System Admin, PM, BD, SCM and every
+other role get the 403 page, on every URL, GET and POST. Confirm and undo are the Finance
+Head's (permissions.user_can_confirm_epc_profit); another Finance user who posts to them by
+hand gets the 403 page too, and the writer would refuse them anyway.
+
+THIS MODULE HOLDS NO RULES. Every write goes through projects/epc_profit.py, which checks
+permission, input, the version (G9) and the month limit (G12) under the row lock, and
+writes the history. What a tab holds, what is missing, profit and its warnings, the order
+and the search are epc_profit's reads too. This module turns them into text and HTML.
+Nothing here writes ActivityLog or StatusTransition (F12).
+
+FLOW: every write is a POST with CSRF. A write that succeeds redirects back to the same tab
+and search (no money in any URL) with a message: on the row if it is still on the tab,
+else above the row that followed it, else at the top (B2 ruling 5). A write the writer
+refuses re-draws the page from the POST instead (B2 ruling 6), so what was typed stays in
+the open row with the reason beside it.
+"""
+import datetime
+import re
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.contrib.messages.storage.base import Message
+from django.http import Http404
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST, require_safe
+
+from . import epc_profit
+from .decorators import _forbidden, login_required
+from .epc_profit import (
+    CANCELLED_ONLY, FIGURE_LABELS, NEW_VERSION, TAB_ALL, TAB_CONFIRMED, TAB_FILL,
+    TAB_LABELS, TAB_LEFT, TAB_READY, EpcProfitRefused,
+)
+from .models import EpcProfitHistory, Project
+from .money_format import format_rupees
+from .permissions import user_can_confirm_epc_profit, user_can_enter_epc_profit
+
+#: The tabs in the order the screen shows them (G2).
+TABS = (TAB_FILL, TAB_READY, TAB_CONFIRMED, TAB_LEFT, TAB_ALL)
+
+#: extra_tags marking this screen's messages: 'epc row:<key> next:<key>' for a row's
+#: message, 'epc-result' for one line of a bulk confirm's result.
+ROW_TAG, RESULT_TAG = 'epc', 'epc-result'
+
+SEARCH_MAX = 100
+NOTE_MAX = 2000
+_KEY_RE = re.compile(r'^[pr]\d{1,10}$')
+
+SOURCE_WORDS = {
+    'pms': 'PMS figure', 'typed': 'typed', 'uploaded': 'uploaded', 'calculated': 'calculated',
+}
+
+
+# ---------------------------------------------------------------------------
+# Formatting
+# ---------------------------------------------------------------------------
+
+def money(value):
+    """'₹1,89,819', '₹2,80,000.96' (paise only when there are some, B2 ruling 10), a
+    true minus sign for a loss; None stays None."""
+    if value is None:
+        return None
+    value = Decimal(value)
+    if value < 0:
+        return '−' + format_rupees(-value)
+    return format_rupees(value)
+
+
+def plain_number(value):
+    """A Decimal as a form field shows it: '180000', '280000.96', '3', '6.5'."""
+    if value is None:
+        return ''
+    text = format(Decimal(value).normalize(), 'f')
+    return text
+
+
+def month_text(value):
+    return value.strftime('%b %Y') if value else None
+
+
+def kw_text(value):
+    return f'{plain_number(value)} kW' if value is not None else None
+
+
+def percent(value):
+    """'19.92%', '−3.71%' (two places, B2 ruling 10)."""
+    text = f'{abs(value):.2f}%'
+    return ('−' + text) if value < 0 else text
+
+
+FIGURE_TEXT = {
+    'advance_month': month_text,
+    'sold_size_kw': kw_text,
+    'order_amount': money,
+    'direct_cost': money,
+}
+
+
+def _input_value(name, value):
+    if value is None:
+        return ''
+    if name == 'advance_month':
+        return value.strftime('%Y-%m')
+    return plain_number(value)
+
+
+def _person(profile):
+    if profile is None:
+        return 'someone'
+    return profile.user.get_full_name() or profile.user.username
+
+
+# ---------------------------------------------------------------------------
+# Parameters and return addresses
+# ---------------------------------------------------------------------------
+
+def _params(data):
+    """(tab, q) from a GET or POST: an unknown tab is To fill; the search is trimmed."""
+    tab = data.get('tab', TAB_FILL)
+    if tab not in TABS:
+        tab = TAB_FILL
+    q = (data.get('q') or '').strip()[:SEARCH_MAX]
+    return tab, q
+
+
+def page_url(tab, q='', fragment=''):
+    """The screen's address for a tab and search. Never carries a figure (G1: no money in
+    URLs)."""
+    query = {'tab': tab}
+    if q:
+        query['q'] = q
+    url = f'{reverse("finance_epc")}?{urlencode(query)}'
+    return url + (f'#{fragment}' if fragment else '')
+
+
+def _clean_key(text):
+    text = (text or '').strip()
+    return text if _KEY_RE.match(text) else ''
+
+
+def _row_message(request, level, text, key, next_key):
+    """Queue a row's message (B2 ruling 5): shown on the row `key` if it is still on the
+    tab, else above `next_key` (the row that followed it when the form was drawn), else at
+    the top of the page."""
+    messages.add_message(request, level, text,
+                         extra_tags=f'{ROW_TAG} row:{key} next:{next_key or "-"}')
+
+
+def _split_messages(request, keys_on_page):
+    """The request's messages split into (on a row {key: [m]}, before a row {key: [m]},
+    bulk-confirm results [m], top of page [m]). READING CONSUMES THEM, as base.html's own
+    loop does; the page template overrides {% block messages %} so none shows twice
+    (the head_sites.html precedent, design_views._split_site_messages)."""
+    on_row, before, results, top = {}, {}, [], []
+    for message in messages.get_messages(request):
+        tags = (message.extra_tags or '').split()
+        if RESULT_TAG in tags:
+            results.append(message)
+            continue
+        if ROW_TAG in tags:
+            row = next((t[4:] for t in tags if t.startswith('row:')), '')
+            nxt = next((t[5:] for t in tags if t.startswith('next:')), '')
+            if row in keys_on_page:
+                on_row.setdefault(row, []).append(message)
+                continue
+            if nxt in keys_on_page:
+                before.setdefault(nxt, []).append(message)
+                continue
+        top.append(message)
+    return on_row, before, results, top
+
+
+# ---------------------------------------------------------------------------
+# Rows for the template
+# ---------------------------------------------------------------------------
+
+def _marks(row):
+    """The small labels after a customer's name (G11, B2 rulings 2 and 3, F13)."""
+    marks = []
+    if row.costs_needed:
+        marks.append({'text': 'Handed over · costs needed', 'tone': 'warn', 'key': 'costs'})
+    if row.is_draft:
+        marks.append({'text': 'Draft', 'tone': 'mut', 'key': 'draft'})
+    if row.is_cancelled:
+        marks.append({'text': 'Cancelled', 'tone': 'mut', 'key': 'cancelled'})
+    if row.site_deleted:
+        marks.append({'text': 'Site deleted', 'tone': 'crit', 'key': 'deleted'})
+    if row.site_out_of_scope:
+        marks.append({'text': 'No longer a live Residential site', 'tone': 'crit',
+                      'key': 'out-of-scope'})
+    if row.project is None:
+        marks.append({'text': 'Added by hand', 'tone': 'info', 'key': 'hand'})
+    if row.pms_changes:
+        marks.append({'text': 'PMS changed since confirmation', 'tone': 'crit',
+                      'key': 'pms-changed'})
+    if row.tab == TAB_LEFT:
+        marks.append({'text': 'Left out', 'tone': 'mut', 'key': 'left'})
+    return marks
+
+
+def _hint(row, name):
+    """The line under a form field: where the shown value came from."""
+    value, from_pms = row.figures[name]
+    record = row.record
+    if record is not None and getattr(record, name) is not None:
+        prefix = epc_profit.FIGURE_PREFIX[name]
+        return f'saved · {SOURCE_WORDS.get(getattr(record, prefix + "_source"), "saved")}'
+    if from_pms:
+        if name == 'sold_size_kw' and row.pms is not None:
+            return f'from PMS (DC {plain_number(row.pms.dc_capacity_kw)} kW)'
+        if name == 'order_amount':
+            return 'from PMS (contract value)'
+        if name == 'advance_month':
+            return 'from PMS (first confirmed advance)'
+        return 'from PMS'
+    if name == 'advance_month' and row.project is not None:
+        return 'PMS has no confirmed advance for this site'
+    if name == 'sold_size_kw' and row.pms is not None and row.pms.dc_capacity_kw is not None:
+        return (f'PMS has DC {plain_number(row.pms.dc_capacity_kw)} kW, not a whole size, '
+                f'so nothing is pre-filled')
+    if name == 'direct_cost':
+        return 'Finance enters this'
+    return ''
+
+
+def _display(row, *, next_key, can_confirm, tickable, bound):
+    """One row as the template draws it. `bound` is the refused POST for this row, if any:
+    its values replace the shown ones and its reason is shown (B2 ruling 6)."""
+    record = row.record
+    confirmed = row.tab == TAB_CONFIRMED or (record is not None
+                                             and record.status == record.CONFIRMED)
+    figures = {}
+    for name in epc_profit.FIGURES:
+        value, from_pms = row.figures[name]
+        figures[name] = {'text': FIGURE_TEXT[name](value), 'from_pms': from_pms,
+                         'input': _input_value(name, value), 'hint': _hint(row, name)}
+    profit = row.profit
+    form = {name: figures[name]['input'] for name in epc_profit.FIGURES}
+    form['customer_name'] = row.name
+    form['complete'] = bool(record is not None and record.direct_cost_complete)
+    sub, note, error = '', '', ''
+    if bound is not None:
+        data = bound['data']
+        error = bound['error']
+        if bound['action'] == 'save':
+            for name in list(epc_profit.FIGURES) + ['customer_name']:
+                form[name] = data.get(name, '')
+            form['complete'] = 'complete' in data
+        else:
+            sub, note = bound['action'], data.get('note', '')
+    changes = []
+    for field_name, then, now in row.pms_changes:
+        text = month_text if field_name == 'advance_month' else money
+        changes.append(f'PMS {FIGURE_LABELS[field_name]} was {text(then) or "blank"} at '
+                       f'confirmation, now {text(now) or "blank"}')
+    return {
+        'key': row.key,
+        'next_key': next_key,
+        'name': row.name,
+        'code': row.project.project_id if row.project is not None else '',
+        'city': row.project.city if row.project is not None else '',
+        'marks': _marks(row),
+        'costs_needed': row.costs_needed,
+        'tab': row.tab,
+        'figures': figures,
+        'missing': ', '.join(row.missing),
+        'profit': ({'amount': money(profit.amount), 'margin': percent(profit.margin),
+                    'check': profit.check, 'loss': profit.amount < 0}
+                   if profit is not None else None),
+        'record_pk': record.pk if record is not None else '',
+        'project_pk': row.project.pk if (row.project is not None and record is None) else '',
+        'version': row.version,
+        'confirmed': confirmed,
+        'confirmed_by': _person(record.confirmed_by) if confirmed else '',
+        'confirmed_at': timezone.localtime(record.confirmed_at) if confirmed else None,
+        'pms_changes': changes,
+        'left_out': row.tab == TAB_LEFT,
+        'left_out_note': record.left_out_note if record is not None else '',
+        'form': form,
+        'history_href': (reverse('finance_epc_history', args=[record.pk])
+                         if record is not None else ''),
+        # What the row offers. The writer refuses anything else whoever asks; these only
+        # keep buttons that would be refused off the page.
+        'can_edit': not confirmed,
+        'can_leave': not confirmed and row.tab != TAB_LEFT,
+        'can_back': row.tab == TAB_LEFT,
+        'can_undo': confirmed and can_confirm,
+        'tickable': tickable,
+        'open': bound is not None,
+        'sub': sub,
+        'note': note,
+        'error': error,
+    }
+
+
+def _page(request, tab, q, bound=None):
+    """Draw the screen: GET, and every refused POST (with `bound`, the refused form)."""
+    can_confirm = user_can_confirm_epc_profit(request.user)
+    rows = [r for r in epc_profit.entry_rows() if r.matches(q)]
+    counts = epc_profit.tab_counts(rows)
+    shown = epc_profit.rows_in_tab(rows, tab)
+    keys = [r.key for r in shown]
+    on_row, before, results, top = _split_messages(request, set(keys))
+    bound_key = bound['key'] if bound is not None else None
+    if bound is not None and bound_key not in keys:
+        # The refused row is not on this tab (it moved since): its reason goes on top.
+        top.append(Message(messages.ERROR, bound['error']))
+    display = []
+    anchored = False
+    for i, row in enumerate(shown):
+        item = _display(row, next_key=keys[i + 1] if i + 1 < len(keys) else '',
+                        can_confirm=can_confirm,
+                        # G8: only the Finance Head ticks, and only on Ready to confirm.
+                        tickable=can_confirm and tab == TAB_READY and row.tab == TAB_READY,
+                        bound=bound if row.key == bound_key else None)
+        item['notes'] = on_row.get(row.key, [])
+        item['notes_before'] = before.get(row.key, [])
+        # The redirect's #epc-msg lands on the first message placed by a row.
+        item['anchor'] = bool(item['notes_before'] or item['notes'] or item['error']) \
+            and not anchored
+        anchored = anchored or item['anchor']
+        display.append(item)
+    confirmed_n = sum(1 for m in results if m.level_tag == 'success')
+    return render(request, 'projects/epc_costs.html', {
+        'tab': tab,
+        'q': q,
+        'tabs': [{'key': t, 'label': TAB_LABELS[t], 'count': counts[t],
+                  'href': page_url(t, q), 'active': t == tab} for t in TABS],
+        'rows': display,
+        'can_confirm': can_confirm,
+        'bulk': can_confirm and tab == TAB_READY and bool(display),
+        'results': results,
+        'results_confirmed': confirmed_n,
+        'page_messages': top,
+        'clear_href': page_url(tab),
+        'empty_text': _empty_text(tab, q),
+    })
+
+
+def _empty_text(tab, q):
+    if q:
+        return f'No customer on this tab matches “{q}”.'
+    return {
+        TAB_FILL: 'Nothing to fill: every customer is ready, confirmed or left out.',
+        TAB_READY: 'Nothing is ready to confirm yet.',
+        TAB_CONFIRMED: 'Nothing is confirmed yet.',
+        TAB_LEFT: 'No customer is left out.',
+        TAB_ALL: 'No Residential customer yet.',
+    }[tab]
+
+
+# ---------------------------------------------------------------------------
+# Views
+# ---------------------------------------------------------------------------
+
+@login_required
+@never_cache
+@require_safe
+def epc_costs(request):
+    """
+    The EPC costs screen (G1): tabs To fill, Ready to confirm, Confirmed, Left out and All,
+    with counts and a search; every live Residential site is listed whether or not
+    anything was saved for it (F16). Opening it writes nothing.
+    Access: active Finance users (permissions.user_can_enter_epc_profit); everyone else
+    gets the 403 page. GET only; the writes are the POST views below.
+    """
+    # F11: the screen is Finance's; CEO and Admin read the report (B3), not this screen,
+    # and every other role is refused with the same 403 every wrong-role page gives.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    tab, q = _params(request.GET)
+    return _page(request, tab, q)
+
+
+def _target(data):
+    """(project, record, key) named by a row form: `record` (a record pk) or `project` (a
+    site pk, for a site with nothing saved when the form was drawn). 404 when neither
+    exists. The site is read whatever its state: the writer decides whether it may have a
+    record."""
+    record_pk = (data.get('record') or '').strip()
+    project_pk = (data.get('project') or '').strip()
+    if record_pk.isdigit():
+        record = epc_profit.record_for_screen(int(record_pk))
+        if record is None:
+            raise Http404
+        key = f'p{record.project_id}' if record.project_id else f'r{record.pk}'
+        return None, record, key
+    if project_pk.isdigit():
+        # Any site by pk: scope is the writer's call (in_scope), checked under its lock.
+        project = Project.objects.filter(pk=int(project_pk)).first()
+        if project is None:
+            raise Http404
+        return project, None, f'p{project.pk}'
+    raise Http404
+
+
+def _moved(record, tab):
+    """' It moved to Ready to confirm.' when the write took the row off the tab it was on."""
+    if tab == TAB_ALL:
+        return ''
+    now = epc_profit.tab_of(record, record.project)
+    if now == tab or now == CANCELLED_ONLY:
+        return ''
+    return f' It moved to {TAB_LABELS[now]}.'
+
+
+def _list(labels):
+    labels = list(labels)
+    if len(labels) <= 1:
+        return ''.join(labels)
+    return ', '.join(labels[:-1]) + ' and ' + labels[-1]
+
+
+@login_required
+@require_POST
+def epc_costs_save(request):
+    """
+    Save one row's form (G5, G6): customer name, month, size, order amount, direct cost and
+    "All costs are in". The first save for a site creates its record (F16); pre-filled
+    values are saved too, keeping "PMS" as their source; a field emptied of a saved figure
+    clears it (B2 ruling 8). Refused when the row changed since the form was drawn (G9).
+    Access: active Finance users (user_can_enter_epc_profit); everyone else gets the 403
+    page. The writer checks again under the row lock.
+    """
+    # F11 / F17: Finance enters every figure; BD's order-amount path is not this screen.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    tab, q = _params(request.POST)
+    project, record, key = _target(request.POST)
+    next_key = _clean_key(request.POST.get('next'))
+    # What the record holds now decides which emptied fields are clears (ruling 8); if it
+    # changed since the form was drawn, the version check refuses the save anyway.
+    held = record if record is not None else epc_profit.record_for_site(project.pk)
+    values, clear = epc_profit.form_figures(held, request.POST)
+    version = request.POST.get('version', '')
+    try:
+        saved = epc_profit.save_figures(
+            request.user, project=project, record=record, values=values, clear=clear,
+            # B2 ruling 9: the tick is taken as submitted; the browser unticks it when the
+            # cost is edited, so a new cost is complete only if ticked again.
+            complete='complete' in request.POST,
+            customer_name=request.POST.get('customer_name', ''),
+            expected_version=version)
+    except EpcProfitRefused as exc:
+        return _page(request, tab, q, bound={'key': key, 'action': 'save',
+                                             'data': request.POST, 'error': str(exc)})
+    if epc_profit.record_version(saved) == version:
+        _row_message(request, messages.INFO, f'Nothing changed for {saved.customer_name}.',
+                     key, next_key)
+    else:
+        text = f'Saved {saved.customer_name}.'
+        if clear:
+            text += f' Cleared the {_list(FIGURE_LABELS[n] for n in clear)}.'
+        _row_message(request, messages.SUCCESS, text + _moved(saved, tab), key, next_key)
+    return redirect(page_url(tab, q, 'epc-msg'))
+
+
+@login_required
+@require_POST
+def epc_costs_confirm(request):
+    """
+    Confirm the ticked rows of Ready to confirm together (G8). Each row carries the version
+    it was drawn with (G9); each is confirmed or refused on its own, and the result lists
+    every row with the reason for each refusal.
+    Access: the Finance Head only (user_can_confirm_epc_profit); other Finance users and
+    everyone else get the 403 page.
+    """
+    # F11: only Finance reaches this screen at all.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    # F4: confirming is the Finance Head's alone; a hand-made POST from another Finance
+    # user is refused here, and by the writer again.
+    if not user_can_confirm_epc_profit(request.user):
+        return _forbidden(request)
+    tab, q = _params(request.POST)
+    pks = []
+    for text in request.POST.getlist('rows'):
+        if text.isdigit() and int(text) not in pks:
+            pks.append(int(text))
+    if not pks:
+        messages.warning(request, 'Tick at least one customer to confirm.')
+        return redirect(page_url(tab, q))
+    for pk in pks:
+        record = epc_profit.record_for_screen(pk)
+        if record is None:
+            messages.error(request, 'A ticked customer no longer exists.', extra_tags=RESULT_TAG)
+            continue
+        label = record.customer_name + (f' ({record.project.project_id})'
+                                        if record.project_id else '')
+        try:
+            epc_profit.confirm(request.user, record,
+                               expected_version=request.POST.get(f'v{pk}', ''))
+        except EpcProfitRefused as exc:
+            messages.error(request, f'{label}: {exc}', extra_tags=RESULT_TAG)
+        else:
+            messages.success(request, label, extra_tags=RESULT_TAG)
+    return redirect(page_url(tab, q, 'epc-result'))
+
+
+def _note_action(request, action, write, done_text):
+    """The shared body of undo, leave out and bring back: one row, a note, the version."""
+    tab, q = _params(request.POST)
+    project, record, key = _target(request.POST)
+    next_key = _clean_key(request.POST.get('next'))
+    note = (request.POST.get('note') or '')[:NOTE_MAX]
+    version = request.POST.get('version', '')
+    try:
+        saved = write(project, record, note, version)
+    except EpcProfitRefused as exc:
+        return _page(request, tab, q, bound={'key': key, 'action': action,
+                                             'data': request.POST, 'error': str(exc)})
+    _row_message(request, messages.SUCCESS, done_text(saved) + _moved(saved, tab),
+                 key, next_key)
+    return redirect(page_url(tab, q, 'epc-msg'))
+
+
+@login_required
+@require_POST
+def epc_costs_undo(request):
+    """
+    Undo a confirmation, with a note (F6); the row returns to Ready to confirm or To fill.
+    Refused when the row changed since the form was drawn (G9).
+    Access: the Finance Head only (user_can_confirm_epc_profit); other Finance users and
+    everyone else get the 403 page.
+    """
+    # F11: only Finance reaches this screen at all.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    # F6 / follow-up 1: undo unlocks figures, so it is the confirmer's — the Finance Head.
+    if not user_can_confirm_epc_profit(request.user):
+        return _forbidden(request)
+
+    def write(project, record, note, version):
+        if record is None:
+            raise EpcProfitRefused('This row is not confirmed.')
+        return epc_profit.undo_confirm(request.user, record, note, expected_version=version)
+
+    return _note_action(request, 'undo', write,
+                        lambda r: f'Confirmation undone for {r.customer_name}.')
+
+
+@login_required
+@require_POST
+def epc_costs_leave_out(request):
+    """
+    Leave a customer out of the report, with a note (F8); a site with nothing saved gets
+    its record in the same step (B2 ruling 1). Refused when the row changed since the form
+    was drawn (G9).
+    Access: active Finance users (user_can_enter_epc_profit); everyone else gets the 403
+    page.
+    """
+    # F8 / F11: what the report includes is Finance's call.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+
+    def write(project, record, note, version):
+        if record is not None:
+            return epc_profit.leave_out(request.user, record, note, expected_version=version)
+        return epc_profit.leave_out_site(request.user, project, note, expected_version=version)
+
+    return _note_action(request, 'leave', write,
+                        lambda r: f'Left {r.customer_name} out of the report.')
+
+
+@login_required
+@require_POST
+def epc_costs_bring_back(request):
+    """
+    Bring a left-out customer back into the report, with a note (F8). Refused when the row
+    changed since the form was drawn (G9).
+    Access: active Finance users (user_can_enter_epc_profit); everyone else gets the 403
+    page.
+    """
+    # F8 / F11: the reverse of leaving out, the same people.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+
+    def write(project, record, note, version):
+        if record is None:
+            raise EpcProfitRefused('This customer is not left out.')
+        return epc_profit.bring_back(request.user, record, note, expected_version=version)
+
+    return _note_action(request, 'back', write,
+                        lambda r: f'Brought {r.customer_name} back into the report.')
+
+
+# ---------------------------------------------------------------------------
+# History (G10)
+# ---------------------------------------------------------------------------
+
+def _value(field_name, text):
+    """A history value (stored as text) in plain words."""
+    if text == '':
+        return 'blank'
+    try:
+        if field_name == 'advance_month':
+            return datetime.date.fromisoformat(text).strftime('%b %Y')
+        if field_name == 'sold_size_kw':
+            return kw_text(Decimal(text))
+        if field_name in ('order_amount', 'direct_cost'):
+            return money(Decimal(text))
+    except (ValueError, InvalidOperation):
+        pass
+    return text
+
+
+_SNAPSHOT_RE = re.compile(r'PMS order amount (\S+); PMS advance month (\S+)')
+_CONFIRMER_RE = re.compile(r'^confirmed by (.*) \((.*)\) at (\S+);')
+
+
+def _snapshot(text):
+    """'PMS order amount 180000.00; PMS advance month 2026-05-01' in plain words."""
+    match = _SNAPSHOT_RE.search(text or '')
+    if not match:
+        return ''
+    amount, month = match.groups()
+    amount = 'blank' if amount == 'none' else _value('order_amount', amount)
+    month = 'blank' if month == 'none' else _value('advance_month', month)
+    return f'PMS then held order amount {amount} and advance month {month}.'
+
+
+def history_line(h):
+    """One EpcProfitHistory row as a sentence (G10)."""
+    label = FIGURE_LABELS.get(h.field, h.field.replace('_', ' '))
+    if h.action == EpcProfitHistory.CREATED:
+        return f'Started the record for {h.new_value}.'
+    if h.action == EpcProfitHistory.ADDED_BY_HAND:
+        return f'Added {h.new_value} by hand.'
+    if h.action == EpcProfitHistory.SET:
+        if h.field == 'direct_cost_complete':
+            return ('Ticked “All costs are in”.' if h.new_value == 'yes'
+                    else 'Unticked “All costs are in”.')
+        if h.field == 'customer_name':
+            return f'Renamed the customer from “{h.old_value}” to “{h.new_value}”.'
+        source = SOURCE_WORDS.get(h.source)
+        tail = f' ({source})' if source else ''
+        if h.old_value == '':
+            return f'Set the {label} to {_value(h.field, h.new_value)}{tail}.'
+        return (f'Changed the {label} from {_value(h.field, h.old_value)} to '
+                f'{_value(h.field, h.new_value)}{tail}.')
+    if h.action == EpcProfitHistory.CLEARED:
+        return f'Cleared the {label} (it was {_value(h.field, h.old_value)}).'
+    if h.action == EpcProfitHistory.CONFIRMED:
+        return ' '.join(filter(None, ['Confirmed the figures.', _snapshot(h.new_value)]))
+    if h.action == EpcProfitHistory.UNDONE:
+        match = _CONFIRMER_RE.match(h.old_value or '')
+        if match:
+            who, _role, at = match.groups()
+            try:
+                when = timezone.localtime(datetime.datetime.fromisoformat(at))
+                at = f'{when.day} {when:%b %Y, %H:%M}'
+            except ValueError:
+                pass
+            return f'Undid the confirmation {who} made on {at}.'
+        return 'Undid the confirmation.'
+    if h.action == EpcProfitHistory.LEFT_OUT:
+        return 'Left out of the report.'
+    if h.action == EpcProfitHistory.BROUGHT_BACK:
+        if h.old_value:
+            return f'Brought back into the report (it had been left out because: {h.old_value}).'
+        return 'Brought back into the report.'
+    if h.action == EpcProfitHistory.LINKED:
+        return f'Linked to site {h.new_value}.'
+    return h.get_action_display()
+
+
+@login_required
+@never_cache
+@require_safe
+def epc_costs_history(request, pk):
+    """
+    One customer's history on its own page, newest first, in plain words (G10).
+    Access: active Finance users (user_can_enter_epc_profit); everyone else gets the 403
+    page. GET only.
+    """
+    # F11: the history shows costs and who entered them; Finance only, as the screen.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    record = epc_profit.record_for_screen(pk)
+    if record is None:
+        raise Http404
+    tab, q = _params(request.GET)
+    lines = [{'at': timezone.localtime(h.at), 'who': _person(h.by), 'role': h.by_role,
+              'text': history_line(h), 'note': h.note}
+             for h in epc_profit.history_for(record)]
+    return render(request, 'projects/epc_costs_history.html', {
+        'record': record,
+        'code': record.project.project_id if record.project_id else '',
+        'lines': lines,
+        'back_href': page_url(tab, q),
+    })

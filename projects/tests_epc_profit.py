@@ -28,8 +28,9 @@ from django.utils import timezone
 
 from . import epc_profit
 from .epc_profit import (
-    EpcProfitRefused, add_by_hand, bring_back, confirm, leave_out, link_to_project,
-    pms_changes_since_confirmation, pms_figures, prefill_for_projects, round_sold_size,
+    NEW_VERSION, STALE_MESSAGE, EpcProfitRefused, add_by_hand, bring_back, confirm,
+    leave_out, leave_out_site, link_to_project, pms_changes_since_confirmation, pms_figures,
+    prefill_for_projects, prefill_name, profit_of, record_version, round_sold_size,
     save_figures, undo_confirm,
 )
 from .models import (
@@ -831,8 +832,16 @@ class WriterTripwireTests(TestCase):
 
     def test_epc_profit_never_edits_or_deletes_a_history_row(self):
         tree = ast.parse(inspect.getsource(epc_profit))
+        # FIN-P-B2: history_for() is the screen's one read of the history (G10); a
+        # .filter there reads, it cannot edit. Every other use must still be .create.
+        reader = next(n for n in tree.body
+                      if isinstance(n, ast.FunctionDef) and n.name == 'history_for')
+        allowed = {id(node) for node in ast.walk(reader)
+                   if isinstance(node, ast.Attribute) and node.attr == 'filter'}
         offenders = []
         for node in ast.walk(tree):
+            if id(node) in allowed:
+                continue
             # Any .delete(), .update(), .bulk_update() or .save() on something named for
             # history would edit it; the module saves only records.
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -862,3 +871,179 @@ class WriterTripwireTests(TestCase):
                 users.append(path.name)
         # models.py matches through its own `class EpcProfitRecord(` lines only.
         self.assertEqual(sorted(users), ['epc_profit.py', 'models.py'])
+
+
+# ---------------------------------------------------------------------------
+# 10. FIN-P-B2 — what the screen added to the writer: the version check (G9), the month
+#     floor (G12), leave_out_site (ruling 1), the name pre-fill (ruling 11), profit (G7,
+#     ruling 10) and the readiness rule shared with the Ready to confirm tab.
+# ---------------------------------------------------------------------------
+
+class VersionCheckTests(EpcBase):
+
+    def test_version_is_new_without_a_record_and_moves_on_every_change(self):
+        self.assertEqual(record_version(None), NEW_VERSION)
+        rec = save_figures(self.fin.user, project=self.site, values={'order_amount': '1000'})
+        first = record_version(rec)
+        self.assertTrue(first.isdigit())
+        self.assertEqual(record_version(EpcProfitRecord.objects.get()), first)
+        save_figures(self.fin.user, record=rec, values={'order_amount': '1000'})  # no change
+        self.assertEqual(record_version(EpcProfitRecord.objects.get()), first)
+        save_figures(self.fin.user, record=rec, values={'order_amount': '2000'})
+        self.assertNotEqual(record_version(EpcProfitRecord.objects.get()), first)
+
+    def test_every_writer_refuses_a_stale_version(self):
+        rec = self.full()
+        old = record_version(rec)
+        save_figures(self.fin2.user, record=rec, values={'direct_cost': '100000'},
+                     complete=True)
+        rec.refresh_from_db()
+        for fn, args in ((save_figures, dict(record=rec, values={'direct_cost': '1'})),
+                         (confirm, dict(record=rec)),
+                         (leave_out, dict(record=rec, note='n'))):
+            who = self.head if fn is confirm else self.fin
+            with self.subTest(fn=fn.__name__):
+                self.assertRefused(STALE_MESSAGE, fn, who.user, expected_version=old, **args)
+        confirm(self.head.user, rec)
+        rec.refresh_from_db()
+        self.assertRefused(STALE_MESSAGE, undo_confirm, self.head.user, rec, 'n',
+                           expected_version=old)
+        undo_confirm(self.head.user, rec, 'n', expected_version=record_version(rec))
+        rec.refresh_from_db()
+        leave_out(self.fin.user, rec, 'n', expected_version=record_version(rec))
+        self.assertRefused(STALE_MESSAGE, bring_back, self.fin.user, rec, 'n',
+                           expected_version=old)
+
+    def test_the_right_version_passes_and_none_skips_the_check(self):
+        rec = self.full()
+        rec = save_figures(self.fin.user, record=rec, values={'direct_cost': '1000'},
+                           complete=True, expected_version=record_version(rec))
+        self.assertEqual(rec.direct_cost, D('1000'))
+        rec = confirm(self.head.user, rec, expected_version=record_version(rec))
+        self.assertEqual(rec.status, EpcProfitRecord.CONFIRMED)
+
+    def test_a_first_save_drawn_before_another_first_save_is_refused(self):
+        save_figures(self.fin.user, project=self.site, values={'order_amount': '1000'})
+        self.assertRefused(STALE_MESSAGE, save_figures, self.fin2.user, project=self.site,
+                           values={'order_amount': '2000'}, expected_version=NEW_VERSION)
+        self.assertEqual(EpcProfitRecord.objects.get().order_amount, D('1000'))
+
+    def test_losing_the_create_race_with_a_new_version_is_refused(self):
+        save_figures(self.fin.user, project=self.site, values={'order_amount': '1000'})
+        manager = EpcProfitRecord.objects
+        real = manager.select_for_update
+        calls = []
+
+        def first_sees_nothing():
+            calls.append(1)
+            return manager.none() if len(calls) == 1 else real()
+
+        with mock.patch.object(manager, 'select_for_update', side_effect=first_sees_nothing):
+            self.assertRefused(STALE_MESSAGE, save_figures, self.fin2.user, project=self.site,
+                               values={'order_amount': '2000'},
+                               expected_version=NEW_VERSION)
+
+
+class MonthFloorTests(EpcBase):
+
+    def test_january_2020_is_the_earliest_month(self):
+        self.assertRefused('before January 2020', save_figures, self.fin.user,
+                           project=self.site, values={'advance_month': '2019-12'})
+        rec = save_figures(self.fin.user, project=self.site,
+                           values={'advance_month': '2020-01'})
+        self.assertEqual(rec.advance_month, datetime.date(2020, 1, 1))
+
+
+class LeaveOutSiteTests(EpcBase):
+
+    def test_creates_the_record_left_out_with_its_note_and_history(self):
+        rec = leave_out_site(self.fin.user, self.site, 'Duplicate of another order',
+                             expected_version=NEW_VERSION)
+        self.assertTrue(rec.left_out)
+        self.assertEqual(rec.left_out_note, 'Duplicate of another order')
+        self.assertIsNone(rec.order_amount)
+        self.assertEqual([a for a, *_ in self.history(rec)],
+                         [EpcProfitHistory.CREATED, EpcProfitHistory.LEFT_OUT])
+        self.assertEqual(EpcProfitHistory.objects.get(action='left_out').note,
+                         'Duplicate of another order')
+
+    def test_refusals(self):
+        self.assertRefused('Only Finance', leave_out_site, self.ceo.user, self.site, 'n')
+        self.assertRefused('Say why', leave_out_site, self.fin.user, self.site, '  ')
+        self.assertRefused('not part of the EPC', leave_out_site, self.fin.user,
+                           self.make_site(project_type='OPEX', name='O'), 'n')
+        save_figures(self.fin.user, project=self.site, values={'order_amount': '1000'})
+        self.assertRefused(STALE_MESSAGE, leave_out_site, self.fin.user, self.site, 'n',
+                           expected_version=NEW_VERSION)
+
+    def test_an_existing_record_without_a_version_is_left_out(self):
+        rec = save_figures(self.fin.user, project=self.site, values={'order_amount': '1000'})
+        out = leave_out_site(self.fin.user, self.site, 'n')
+        self.assertEqual(out.pk, rec.pk)
+        self.assertTrue(out.left_out)
+
+    def test_no_timeline_rows(self):
+        leave_out_site(self.fin.user, self.site, 'n')
+        self.assertEqual(ActivityLog.objects.count(), 0)
+        self.assertEqual(StatusTransition.objects.count(), 0)
+
+
+class NamePrefillTests(EpcBase):
+
+    def test_a_repeated_name_is_used_once(self):
+        cases = [
+            ('Kapil Acharya - Kapil Acharya', 'Kapil Acharya'),
+            ('abdul jabbar - Abdul  Jabbar', 'abdul jabbar'),
+            ('Manoj Thakur -  manojthakur', 'Manoj Thakur'),
+            ('Mr. Yogesh Yogesh Kumar - Yogesh Kumar', 'Mr. Yogesh Yogesh Kumar - Yogesh Kumar'),
+            ('Deepak Jain - SHRI AHIMSA MINES', 'Deepak Jain - SHRI AHIMSA MINES'),
+            ('A - A - A', 'A - A - A'),
+            ('Ramesh', 'Ramesh'),
+            (' - ', '-'),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(prefill_name(raw), expected)
+
+    def test_prefill_record_and_project(self):
+        site = self.make_site(name='Kapil Acharya - Kapil Acharya')
+        self.assertEqual(prefill_for_projects([site])[site.pk].customer_name, 'Kapil Acharya')
+        rec = save_figures(self.fin.user, project=site, values={'order_amount': '1000'})
+        self.assertEqual(rec.customer_name, 'Kapil Acharya')
+        site.refresh_from_db()
+        self.assertEqual(site.customer_name, 'Kapil Acharya - Kapil Acharya')
+        # The confirmation snapshot keeps PMS's own raw figures.
+        self.assertEqual(pms_figures([site])[site.pk].customer_name,
+                         'Kapil Acharya - Kapil Acharya')
+
+
+class ProfitTests(TestCase):
+
+    def test_margin_has_two_places_and_warnings(self):
+        p = profit_of(D('180000'), D('174664'))
+        self.assertEqual((p.amount, p.margin, p.check), (D('5336'), D('2.96'), False))
+        loss = profit_of(D('175000'), D('181500'))
+        self.assertTrue(loss.check)
+        self.assertEqual(loss.margin, D('-3.71'))
+        self.assertFalse(profit_of(D('100'), D('75')).check)      # exactly 25 %: no warning
+        self.assertTrue(profit_of(D('100000'), D('74999.99')).check)  # just above
+        self.assertFalse(profit_of(D('100'), D('100')).check)     # zero is not a loss
+        self.assertIsNone(profit_of(None, D('1')))
+        self.assertIsNone(profit_of(D('1'), None))
+
+
+class ReadinessTests(EpcBase):
+
+    def test_confirm_and_the_ready_rule_agree(self):
+        rec = save_figures(self.fin.user, project=self.site,
+                           values={'order_amount': '1000', 'direct_cost': '900'})
+        self.assertEqual(epc_profit.confirm_blockers(rec),
+                         ['Enter the advance month, sold size before confirming.'])
+        self.assertRefused('advance month, sold size', confirm, self.head.user, rec)
+        rec = save_figures(self.fin.user, record=rec,
+                           values={'advance_month': '2026-05', 'sold_size_kw': '3'})
+        self.assertEqual(epc_profit.confirm_blockers(rec),
+                         ['Mark the direct cost complete before confirming.'])
+        rec = save_figures(self.fin.user, record=rec, complete=True)
+        self.assertEqual(epc_profit.confirm_blockers(rec), [])
+        self.assertEqual(epc_profit.tab_of(rec, self.site), epc_profit.TAB_READY)

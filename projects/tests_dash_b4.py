@@ -256,8 +256,11 @@ class MoreRowTests(B4Fixture):
             # Finance work page admits (Finance, CEO, Admin, System Admin).
             # FIN-H-B3: "Finance Head" comes first for everyone the Finance Head page admits
             # (CEO, Admin, System Admin here; a plain Finance user is not one of them).
+            # FIN-P-B2 G13: "EPC costs" follows it for active Finance users only (the
+            # screen's 403 for CEO, Admin and System Admin keeps it off their rows).
             self.finance:  {'Tasks': self.TASKS,
-                            'Finance': ['Finance work', 'Payments queue · to pay']},
+                            'Finance': ['Finance work', 'EPC costs',
+                                        'Payments queue · to pay']},
             self.ceo:      {'Tasks': self.TASKS,
                             'Finance': ['Finance Head', 'Finance work', 'Payments queue · to pay'],
                             'CEO': ['Portfolio analytics (Residential)', 'Tenders overview',

@@ -25,6 +25,7 @@ from . import views_site_dashboard  # DASH-B2 Site Dashboard page — separate m
 from . import views_tenders_gantt  # DASH-B3 Tenders Gantt page — separate module, same pattern
 from . import views_finance_work  # FIN-M-B8a Finance work page — separate module, same pattern
 from . import views_finance_head  # FIN-H-B3 Finance Head page — separate module, same pattern
+from . import views_epc_profit  # FIN-P-B2 EPC costs screen — separate module, same pattern
 from . import views_receipts  # FIN-M-B5-3 record a client receipt — separate module, same pattern
 from . import video_proto  # GRN-V0 throwaway video prototype — delete with the prototype
 
@@ -73,6 +74,17 @@ urlpatterns = [
     # FIN-H-B3 Finance Head page — the Finance Head, CEO, Admin and System Admin
     # (permissions.user_can_view_finance_head_page, H12); everyone else 403. GET only.
     path('finance/head/',            views_finance_head.finance_head, name='finance_head'),
+    # FIN-P-B2 EPC costs screen — active Finance users only (permissions.
+    # user_can_enter_epc_profit); CEO, Admin, System Admin and every other role 403. The
+    # list and history are GET only; every write is a POST through epc_profit.py. Confirm
+    # and undo are the Finance Head's (user_can_confirm_epc_profit). No money in any URL.
+    path('finance/epc/',                  views_epc_profit.epc_costs, name='finance_epc'),
+    path('finance/epc/save/',             views_epc_profit.epc_costs_save, name='finance_epc_save'),
+    path('finance/epc/confirm/',          views_epc_profit.epc_costs_confirm, name='finance_epc_confirm'),
+    path('finance/epc/undo/',             views_epc_profit.epc_costs_undo, name='finance_epc_undo'),
+    path('finance/epc/leave-out/',        views_epc_profit.epc_costs_leave_out, name='finance_epc_leave_out'),
+    path('finance/epc/bring-back/',       views_epc_profit.epc_costs_bring_back, name='finance_epc_bring_back'),
+    path('finance/epc/<int:pk>/history/', views_epc_profit.epc_costs_history, name='finance_epc_history'),
 
     # ---------------------------------------------------------------------------
     # User management — Admin only

@@ -69,6 +69,7 @@ from .models import DesignAssignment, PaymentRequest, SystemSettings
 from .payments import payment_counts
 from .permissions import (DASHBOARD_MANAGER_ROLES, user_can_map_attendance,
                           user_can_raise_group_order, user_can_view_ceo_dashboard_lists,
+                          user_can_enter_epc_profit,  # FIN-P-B2: the More row's link
                           user_can_view_finance_work,  # FIN-M-B8b: the More row's link
                           user_can_view_finance_head_page,  # FIN-H-B3: the More row's link
                           user_can_view_payment_queue, user_can_view_site_dashboard,
@@ -748,7 +749,8 @@ def _more_links(user, profile):
         SCM      user_can_map_attendance / user_can_view_vendor_attendance (SCM and Admin),
                  with the counts the SCM dashboard showed (one query each, only when shown)
         Finance  Finance Head (FIN-H-B3): user_can_view_finance_head_page — the Finance
-                 Head, CEO, Admin and System Admin.
+                 Head, CEO, Admin and System Admin. EPC costs (FIN-P-B2 G13):
+                 user_can_enter_epc_profit — active Finance users only.
                  Finance work (FIN-M-B8b): user_can_view_finance_work — Finance, whose
                  landing it is, and CEO / Admin / System Admin, who read it. The payments
                  queue: user_can_view_payment_queue, with the approved-to-pay count from
@@ -807,6 +809,11 @@ def _more_links(user, profile):
     # No query and no count: the page's own tiles carry the numbers.
     if user_can_view_finance_work(user):
         finance.append(_link('Finance work', reverse('finance_work')))
+    # FIN-P-B2 G13: the EPC costs screen, for everyone it admits — active Finance users
+    # (user_can_enter_epc_profit). CEO, Admin and System Admin get its 403 (they read the
+    # report, not this screen), so are not shown it. No query and no count.
+    if user_can_enter_epc_profit(user):
+        finance.append(_link('EPC costs', reverse('finance_epc')))
     # The payments queue: Finance, CEO, Admin, System Admin and payment approvers, as the
     # queue itself admits (and the nav's Payments link). The count is approved-to-pay, the
     # old Finance dashboard's "Payment Requests Pending" figure.

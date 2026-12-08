@@ -19,6 +19,8 @@ THE ACTIONS
     confirm()                 Finance Head locks a complete row (F4, F5, F6).
     undo_confirm()            Finance Head unlocks it, with a note (F6).
     leave_out() / bring_back()  Finance, with a note; not on a confirmed row (F8).
+    leave_out_site()          the same for a site with nothing saved yet: creates its
+                              record, left out, in one step (FIN-P-B2 ruling 1).
     link_to_project()         Finance links a hand-added customer to a site (F7).
 
 EVERY WRITER, THE SAME SHAPE (the receipts.py precedent): ask the permission helper and
@@ -42,13 +44,24 @@ LOCKING: a record is locked alone, never with its project (select_related under 
 would lock the site row on Postgres and stall unrelated edits to the site). The project is
 read fresh, unlocked: what is rechecked on it (its BD, type, test flag, deleted flag) is
 only ever changed by administrators, and a race there decides one save at most.
+
+FIN-P-B2 — THE VERSION CHECK (G9: nobody saves over or confirms figures they did not see).
+A record's version is its `updated_at`, which every write that changes it stamps, as whole
+microseconds since 1970 (record_version); a site with no record yet is NEW_VERSION. A
+screen hands the version its form was drawn with to the writer as `expected_version`, and
+the writer compares it UNDER THE ROW LOCK, so two saves of the same row cannot both pass.
+None means "not checked", for callers without a drawn form (the B2b upload, the BD path);
+the EPC costs screen always passes one (a test pins it).
+
+FIN-P-B2 also adds the screen's reads: entry_rows() (every row of the screen, a fixed
+number of queries), record_for_screen() and history_for(). They write nothing.
 """
 import datetime
-from dataclasses import dataclass
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from dataclasses import dataclass, field
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
-from django.db.models import Min
+from django.db.models import Exists, Min, OuterRef
 from django.utils import timezone
 
 from .models import (
@@ -57,12 +70,15 @@ from .models import (
     PaymentMilestone,
     PaymentReceipt,
     Project,
+    ResidentialHandover,
+    Task,
 )
 from .permissions import (
     user_can_confirm_epc_profit,
     user_can_enter_epc_order_amount,
     user_can_enter_epc_profit,
 )
+from .utils import applicable_tasks_q
 
 
 class EpcProfitRefused(Exception):
@@ -112,6 +128,22 @@ SIZE_LIMIT = Decimal('10000')          # max_digits=6, decimal_places=2
 #: (3.10 -> 3, 6.10 -> 6; answer 1: "any whole number plus up to 0.10").
 SOLD_SIZE_TOLERANCE = Decimal('0.10')
 
+#: G12 (accepted after B1): no advance month before January 2020, the first Residential
+#: order Finance holds; an earlier month is a typing slip (2002 for 2022).
+MONTH_FLOOR = datetime.date(2020, 1, 1)
+
+#: G7: a margin above this many per cent of the order amount is worth a second look.
+MARGIN_CHECK_ABOVE = Decimal('25')
+
+#: G9: the version of a site that has no record yet.
+NEW_VERSION = 'new'
+
+#: G9's refusal, word for word as ruled.
+STALE_MESSAGE = 'Someone changed this customer. Check the figures and try again.'
+
+_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+_MICROSECOND = datetime.timedelta(microseconds=1)
+
 
 def in_scope(project):
     """True when `project` may get a record or be linked: Residential, not soft-deleted,
@@ -119,6 +151,75 @@ def in_scope(project):
     return (project.project_type == SCOPE_PROJECT_TYPE
             and not project.is_deleted
             and not project.is_test)
+
+
+def _squash(text):
+    return ''.join(text.split()).casefold()
+
+
+def prefill_name(name):
+    """The customer name a site pre-fills (FIN-P-B2 ruling 11): "Kapil Acharya - Kapil
+    Acharya" becomes "Kapil Acharya" when the two sides of a single " - " are the same,
+    ignoring case and spaces; any other name is kept as it is. The CRM import writes
+    "<person> - <contact>", which repeats the name when the two are one person. Used for
+    the screen and the record only: the project's own name is never changed."""
+    name = (name or '').strip()
+    parts = name.split(' - ')
+    if len(parts) == 2:
+        left, right = parts[0].strip(), parts[1].strip()
+        if left and _squash(left) == _squash(right):
+            return left
+    return name
+
+
+def record_version(record):
+    """G9: the version a form carries for `record`, or NEW_VERSION for None. Whole
+    microseconds since 1970 of `updated_at`, computed exactly (no float), so the text
+    round-trips through a hidden field unchanged."""
+    if record is None:
+        return NEW_VERSION
+    return str((record.updated_at - _EPOCH) // _MICROSECOND)
+
+
+def _check_version(record, expected_version):
+    """Refuse when the caller's drawn version is not the row's version now (G9). Call it
+    with the row LOCKED (or, for a site, with its record lookup locked). None skips it."""
+    if expected_version is None:
+        return
+    if record_version(record) != str(expected_version):
+        raise EpcProfitRefused(STALE_MESSAGE)
+
+
+def confirm_blockers(record):
+    """Why `record` cannot be confirmed yet, as [message], or [] when it is complete (F5).
+    confirm() refuses with the first message; the screen's Ready to confirm tab is exactly
+    the rows this returns [] for, so the tab and the button never disagree. Not about
+    status or left-out: those are the caller's. No query."""
+    missing = [FIGURE_LABELS[name] for name in FIGURES if getattr(record, name) is None]
+    if missing:
+        return [f'Enter the {", ".join(missing)} before confirming.']
+    if not record.direct_cost_complete:
+        return ['Mark the direct cost complete before confirming.']
+    return []
+
+
+@dataclass(frozen=True)
+class Profit:
+    """G7: profit and margin on an order amount and a direct cost, both GST-inclusive (F3)."""
+    amount: Decimal       # order amount less direct cost; negative is a loss
+    margin: Decimal       # per cent of the order amount, 2 places (ruling 10: as Finance's Excel)
+    check: bool           # a loss, or a margin above MARGIN_CHECK_ABOVE: a warning, never a block
+
+
+def profit_of(order_amount, direct_cost):
+    """Profit for the two figures, or None while either is missing (G7). No query."""
+    if order_amount is None or direct_cost is None or order_amount <= 0:
+        return None
+    amount = order_amount - direct_cost
+    margin = (amount * 100 / order_amount).quantize(MONEY_PLACES, rounding=ROUND_HALF_UP)
+    # Judged on the exact ratio, not the rounded one: 25.004 % is above 25 %.
+    check = amount < 0 or amount * 100 > MARGIN_CHECK_ABOVE * order_amount
+    return Profit(amount, margin, check)
 
 
 # ---------------------------------------------------------------------------
@@ -195,23 +296,27 @@ def pms_figures(projects):
     return out
 
 
-def prefill_for_projects(projects):
+def prefill_for_projects(projects, pms=None):
     """{project pk: Prefill} for the in-scope projects given (out-of-scope ones are left
-    out). Same query count as pms_figures(). A Cancelled site gets its name only
-    (answer 6); a non-positive contract value is not offered (the column must be > 0)."""
+    out). Same query count as pms_figures(), or none when `pms` (a pms_figures() result
+    covering them) is passed. A Cancelled site gets its name only (answer 6); a
+    non-positive contract value is not offered (the column must be > 0). The name is
+    prefill_name()'s (ruling 11)."""
     projects = [p for p in projects if in_scope(p)]
-    raw = pms_figures(projects)
+    raw = pms if pms is not None else pms_figures(projects)
     out = {}
     for p in projects:
-        pms = raw[p.pk]
+        pms_now = raw[p.pk]
+        name = prefill_name(pms_now.customer_name)
         if p.status in NO_PREFILL_STATUSES:
-            out[p.pk] = Prefill(pms.customer_name, None, None, None)
+            out[p.pk] = Prefill(name, None, None, None)
             continue
-        amount = pms.order_amount if pms.order_amount and pms.order_amount > 0 else None
+        amount = (pms_now.order_amount
+                  if pms_now.order_amount and pms_now.order_amount > 0 else None)
         out[p.pk] = Prefill(
-            customer_name=pms.customer_name,
-            advance_month=pms.advance_month,
-            sold_size_kw=round_sold_size(pms.dc_capacity_kw),
+            customer_name=name,
+            advance_month=pms_now.advance_month,
+            sold_size_kw=round_sold_size(pms_now.dc_capacity_kw),
             order_amount=amount,
         )
     return out
@@ -286,6 +391,10 @@ def _clean_month(value):
     # is still last month, and the IST month is the one the person means.
     if month > timezone.localdate().replace(day=1):
         raise EpcProfitRefused('The advance month cannot be after this month.')
+    # G12: the writer, not the screen, holds the earliest month, so the upload and any
+    # later caller get the same refusal.
+    if month < MONTH_FLOOR:
+        raise EpcProfitRefused('The advance month cannot be before January 2020.')
     return month
 
 
@@ -503,15 +612,18 @@ def _stamp(record, profile, now):
 # ---------------------------------------------------------------------------
 
 def save_figures(user, *, project=None, record=None, values=None, clear=(),
-                 source=EpcProfitRecord.SOURCE_TYPED, complete=None, customer_name=None):
+                 source=EpcProfitRecord.SOURCE_TYPED, complete=None, customer_name=None,
+                 expected_version=None):
     """Set, change or clear figures on a customer's record; returns the record.
 
     Pass `project` from the entry screen's live list: the first save creates the site's
     record (F16), later ones change it. Pass `record` for an existing record, hand-added
     customers included. `values` maps figure -> value (blank = no change); `clear` names
     figures to empty (Finance only); `complete` True/False marks the direct cost; and
-    `customer_name` renames (Finance only). Access: active Finance for everything; the
-    site's own BD for the order amount only.
+    `customer_name` renames (Finance only). `expected_version` is the version the
+    caller's form was drawn with (G9; NEW_VERSION for a site with no record then), or
+    None to skip the check. Access: active Finance for everything; the site's own BD for
+    the order amount only.
     """
     if (project is None) == (record is None):
         raise EpcProfitRefused('Save against either a site or a customer record.')
@@ -527,14 +639,19 @@ def save_figures(user, *, project=None, record=None, values=None, clear=(),
             current = EpcProfitRecord.objects.select_for_update().filter(
                 project_id=project.pk).first()
             if current is None:
+                # G9: a form drawn for an existing record finds none (cannot happen while
+                # records are never deleted, but the check costs nothing).
+                _check_version(None, expected_version)
                 created = _create_for_project(user, profile, project.pk, request, now)
                 if created is not None:
                     return created
                 # Lost a race with another first save for the same site: carry on as an
-                # ordinary change to the record that one created.
+                # ordinary change to the record that one created — unless the caller drew
+                # its form before that record existed, which the version check refuses.
                 current = EpcProfitRecord.objects.select_for_update().get(project_id=project.pk)
         else:
             current = _lock_record(record.pk)
+        _check_version(current, expected_version)
         return _change(user, profile, current, request, now)
 
 
@@ -552,8 +669,9 @@ def _create_for_project(user, profile, project_pk, request, now):
     rec = EpcProfitRecord(
         project=fresh,
         # Answer 3 of the follow-up: the name is identity, so it comes from the site even
-        # on a Cancelled one; Finance may rename it in this same save.
-        customer_name=_clean_name(fresh.customer_name),
+        # on a Cancelled one; Finance may rename it in this same save. B2 ruling 11: a
+        # repeated "X - X" is stored once (prefill_name); the project keeps its own.
+        customer_name=_clean_name(prefill_name(fresh.customer_name)),
         created_by=profile, created_at=now,
     )
     _stamp(rec, profile, now)
@@ -612,10 +730,10 @@ def add_by_hand(user, customer_name, *, values=None, source=EpcProfitRecord.SOUR
         return rec
 
 
-def confirm(user, record):
+def confirm(user, record, *, expected_version=None):
     """Confirm and lock a complete row (F4, F5, F6); returns the record. Stores what PMS
-    holds now (order amount, advance month) beside it. Access: the Finance Head only,
-    including on rows he entered himself."""
+    holds now (order amount, advance month) beside it. `expected_version`: G9, as in
+    save_figures. Access: the Finance Head only, including on rows he entered himself."""
     # F4: confirming is the Finance Head's; other Finance users enter, he confirms.
     if not user_can_confirm_epc_profit(user):
         raise EpcProfitRefused('Only the Finance Head can confirm.')
@@ -624,15 +742,14 @@ def confirm(user, record):
         rec = _lock_record(record.pk)
         if not user_can_confirm_epc_profit(user):
             raise EpcProfitRefused('Only the Finance Head can confirm.')
+        _check_version(rec, expected_version)
         _refuse_if_confirmed(rec)
         if rec.left_out:
             raise EpcProfitRefused('This customer is left out of the report. Bring it back '
                                    'before confirming.')
-        missing = [FIGURE_LABELS[name] for name in FIGURES if getattr(rec, name) is None]
-        if missing:
-            raise EpcProfitRefused(f'Enter the {", ".join(missing)} before confirming.')
-        if not rec.direct_cost_complete:
-            raise EpcProfitRefused('Mark the direct cost complete before confirming.')
+        blockers = confirm_blockers(rec)
+        if blockers:
+            raise EpcProfitRefused(blockers[0])
         fresh = _fresh_project(rec.project_id)
         pms = None
         if fresh is not None:
@@ -658,10 +775,10 @@ def confirm(user, record):
         return rec
 
 
-def undo_confirm(user, record, note):
+def undo_confirm(user, record, note, *, expected_version=None):
     """Undo a confirmation (F6): the row returns to entered and may be edited. The undo's
-    history row keeps who had confirmed, when, and the PMS snapshot (answer 9). Access:
-    the Finance Head only, with a note."""
+    history row keeps who had confirmed, when, and the PMS snapshot (answer 9).
+    `expected_version`: G9. Access: the Finance Head only, with a note."""
     # Follow-up answer 1: undo unlocks the row, so it stays with the one who confirms.
     if not user_can_confirm_epc_profit(user):
         raise EpcProfitRefused('Only the Finance Head can undo a confirmation.')
@@ -671,6 +788,7 @@ def undo_confirm(user, record, note):
         rec = _lock_record(record.pk)
         if not user_can_confirm_epc_profit(user):
             raise EpcProfitRefused('Only the Finance Head can undo a confirmation.')
+        _check_version(rec, expected_version)
         if rec.status != EpcProfitRecord.CONFIRMED:
             raise EpcProfitRefused('This row is not confirmed.')
         confirmer = rec.confirmed_by
@@ -692,9 +810,10 @@ def undo_confirm(user, record, note):
         return rec
 
 
-def leave_out(user, record, note):
+def leave_out(user, record, note, *, expected_version=None):
     """Leave a customer out of the report (F8), with a note; returns the record. Not on a
-    confirmed row. Figures stay editable while left out. Access: active Finance only."""
+    confirmed row. Figures stay editable while left out. `expected_version`: G9. Access:
+    active Finance only."""
     # F8 / F11: what the report includes is Finance's call; BD never touches it.
     if not user_can_enter_epc_profit(user):
         raise EpcProfitRefused('Only Finance can leave a customer out.')
@@ -702,25 +821,79 @@ def leave_out(user, record, note):
     profile = user.profile
     with transaction.atomic():
         rec = _lock_record(record.pk)
+        _check_version(rec, expected_version)
+        return _leave_out_locked(user, profile, rec, note)
+
+
+def _leave_out_locked(user, profile, rec, note):
+    """leave_out's write on a record already locked and version-checked."""
+    # Rechecked under the lock: the person may have been deactivated since the page.
+    if not user_can_enter_epc_profit(user):
+        raise EpcProfitRefused('Only Finance can leave a customer out.')
+    _refuse_if_confirmed(rec)
+    if rec.left_out:
+        raise EpcProfitRefused('This customer is already left out.')
+    now = timezone.now()
+    rec.left_out = True
+    rec.left_out_note = note
+    _stamp(rec, profile, now)
+    rec.save()
+    history = _History(profile, now)
+    history.add(EpcProfitHistory.LEFT_OUT, note=note)
+    history.save(rec)
+    return rec
+
+
+def leave_out_site(user, project, note, *, expected_version=None):
+    """Leave a site out of the report before anything was saved for it (FIN-P-B2 ruling
+    1); returns the record. One transaction creates the site's record with no figures,
+    left out with the note, and writes its two history rows (created, left out). If the
+    site has a record by then, that record is left out instead — unless the caller drew
+    its form before the record existed (expected_version NEW_VERSION), which is refused
+    as stale (G9). Access: active Finance only."""
+    # F8 / F11: what the report includes is Finance's call; BD never touches it.
+    if not user_can_enter_epc_profit(user):
+        raise EpcProfitRefused('Only Finance can leave a customer out.')
+    note = _required_note(note, 'Say why this customer is left out.')
+    profile = user.profile
+    with transaction.atomic():
+        current = EpcProfitRecord.objects.select_for_update().filter(
+            project_id=project.pk).first()
+        if current is not None:
+            _check_version(current, expected_version)
+            return _leave_out_locked(user, profile, current, note)
+        _check_version(None, expected_version)
         if not user_can_enter_epc_profit(user):
             raise EpcProfitRefused('Only Finance can leave a customer out.')
-        _refuse_if_confirmed(rec)
-        if rec.left_out:
-            raise EpcProfitRefused('This customer is already left out.')
+        fresh = _fresh_project(project.pk)
+        # Scope as for a first save: a live, Residential, non-test site (Cancelled allowed).
+        if not in_scope(fresh):
+            raise EpcProfitRefused('This site is not part of the EPC profit report.')
         now = timezone.now()
-        rec.left_out = True
-        rec.left_out_note = note
+        rec = EpcProfitRecord(
+            project=fresh, customer_name=_clean_name(prefill_name(fresh.customer_name)),
+            created_by=profile, created_at=now, left_out=True, left_out_note=note)
         _stamp(rec, profile, now)
-        rec.save()
         history = _History(profile, now)
+        history.add(EpcProfitHistory.CREATED, new=rec.customer_name)
         history.add(EpcProfitHistory.LEFT_OUT, note=note)
+        try:
+            # Savepoint: a first save for the same site that won the race makes the
+            # one-to-one refuse this one; the refusal must not poison the caller.
+            with transaction.atomic():
+                rec.save()
+        except IntegrityError:
+            if EpcProfitRecord.objects.filter(project_id=project.pk).exists():
+                raise EpcProfitRefused(STALE_MESSAGE)
+            raise
         history.save(rec)
         return rec
 
 
-def bring_back(user, record, note):
+def bring_back(user, record, note, *, expected_version=None):
     """Bring a left-out customer back into the report (F8), with a note; returns the
-    record. The leave-out note moves to the history row. Access: active Finance only."""
+    record. The leave-out note moves to the history row. `expected_version`: G9. Access:
+    active Finance only."""
     # F8 / F11: the reverse of leave_out, the same people.
     if not user_can_enter_epc_profit(user):
         raise EpcProfitRefused('Only Finance can bring a customer back.')
@@ -730,6 +903,7 @@ def bring_back(user, record, note):
         rec = _lock_record(record.pk)
         if not user_can_enter_epc_profit(user):
             raise EpcProfitRefused('Only Finance can bring a customer back.')
+        _check_version(rec, expected_version)
         if not rec.left_out:
             raise EpcProfitRefused('This customer is not left out.')
         now = timezone.now()
@@ -778,3 +952,245 @@ def link_to_project(user, record, project):
         history.add(EpcProfitHistory.LINKED, new=fresh.project_id)
         history.save(rec)
         return rec
+
+
+# ---------------------------------------------------------------------------
+# FIN-P-B2 — reads for the EPC costs screen. Nothing below writes.
+# ---------------------------------------------------------------------------
+
+#: The screen's tabs (G2). Every row is in exactly one of the first four, except a
+#: Cancelled site's, which is in All only (G11).
+TAB_FILL, TAB_READY, TAB_CONFIRMED, TAB_LEFT, TAB_ALL = (
+    'fill', 'ready', 'confirmed', 'left', 'all')
+WORK_TABS = (TAB_FILL, TAB_READY, TAB_CONFIRMED, TAB_LEFT)
+TAB_LABELS = {
+    TAB_FILL: 'To fill', TAB_READY: 'Ready to confirm', TAB_CONFIRMED: 'Confirmed',
+    TAB_LEFT: 'Left out', TAB_ALL: 'All',
+}
+#: Not a tab: the work-tab slot of a Cancelled site's row (All only).
+CANCELLED_ONLY = 'cancelled'
+
+
+def tab_of(record, project):
+    """The work tab a row belongs to (G2, G11), or CANCELLED_ONLY. `record` may be None
+    (nothing saved yet); `project` may be None (hand-added). No query.
+
+    A Cancelled site's row is in All only, whatever its record says (G11). A record whose
+    site was deleted, or left scope, stays in the tab its record puts it in (G11, B2
+    ruling 3). Otherwise: left out, then confirmed, then Ready to confirm when
+    confirm_blockers() has nothing to say, else To fill."""
+    if project is not None and project.status in NO_PREFILL_STATUSES:
+        return CANCELLED_ONLY
+    if record is None:
+        return TAB_FILL
+    if record.left_out:
+        return TAB_LEFT
+    if record.status == EpcProfitRecord.CONFIRMED:
+        return TAB_CONFIRMED
+    if not confirm_blockers(record):
+        return TAB_READY
+    return TAB_FILL
+
+
+@dataclass
+class EntryRow:
+    """One row of the EPC costs screen: a site with or without a record, or a record
+    whose site is gone or hand-added. Figures are raw (Decimal / date / None); the view
+    formats them."""
+    key: str                  # 'p<project pk>' for a site's row, 'r<record pk>' otherwise; stable across the first save
+    project: object           # Project or None (hand-added)
+    record: object            # EpcProfitRecord or None (nothing saved yet)
+    prefill: object           # Prefill or None (site out of scope, hand-added)
+    pms: object               # PmsFigures or None (hand-added)
+    handover_done: bool       # F13: the site's Customer Handover task is Done (and applicable)
+    tab: str                  # a WORK_TABS value or CANCELLED_ONLY
+    name: str                 # the record's name, else the pre-filled one
+    figures: dict = field(default_factory=dict)   # figure -> (value, from_pms); from_pms = unsaved PMS pre-fill
+    version: str = NEW_VERSION
+    sort_key: tuple = ()
+
+    @property
+    def costs_needed(self):
+        """F13: handed over, and the direct cost is not complete (or nothing saved)."""
+        return self.handover_done and (self.record is None
+                                       or not self.record.direct_cost_complete)
+
+    @property
+    def is_draft(self):
+        return self.project is not None and self.project.status == 'Draft'
+
+    @property
+    def is_cancelled(self):
+        return self.tab == CANCELLED_ONLY
+
+    @property
+    def site_deleted(self):
+        return self.project is not None and self.project.is_deleted
+
+    @property
+    def site_out_of_scope(self):
+        """B2 ruling 3: a linked site that became test data or another type."""
+        return (self.project is not None and not self.project.is_deleted
+                and not in_scope(self.project))
+
+    @property
+    def missing(self):
+        """What the row still lacks before it can be confirmed, in plain words: figures
+        with no value at all (a PMS pre-fill counts as a value: saving keeps it, G6), then
+        the "all costs are in" tick. Empty for confirmed and left-out rows."""
+        if self.tab in (TAB_CONFIRMED, TAB_LEFT):
+            return []
+        out = [FIGURE_LABELS[name] for name in FIGURES if self.figures[name][0] is None]
+        if (self.figures['direct_cost'][0] is not None
+                and not (self.record is not None and self.record.direct_cost_complete)):
+            out.append('"All costs are in" tick')
+        return out
+
+    @property
+    def profit(self):
+        """G7: on the order amount and direct cost shown (saved or pre-filled)."""
+        return profit_of(self.figures['order_amount'][0], self.figures['direct_cost'][0])
+
+    @property
+    def pms_changes(self):
+        """F6: what PMS changed since this row was confirmed, [] otherwise."""
+        if self.record is None or self.pms is None:
+            return []
+        return pms_changes_since_confirmation(self.record, pms=self.pms)
+
+    def matches(self, q):
+        """Search (G2): customer name (Finance's or the site's) or project code, any case."""
+        if not q:
+            return True
+        q = q.casefold()
+        texts = [self.name]
+        if self.project is not None:
+            texts += [self.project.customer_name, self.project.project_id]
+        return any(q in (t or '').casefold() for t in texts)
+
+
+def _row(key, project, record, prefill, pms, handover_done):
+    figures = {}
+    confirmed = record is not None and record.status == EpcProfitRecord.CONFIRMED
+    for name in FIGURES:
+        saved = getattr(record, name) if record is not None else None
+        if saved is not None:
+            figures[name] = (saved, False)
+        elif (not confirmed and prefill is not None and name in PMS_FIGURES
+              and getattr(prefill, name) is not None):
+            # G4: a figure not saved yet shows its PMS pre-fill, marked as such. A
+            # confirmed row shows only what was confirmed.
+            figures[name] = (getattr(prefill, name), True)
+        else:
+            figures[name] = (None, False)
+    if record is not None:
+        name = record.customer_name
+    elif prefill is not None:
+        name = prefill.customer_name
+    else:
+        name = prefill_name(project.customer_name) if project is not None else ''
+    created = (project.created_at if project is not None else record.created_at)
+    row = EntryRow(key=key, project=project, record=record, prefill=prefill, pms=pms,
+                   handover_done=handover_done, tab=tab_of(record, project), name=name,
+                   figures=figures, version=record_version(record))
+    # G3 and B2 ruling 2: costs needed first, then the oldest site (created_at, then pk);
+    # Draft sites after every other row. Used for every tab, so a row keeps its place
+    # when it moves between them.
+    row.sort_key = (row.is_draft, not row.costs_needed, created,
+                    0 if project is not None else 1,
+                    project.pk if project is not None else record.pk)
+    return row
+
+
+def entry_rows():
+    """Every row of the EPC costs screen, sorted (G3): one per in-scope Residential site
+    (F16: no record needed), and one per record whose site is not in scope (deleted, test,
+    another type) or that has no site. THREE QUERIES whatever the number of sites:
+
+        1. in-scope sites, each with whether its Customer Handover task is Done (F13) as
+           an EXISTS subquery — template code CUSTOMER_HANDOVER, the stable identity
+           om_residential uses; Not Applicable tasks do not count (B2 ruling 4);
+        2. every record, with its site and confirmer joined;
+        3. the confirmed-M1 receipt aggregate behind every site's advance month
+           (pms_figures), shared by the pre-fill and the F6 comparison.
+    """
+    handover_done = Task.objects.filter(
+        applicable_tasks_q(), phase__project=OuterRef('pk'),
+        template_task__code=ResidentialHandover.TASK_CODE, status=Task.DONE)
+    projects = list(
+        Project.objects.filter(project_type=SCOPE_PROJECT_TYPE, is_deleted=False,
+                               is_test=False)
+        .annotate(epc_handover_done=Exists(handover_done)))
+    records = list(EpcProfitRecord.objects.select_related(
+        'project', 'confirmed_by__user'))
+    by_project = {r.project_id: r for r in records if r.project_id is not None}
+    in_scope_ids = {p.pk for p in projects}
+    others = [r for r in records if r.project_id not in in_scope_ids]
+    # One aggregate for every site the screen shows: the in-scope ones and the sites of
+    # records that left scope (their confirmed rows still compare against PMS, F6).
+    all_sites = projects + [r.project for r in others if r.project is not None]
+    pms = pms_figures(all_sites)
+    prefill = prefill_for_projects(projects, pms=pms)
+
+    rows = [_row(f'p{p.pk}', p, by_project.get(p.pk), prefill.get(p.pk), pms[p.pk],
+                 p.epc_handover_done)
+            for p in projects]
+    for r in others:
+        site = r.project
+        rows.append(_row(f'p{site.pk}' if site is not None else f'r{r.pk}', site, r, None,
+                         pms.get(site.pk) if site is not None else None, False))
+    rows.sort(key=lambda row: row.sort_key)
+    return rows
+
+
+def rows_in_tab(rows, tab):
+    """The rows a tab shows: All shows every row (Cancelled included); a work tab shows
+    its own."""
+    if tab == TAB_ALL:
+        return list(rows)
+    return [r for r in rows if r.tab == tab]
+
+
+def tab_counts(rows):
+    """{tab: count} for the five tabs, from the rows given (G2: counts agree with what
+    each tab lists, after the search)."""
+    counts = {tab: 0 for tab in WORK_TABS}
+    for r in rows:
+        if r.tab in counts:
+            counts[r.tab] += 1
+    counts[TAB_ALL] = len(rows)
+    return counts
+
+
+def form_figures(record, posted):
+    """(values, clear) for one row form of the screen (G5, B2 ruling 8). A filled field
+    sets its figure (G6: pre-filled values are submitted and saved too); a field emptied
+    of a figure the record holds clears it (Finance only, which the writer enforces); an
+    empty field for a figure the record lacks is no change. `record` is the record as
+    read for the request, or None; a stale read is caught by the version check."""
+    values, clear = {}, []
+    for name in FIGURES:
+        text = (posted.get(name) or '').strip()
+        if text:
+            values[name] = text
+        elif record is not None and getattr(record, name) is not None:
+            clear.append(name)
+    return values, clear
+
+
+def record_for_screen(pk):
+    """The record with this pk and its site, or None. One query."""
+    return EpcProfitRecord.objects.select_related('project').filter(pk=pk).first()
+
+
+def record_for_site(project_id):
+    """The record of the site with this pk, or None. One query."""
+    return EpcProfitRecord.objects.filter(project_id=project_id).first()
+
+
+def history_for(record):
+    """The record's history, newest first (G10), with who did each thing. One query.
+    Read only: this is the module's one read of EpcProfitHistory (the tripwire test allows
+    .filter here and nowhere else)."""
+    return list(EpcProfitHistory.objects.filter(record_id=record.pk)
+                .select_related('by__user').order_by('-at', '-pk'))
