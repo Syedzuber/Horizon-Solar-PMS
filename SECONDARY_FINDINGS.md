@@ -1385,3 +1385,12 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
 - **INC 2P's cross-check lists the 2P structures by item code**, so a structure added to "all structures" counts for Mark complete but INC 2P does not know it. The new-item question for MMS says so (answer 11). Log only.
 - **"lightning arresters" (OPX-175, OPX-176) feeds no formula.** Its group page says "No formula reads this group." and every change shows no BOQ effect. Answer 9 dropped its new-item question. Question for Praveen: keep the group or retire it.
 - **One sentence on the group page is not in the approved labels:** "Every active {category} item is already in this group.", shown in place of the add picker when nothing is left to add. Question for Zuber.
+
+## From DW-14E-2 — bring open BOQs up to date from the Formulas page (2026-12-08)
+
+- **Production runs gunicorn on its defaults: one sync worker and a 30-second timeout**, unless Railway sets `WEB_CONCURRENCY` (Procfile: `gunicorn solarpms.wsgi --log-file -`, no `--workers` or `--timeout`). One slow request holds the whole site, and a request over 30 s is killed with no answer. The catch-up stops itself after about 15 s for this reason (Addition A). Log only, not changed (Addition B).
+- **At 390 px the catch-up table scrolls sideways;** the "Overrides kept" column starts off-screen. Everything is reachable by scrolling. Log only.
+- **The catch-up list costs one DW-13 plan per open BOQ** (21 queries for two BOQs in the tests; 48 open BOQs on solarpms_golive planned in about 0.5 s). It is fine at today's size and grows with the open BOQs. Log only.
+- **The page does not say how many open BOQs are already up to date** (`open_list().current` is worked out but not shown), because no wording for it was approved. Question for Zuber.
+- **solarpms_golive was used through the login form during this session** (12:48 to 12:56 IST): anilgupta submitted an R20 v9 change and praveen discarded it, which sent 3 in-app notifications. It left no open change. Noted so the T8 state below is not read as the only activity today.
+- **T8 left the retired test item OPX-901 ("DW-14E T8 test inverter") in "all inverters"** on solarpms_golive. G4 allows retired members, and it is on no BOQ. Remove it from the group page if wanted.

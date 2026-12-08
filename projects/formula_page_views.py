@@ -28,8 +28,10 @@ from django.contrib.auth.decorators import login_required
 from django.http import Http404, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.html import format_html
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from . import formula_catch_up as fc
 from . import formula_groups as fg
 from . import formula_page as fp
 from . import formula_versions as fv
@@ -43,6 +45,11 @@ from .permissions import (
 TEMPLATE = 'projects/design/formulas.html'
 CHANGE_TEMPLATE = 'projects/design/formula_change.html'
 GROUP_TEMPLATE = 'projects/design/formula_group.html'      # DW-14E-1
+CATCH_UP_TEMPLATE = 'projects/design/formula_catch_up.html'  # DW-14E-2
+#: The session key holding the last catch-up's Result for the page after the redirect.
+CATCH_UP_RESULT = 'formula_catch_up_result'
+#: K1: the link's words after a publish or a group change, and on the Formulas page.
+CHECK_OPEN_BOQS = 'Check open BOQs'
 
 #: The write actions the formula form posts (DW-14D); 'work' and 'effect' write nothing.
 WRITES = ('save', 'submit', 'publish')
@@ -163,6 +170,10 @@ def _page(request, code=None, adding=False):
         'all_in_group': fp.ALL_IN_GROUP,
         # DW-14E (Q5): every group's page, read-only for design users, once live (M1).
         'group_list': list(groups.values()) if versions else [],
+        # K1 (DW-14E-2): the catch-up link, for the Design Head himself (DW-R24), once live.
+        'catch_up_url': (reverse('design_formula_catch_up')
+                         if versions and fv.is_publisher(user) else ''),
+        'check_open_boqs': CHECK_OPEN_BOQS,
         'adding': adding,
         'open': bool(code) or adding,
     }
@@ -359,8 +370,16 @@ def _confirmed(post):
 
 def _published_message(version, preview):
     """L9. DW-14E (S1, Zuber 8 Dec): no "(N open BOQs)" count; the effect's count was
-    rule against rule and overstated after a quick back-and-forth."""
-    return fv.PUBLISHED_DONE.format(number=version.number)
+    rule against rule and overstated after a quick back-and-forth. K1: then the link to the
+    catch-up. Only the Design Head publishes, so only he ever sees this message."""
+    return _with_check_link(fv.PUBLISHED_DONE.format(number=version.number))
+
+
+def _with_check_link(text):
+    """K1: `text` and a "Check open BOQs" link, as one safe message. format_html escapes
+    `text` (it carries a group name and an item code), so the link is the only markup."""
+    return format_html('{} <a href="{}">{}</a>', text, reverse('design_formula_catch_up'),
+                       CHECK_OPEN_BOQS)
 
 
 # ---------------------------------------------------------------------------
@@ -566,8 +585,8 @@ def design_formula_group(request, pk):
 
 
 def _group_message(text):
-    """The message after a group change."""
-    return text
+    """The message after a group change, with K1's link (only the Head changes a group)."""
+    return _with_check_link(text)
 
 
 def _group_page(request, group, head, *, item=None, adding=False, error='', reason=''):
@@ -601,6 +620,83 @@ def _group_page(request, group, head, *, item=None, adding=False, error='', reas
                                     fp.catalogue())
                     if not effect.problems else None))
     return render(request, GROUP_TEMPLATE, ctx)
+
+
+# ---------------------------------------------------------------------------
+# DW-14E-2 — "Check open BOQs": bring open BOQs up to date (the Design Head only)
+# ---------------------------------------------------------------------------
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+def design_formula_catch_up(request):
+    """The open BOQs a formula or group change has left out of date, each line old -> new,
+    every row ticked (K2); "Bring N BOQs up to date" writes the ticked ones through DW-13's
+    own plan and write (K3, K4), and the page after the redirect says what was done.
+    Access: the Design Head alone (DW-R24), once formula versions exist (M1)."""
+    user = request.user
+    # Design users only, as the Formulas page (C1); the Head is one, so anyone else stops
+    # here first.
+    if not user_can_use_design_boq_groups(user):
+        return HttpResponseForbidden(fp.NOT_A_DESIGN_USER)
+    # M1: before go-live the page does not exist, and a forged post is refused.
+    if not fv.versions_exist():
+        if request.method == 'POST':
+            messages.error(request, fv.NOT_LIVE)
+            return redirect('design_formulas')
+        raise Http404('Check open BOQs opens when the editor goes live.')
+    # DW-R24: the Design Head himself (the flag, an active account and profile). The
+    # deputy, Design QC, designers and an Admin or superuser without the flag are refused:
+    # the page leads only to writing BOQ lines across the portfolio in his name. The write
+    # checks again (bring_up_to_date), so the service refuses even without this view.
+    if not fv.is_publisher(user):
+        return HttpResponseForbidden(fc.HEAD_ONLY)
+
+    if request.method == 'POST':
+        sites = request.POST.getlist('site')
+        ticked = {site: request.POST.get(f'digest_{site}', '') for site in sites}
+        try:
+            result = fc.bring_up_to_date(user, ticked=ticked,
+                                         fingerprint=request.POST.get('fingerprint', ''))
+        except fc.CatchUpRefused as exc:
+            # Refused, nothing written: the list worked out afresh, with what he ticked
+            # still ticked and what he unticked still unticked; a row new since he looked
+            # comes ticked (K2's default).
+            shown = set(request.POST.getlist('shown'))
+            return _catch_up_page(request, error=exc.message,
+                                  ticked=lambda site: site in ticked or site not in shown)
+        request.session[CATCH_UP_RESULT] = result.as_dict()
+        return redirect('design_formula_catch_up')
+
+    # The page after a press: what was done, read once. After the time limit only the
+    # BOQs not reached stay ticked, so "Press again" continues the same choice.
+    result = request.session.pop(CATCH_UP_RESULT, None)
+    ticked = None
+    if result and result['timed_out']:
+        left = set(result['left'])
+        ticked = lambda site: site in left            # noqa: E731
+    return _catch_up_page(request, result_lines=fc.result_lines(result) if result else [],
+                          ticked=ticked)
+
+
+def _catch_up_page(request, *, error='', result_lines=(), ticked=None):
+    """The list (reads only). `ticked(site)` says which rows start ticked; all by default."""
+    listing = fc.open_list()
+    if ticked is not None:
+        for row in listing.rows:
+            row.ticked = ticked(row.site)
+    nav = DesignNav(request.user)
+    return render(request, CATCH_UP_TEMPLATE, {
+        'design_queue': nav.queue(),
+        'design_nav': nav,
+        'rows': listing.rows,
+        'skipped': listing.skipped,
+        'current': listing.current,
+        'fingerprint': listing.fingerprint,
+        'error': error,
+        'result_lines': result_lines,
+        'nothing_to_do': fc.NOTHING_TO_DO,
+        'ticked_count': sum(1 for r in listing.rows if r.ticked),
+    })
 
 
 # ---------------------------------------------------------------------------

@@ -269,6 +269,91 @@ class _NotWritten(Exception):
     """Raised inside a BOQ's transaction to roll it back; the message says why."""
 
 
+# ── the scope and the write, shared with the Formulas page's catch-up (DW-14E-2) ──────
+# Module functions, not Command methods, so the page runs exactly this code. The command's
+# methods below call them unchanged; tests_recalculate_open_boqs pins its output.
+
+def open_boqs(statuses, sites=(), notice=None):
+    """RESCO BOQs in `statuses`, live sites only, in site-code order. Test, deleted and
+    Cancelled sites are left out; a site with no design assignment has no status, so the
+    join on it leaves it out as well. --site names are checked: an unknown code is an
+    error, a known site outside the statuses is reported through `notice` (the command's
+    stdout) and left alone."""
+    live = (BOQ.objects
+            .filter(project__project_type=PROJECT_TYPE, project__is_deleted=False,
+                    project__is_test=False)
+            .exclude(project__status='Cancelled')
+            .select_related('project__design_assignment'))
+    if sites:
+        named = {s.strip() for s in sites if s.strip()}
+        found = {b.project.project_id: b for b in live.filter(project__project_id__in=named)}
+        unknown = sorted(named - set(found))
+        if unknown:
+            raise CommandError(f'--site: no live RESCO BOQ for {", ".join(unknown)}.')
+        for code in sorted(found):
+            assignment = getattr(found[code].project, 'design_assignment', None)
+            status = assignment.status if assignment is not None else '(no design)'
+            if status not in statuses and notice is not None:
+                notice(f'{code}: design status {status}, not open - left alone.')
+        live = live.filter(project__project_id__in=named)
+    return list(live.filter(project__design_assignment__status__in=statuses)
+                .order_by('project__project_id', 'pk'))
+
+
+def apply_boq(plan, statuses, only_codes, profile, check=None):
+    """Write one BOQ in its own transaction. Returns '' when written, else why not.
+
+    `check` (DW-14E-2, K4; the command passes none) is called under the BOQ row lock,
+    before anything is planned or written; it raises to stop the whole run, and the BOQ
+    is rolled back. The catch-up uses it to re-check the live-rules fingerprint: a publish
+    or group change needs every BOQ lock, so with this one held the check is exact.
+
+    RACE: the BOQ row lock (prepare_formula_save) is the one every save takes, so no
+    save can move a line between the re-plan below and apply_formulas(). The design
+    status is not under that lock: a Head approval in the same instant can land just
+    before this BOQ's write, which then reaches a BOQ at PM approval. The window is one
+    BOQ's transaction wide, and the activity entry shows it on the site's feed."""
+    boq = plan.boq
+    try:
+        with transaction.atomic():
+            locked = prepare_formula_save(boq, PROJECT_TYPE)
+            if not locked.active:
+                raise _NotWritten('the formula rules were switched off')
+            if check is not None:
+                check()
+            prepared = locked
+            if only_codes:
+                codes = locked.rules.codes
+                prepared = narrow(locked, {i for i in locked.targets
+                                           if codes.get(i) in only_codes})
+            status = (DesignAssignment.objects.filter(project_id=boq.project_id)
+                      .values_list('status', flat=True).first())
+            if status not in statuses:
+                raise _NotWritten(f'its design status moved to {status}')
+            # Planned again under the lock: a save since the dry run changes the plan,
+            # and the BOQ is then left for a fresh dry run rather than written blind.
+            now = plan_boq(boq, status, prepared)
+            if now.skip:
+                raise _NotWritten(now.skip)
+            if now.writes != plan.writes:
+                raise _NotWritten('changed since the plan was made')
+            summary = apply_formulas(boq, prepared, source=FORMULA_SOURCE_CATCH_UP,
+                                     actor=profile, remove_zero=False)
+            written = sorted((c.code, c.before, c.after) for c in summary.changes)
+            planned = sorted((w.code, w.before, w.after) for w in plan.writes)
+            if written != planned:
+                raise _NotWritten('the engine wrote something other than the plan')
+            for text in activity_texts(summary):
+                log_activity(boq.project, profile, text, entity_type='BOQ',
+                             entity_id=boq.pk, action_code=ACTION_CODE)
+    except _NotWritten as exc:
+        return str(exc)
+    except ValidationError as exc:
+        # apply_formulas() refuses a figure the column cannot hold; the BOQ rolled back.
+        return 'a rule cannot be worked out: ' + ' '.join(exc.messages)
+    return ''
+
+
 class Command(BaseCommand):
     help = ('Bring the calculated lines of RESCO BOQs that are not yet released up to the '
             'current formula rules. Dry run unless --apply (with --expect and --as).')
@@ -366,77 +451,14 @@ class Command(BaseCommand):
         return named
 
     def _boqs(self, statuses, sites):
-        """RESCO BOQs in `statuses`, live sites only, in site-code order. Test, deleted and
-        Cancelled sites are left out; a site with no design assignment has no status, so the
-        join on it leaves it out as well. --site names are checked: an unknown code is an
-        error, a known site outside the statuses is reported and left alone."""
-        live = (BOQ.objects
-                .filter(project__project_type=PROJECT_TYPE, project__is_deleted=False,
-                        project__is_test=False)
-                .exclude(project__status='Cancelled')
-                .select_related('project__design_assignment'))
-        if sites:
-            named = {s.strip() for s in sites if s.strip()}
-            found = {b.project.project_id: b for b in live.filter(project__project_id__in=named)}
-            unknown = sorted(named - set(found))
-            if unknown:
-                raise CommandError(f'--site: no live RESCO BOQ for {", ".join(unknown)}.')
-            for code in sorted(found):
-                assignment = getattr(found[code].project, 'design_assignment', None)
-                status = assignment.status if assignment is not None else '(no design)'
-                if status not in statuses:
-                    self.stdout.write(f'{code}: design status {status}, not open - left alone.')
-            live = live.filter(project__project_id__in=named)
-        return list(live.filter(project__design_assignment__status__in=statuses)
-                    .order_by('project__project_id', 'pk'))
+        """open_boqs(), with its "left alone" lines written to the console."""
+        return open_boqs(statuses, sites, notice=self.stdout.write)
 
     # ── the write ────────────────────────────────────────────────────────────
 
     def _apply_one(self, plan, statuses, only_codes, profile):
-        """Write one BOQ in its own transaction. Returns '' when written, else why not.
-
-        RACE: the BOQ row lock (prepare_formula_save) is the one every save takes, so no
-        save can move a line between the re-plan below and apply_formulas(). The design
-        status is not under that lock: a Head approval in the same instant can land just
-        before this BOQ's write, which then reaches a BOQ at PM approval. The window is one
-        BOQ's transaction wide, and the activity entry shows it on the site's feed."""
-        boq = plan.boq
-        try:
-            with transaction.atomic():
-                locked = prepare_formula_save(boq, PROJECT_TYPE)
-                if not locked.active:
-                    raise _NotWritten('the formula rules were switched off')
-                prepared = locked
-                if only_codes:
-                    codes = locked.rules.codes
-                    prepared = narrow(locked, {i for i in locked.targets
-                                               if codes.get(i) in only_codes})
-                status = (DesignAssignment.objects.filter(project_id=boq.project_id)
-                          .values_list('status', flat=True).first())
-                if status not in statuses:
-                    raise _NotWritten(f'its design status moved to {status}')
-                # Planned again under the lock: a save since the dry run changes the plan,
-                # and the BOQ is then left for a fresh dry run rather than written blind.
-                now = plan_boq(boq, status, prepared)
-                if now.skip:
-                    raise _NotWritten(now.skip)
-                if now.writes != plan.writes:
-                    raise _NotWritten('changed since the plan was made')
-                summary = apply_formulas(boq, prepared, source=FORMULA_SOURCE_CATCH_UP,
-                                         actor=profile, remove_zero=False)
-                written = sorted((c.code, c.before, c.after) for c in summary.changes)
-                planned = sorted((w.code, w.before, w.after) for w in plan.writes)
-                if written != planned:
-                    raise _NotWritten('the engine wrote something other than the plan')
-                for text in activity_texts(summary):
-                    log_activity(boq.project, profile, text, entity_type='BOQ',
-                                 entity_id=boq.pk, action_code=ACTION_CODE)
-        except _NotWritten as exc:
-            return str(exc)
-        except ValidationError as exc:
-            # apply_formulas() refuses a figure the column cannot hold; the BOQ rolled back.
-            return 'a rule cannot be worked out: ' + ' '.join(exc.messages)
-        return ''
+        """apply_boq(), with no extra check: the command behaves as before (K5)."""
+        return apply_boq(plan, statuses, only_codes, profile)
 
     # ── the report ───────────────────────────────────────────────────────────
 

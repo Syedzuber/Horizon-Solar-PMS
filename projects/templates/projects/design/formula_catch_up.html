@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% comment %}
+DW-14E-2 — "Check open BOQs" (formula_page_views.design_formula_catch_up), the Design Head
+only. Every open BOQ a formula or group change has left out of date, from DW-13's own plan:
+site, design status, designer, each line old → new and the overrides kept; every row
+ticked (K2). The BOQs left alone are listed with the reason. The form posts the ticked
+sites, each row's checksum as shown and the fingerprint the list was worked out against
+(K3); the answer is a redirect back here with what was done. A refusal comes back with the
+sentence and a fresh list, ticks as he left them.
+
+The one script only counts the ticked boxes into the button's words; it makes no calls.
+{% endcomment %}
+
+{% block title %}Check open BOQs — SolarPMS{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+  <div>
+    <h5 class="mb-0">Check open BOQs</h5>
+  </div>
+  <a href="{% url 'design_formulas' %}" class="btn btn-sm btn-outline-secondary">All formulas</a>
+</div>
+
+{% if result_lines %}
+  <div class="alert alert-success py-2 small" data-fx="catch-up-result">
+    {% for line in result_lines %}<div>{{ line }}</div>{% endfor %}
+  </div>
+{% endif %}
+{% if error %}<div class="alert alert-danger py-2 small" data-fx="action-error">{{ error }}</div>{% endif %}
+
+{% if rows %}
+  <form method="post" class="card shadow-sm border-0 mb-3" data-fx="catch-up-form"><div class="card-body small">
+    {% csrf_token %}
+    <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+    <div class="table-responsive">
+      <table class="table table-sm align-top mb-2" data-fx="catch-up-rows">
+        <thead><tr><th></th><th>Site</th><th>Status</th><th>Designer</th><th>Changes</th><th>Overrides kept</th></tr></thead>
+        <tbody>
+          {% for r in rows %}
+            <tr>
+              <td>
+                <input type="checkbox" class="form-check-input" name="site" value="{{ r.site }}" id="fx-site-{{ forloop.counter }}" data-fx-tick{% if r.ticked %} checked{% endif %}>
+                <input type="hidden" name="shown" value="{{ r.site }}">
+                <input type="hidden" name="digest_{{ r.site }}" value="{{ r.digest }}">
+              </td>
+              <td><label for="fx-site-{{ forloop.counter }}" class="fw-semibold">{{ r.site }}</label></td>
+              <td>{{ r.status }}</td>
+              <td>{{ r.designer|default:"—" }}</td>
+              <td>{% for c in r.changes %}<div>{{ c }}</div>{% endfor %}</td>
+              <td>{{ r.overrides_kept }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <button class="btn btn-sm btn-brand" data-fx="bring-up-to-date">Bring {{ ticked_count }} BOQ{{ ticked_count|pluralize }} up to date</button>
+  </div></form>
+{% else %}
+  <div class="alert alert-secondary py-2 small" data-fx="nothing-to-do">{{ nothing_to_do }}</div>
+{% endif %}
+
+{% if skipped %}
+  <div class="card shadow-sm border-0 mb-4" data-fx="catch-up-skipped"><div class="card-body small">
+    <ul class="list-unstyled mb-0">
+      {% for r in skipped %}<li><span class="fw-semibold">{{ r.site }}</span> ({{ r.status }}). Left alone: {{ r.skip }}</li>{% endfor %}
+    </ul>
+  </div></div>
+{% endif %}
+
+{% if rows %}
+<script>
+  // Counts the ticked boxes into the button's words. No calls; the server decides.
+  (function () {
+    var boxes = document.querySelectorAll('[data-fx-tick]');
+    var button = document.querySelector('[data-fx="bring-up-to-date"]');
+    function update() {
+      var n = 0;
+      boxes.forEach(function (b) { if (b.checked) { n += 1; } });
+      button.textContent = 'Bring ' + n + ' BOQ' + (n === 1 ? '' : 's') + ' up to date';
+    }
+    boxes.forEach(function (b) { b.addEventListener('change', update); });
+  })();
+</script>
+{% endif %}
+{% endblock %}

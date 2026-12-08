@@ -37,6 +37,7 @@ from .tests_dw14d_formula_drafts import R20, DraftBase, _LockTimeout, change_url
 
 D = Decimal
 CREATE = reverse('design_boq_catalogue_create')
+CATCH_UP = reverse('design_formula_catch_up')     # DW-14E-2 (K1)
 
 #: Pinned query counts (measured on this fixture; a change here is a decision, not drift).
 QUERIES = {'group_page': 15, 'effect': 36, 'confirm': 35}
@@ -221,6 +222,8 @@ class RemoveAndAddBackTests(GroupBase):
         self.assertEqual(log.entity_id, self.opx279.pk)
         page = self.client.get(group_url('all ACDBs'))
         self.assertContains(page, fg.REMOVED_DONE.format(code='OPX-279', group='all ACDBs'))
+        # DW-14E-2 (K1): the message links to Check open BOQs.
+        self.assertContains(page, f'next saved. <a href="{CATCH_UP}">Check open BOQs</a>')
 
         # The box now lists it, with "Add to group" leading back to the effect.
         box = self.client.get(LIST)
@@ -517,8 +520,10 @@ class MessageAndHistoryTests(DraftBase):
             response = self.publish_review(self.head, version)
         page = self.client.get(response['Location'])
         shown = [str(m) for m in page.context['messages']]
+        # DW-14E-2 (K1): then the link to Check open BOQs.
         self.assertEqual(shown, ['Published as version 2. Open BOQs change when they are '
-                                 'next saved.'])
+                                 f'next saved. <a href="{CATCH_UP}">Check open BOQs</a>'])
+        self.assertContains(page, f'<a href="{CATCH_UP}">Check open BOQs</a>', count=1)
         self.assertNotContains(page, 'open BOQ)')
         note = Notification.objects.filter(recipient=self.other,
                                            message__contains='published').get()

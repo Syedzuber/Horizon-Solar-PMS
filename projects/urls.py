@@ -191,6 +191,9 @@ urlpatterns = [
     path('design/formulas/change/<int:pk>/',            formula_page_views.design_formula_change, name='design_formula_change'),
     # DW-14E-1: one formula group (read; the Design Head adds or removes a member).
     path('design/formulas/groups/<int:pk>/',            formula_page_views.design_formula_group,  name='design_formula_group'),
+    # DW-14E-2: bring open BOQs up to date (the Design Head). Before '<str:code>/', which
+    # would otherwise take 'check-open-boqs' as an item code.
+    path('design/formulas/check-open-boqs/',            formula_page_views.design_formula_catch_up, name='design_formula_catch_up'),
     path('design/formulas/<str:code>/',                 formula_page_views.design_formula_detail, name='design_formula_detail'),
     path('design/formulas/<str:code>/start/',           formula_page_views.design_formula_start,  name='design_formula_start'),
     # DW-5 (M8): the Head's design settings (the default module wattage). Head only.
