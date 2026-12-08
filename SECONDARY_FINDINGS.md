@@ -1379,6 +1379,23 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
 - **The history names the publisher on every line, not the drafter** (DW-14C's format). After go-live every line reads "Praveen Kethunia"; who drafted a change shows only on the change page and in the activity log. Log only.
 - **A line that a published formula takes to 0 shows "Works out to 0, so the next save removes this line." and the save deletes it** (DW-14B/C behaviour, seen on JKDDA003 in the first T8 attempt). Expected; noted because the rehearsal hit it.
 
+## From FIN-P-A — EPC revenue and expenses audit, read-only (2026-12-08)
+
+Local `solarpms_local` = production copy of 7 Dec 2026 (last outside login 09:55 UTC). Counts below exclude local rows written after that time unless said.
+
+- **Three likely duplicate live Residential projects.** HRP-RES-2026-052 "Mr. Jay Singh" (₹12,75,415, no DC capacity, created 7 Oct via Zoho) vs HRP-RES-2026-036 "Mr. Jai Singh", Jodhpur (₹12,75,412.50, 25 kWp, created 15 Jul by form). HRP-RES-2026-047 "Col Rakesh Avasthi" (₹5,74,903, no DC) vs HRP-RES-2026-044 "Rakesh Awasthi" (₹5,74,903, 17 kWp). HRP-RES-2026-061 and HRP-RES-2026-057 "Mr. Pankaj Raj Saini" (same phone and city; ₹2,75,000 vs ₹2,10,000, both 3 kWp): a duplicate or a second order. All three pairs inflate the Finance Head's booked contract value today (`finance_head._booked()`, finance_head.py:197). Not changed here; question for Zuber.
+- **The Zoho webhook can store DC capacity 0.00.** `_safe_decimal()` (views.py:16163) has no greater-than-zero check, unlike the forms; HRP-RES-2026-027 holds 0.00. It also strips a minus sign silently. Log only.
+- **Changes to `contract_value` are not logged.** `project_edit()` (views.py:4124-4143) saves `ProjectEditForm` on a Draft with no log line; after activation, only Django admin (admin.py:178) can change it. `ProjectFieldEditLog.FIELD_CHOICES` still lists `contract_value` (models.py:785-791), but no form writes it: 0 rows. Log only.
+- **An advance can be recorded on a Draft site once milestones exist.** `milestone_create()` (views.py:14823) refuses non-Residential but not Draft; `_receipt_milestone()` (views_receipts.py:128) refuses deleted, non-Residential and Cancelled only. On the copy, all 3 Drafts have no M1, so this has not happened. Question for the FIN-P build.
+- **Residential sites never leave "Active".** 0 Commissioned and `commissioned_at` is blank on all 47, while "Customer Handover" is Done on 9 sites in the copy (10 locally; HRP-RES-2026-043 was done locally after the copy). Any reader keyed on status Commissioned sees nothing. Log only.
+- **The old M1 `received_date` is the save day: verified 30 of 30.** It matches the day of a `milestone_updated` log line for the same site (writers views.py:14789, 15342 use `date.today()`). Bulk days: 6 on 5 Dec, 3 on 26 Nov, 4 on 26 Jul, 4 on 2 Sep. Both of Finance's sample customers show 12 Aug against Finance's May-26.
+- **Implausible ₹/kWp.** HRP-RES-2026-051 has ₹4,30,000 on 3 kWp (₹1,43,333/kWp), HRP-RES-2026-061 has ₹2,75,000 on 3 kWp (₹91,667/kWp), and HRP-RES-2026-044 has ₹5,74,903 on 17 kWp (₹33,818/kWp). The rest lie between ₹42,500 and ₹75,000. Capacity or amount may be wrong. Log only.
+- **Phone is not a customer key.** Two pairs of different customers share a phone: HRP-RES-2026-048 and 046, and HRP-RES-2026-035 and 017. Log only.
+- **Customer names from Zoho repeat themselves**, e.g. "Kapil Acharya - Kapil Acharya" (Zoho Account Name copied as-is, views.py:16228-16234). A report needs Finance's display name or a cleaned one. Log only.
+- **Milestone amounts are almost unset.** 0 in-scope projects have M1, M2 and M3 amounts all set; 2 have some. The M1+M2+M3 = contract value check cannot be tested on data. Log only.
+- **Migration 0173 is in the repository but not applied to `solarpms_local`** (last applied: 0172, 7 Dec 16:40 UTC). No FIN-P-A query needed it.
+- **Soft-deleted test rows hold impossible money.** HRP-RES-2026-008 has M3 Received ₹8,88,000 on a ₹1,86,000 contract; HRP-RES-2026-010 has a contract value of ₹1,11,11,111. Both are soft-deleted and out of every scope. Log only.
+
 ## From DW-14E-1 — formula groups kept up to date by the Design Head (2026-12-08)
 
 - **A group change's reason is cut at 255 characters in the activity log**, as a publish's is: `log_activity()` (models.py:3654) cuts `action` to `ActivityLog.action`'s max_length with an ellipsis. The sentence before the reason uses about 90 of those. Log only.
@@ -1394,3 +1411,15 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
 - **The page does not say how many open BOQs are already up to date** (`open_list().current` is worked out but not shown), because no wording for it was approved. Question for Zuber.
 - **solarpms_golive was used through the login form during this session** (12:48 to 12:56 IST): anilgupta submitted an R20 v9 change and praveen discarded it, which sent 3 in-app notifications. It left no open change. Noted so the T8 state below is not read as the only activity today.
 - **T8 left the retired test item OPX-901 ("DW-14E T8 test inverter") in "all inverters"** on solarpms_golive. G4 allows retired members, and it is on no BOQ. Remove it from the group page if wanted.
+
+## From FIN-P-A2 — Residential direct cost from purchases and payments, read-only audit (2026-12-08)
+
+Local `solarpms_local` = production copy of 7 Dec 2026 (last outside login 09:55 UTC). "Live Residential" below = not deleted, not test, not Draft or Cancelled: 44 projects.
+
+- **The code still says a Residential order carries exactly one site, and since O8a that is false.** models.py:4483-4485 and 4708-4710 and order_views.py:31-32 say so, but Purchases → New (`purchases_new`, purchases_views.py:267-277, through `_parse_group_sites`, order_views.py:1211) accepts several Residential projects or none. Any future reader that trusts the comment will be wrong. Log only.
+- **"Raise Order" is drawn on every Residential card of the SCM dashboard (views.py:2217), but the page it opens needs BOQ lines** (order_views.py:289-290). 1 of 44 live Residential projects has a BOQ (HRP-RES-2026-013, 37 lines). On the other 43 the page says "This project has no BOQ items yet, so there is nothing to order against." (vendor_order_form.html:98). Log only.
+- **"BOQ Preparation" is Done on 19 and each of the four "PO Placed …" tasks on 18 live Residential projects, yet the copy has 1 Residential BOQ and 0 orders.** The tasks are closed with nothing recorded in PMS. 19 of the 44 have no assignee on these five tasks. Log only.
+- **A purchase can be recorded against a Draft, Cancelled or test Residential project.** `user_can_raise_vendor_order()` (permissions.py:3930-3944) and `_residential_candidates()` (order_views.py:1538-1547) filter on deleted only. Contractor bills refuse Draft and test (approval_forms.py:632-640). Log only; a cost rule must decide whether a Cancelled customer's purchases count.
+- **No payment can exceed its order's total** (order_views.py:905-906, `available = total − committed`). A final invoice above the PO can be paid only through a second record, which a cost reader would then count in full. Question for the FIN-P build.
+- **Migration 0173 is now applied to `solarpms_local`** (8 Dec 07:30 UTC). This corrects FIN-P-A's note above.
+- **3 of 10 vendors have a GST number** (`Vendor.gst_number`, models.py:1004); 0 orders exist to carry any GST basis. Log only.
