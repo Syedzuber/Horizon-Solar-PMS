@@ -185,7 +185,12 @@ urlpatterns = [
     # before '<code>/' so it is never read as an item code.
     path('design/formulas/',                            formula_page_views.design_formulas,       name='design_formulas'),
     path('design/formulas/add/',                        formula_page_views.design_formula_add,    name='design_formula_add'),
+    # DW-14D: one formula change (review, submit, return, publish), and starting a change
+    # that copies a formula (switch off or on, go back). 'change/<pk>/' has two segments, so
+    # '<str:code>/' never reads it; it is listed first all the same.
+    path('design/formulas/change/<int:pk>/',            formula_page_views.design_formula_change, name='design_formula_change'),
     path('design/formulas/<str:code>/',                 formula_page_views.design_formula_detail, name='design_formula_detail'),
+    path('design/formulas/<str:code>/start/',           formula_page_views.design_formula_start,  name='design_formula_start'),
     # DW-5 (M8): the Head's design settings (the default module wattage). Head only.
     path('design/settings/',                            design_views.design_settings,             name='design_settings'),
 

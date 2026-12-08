@@ -2220,15 +2220,16 @@ class FormulaVersionImmutableError(Exception):
 class BOQFormulaVersionQuerySet(models.QuerySet):
     """Refuses bulk writes that would change or delete a published version (V2).
 
-    THE ONE UPDATE ALWAYS ALLOWED sets drafted_by and/or published_by to None: Django's
-    delete collector applies SET_NULL through QuerySet.update() when a profile is deleted,
-    and the *_name columns keep who it was."""
+    THE ONE UPDATE ALWAYS ALLOWED sets drafted_by, published_by and/or returned_by (DW-14D)
+    to None: Django's delete collector applies SET_NULL through QuerySet.update() when a
+    profile is deleted, and the *_name columns keep who it was. returned_by is in the set
+    because a returned change may be resubmitted and published, and keeps who returned it."""
 
     def _touches_published(self):
         return self.filter(status=FORMULA_VERSION_PUBLISHED).exists()
 
     def update(self, **kwargs):
-        if kwargs and set(kwargs) <= {'drafted_by', 'published_by'} \
+        if kwargs and set(kwargs) <= {'drafted_by', 'published_by', 'returned_by'} \
                 and all(value is None for value in kwargs.values()):
             return super().update(**kwargs)
         if self._touches_published():
@@ -2279,6 +2280,13 @@ class BOQFormulaVersion(models.Model):
                              related_name='versions')  # The live row active after publish; empty for a switch-off and for drafts
     preview = models.JSONField(null=True, blank=True)  # The confirmed preview's figures (counts, ten biggest), as published
     preview_fingerprint = models.CharField(max_length=64, blank=True, default='')  # Live-rules fingerprint the preview was made against
+    # DW-14D: the Design Head's return. Kept after the change is resubmitted (and published),
+    # so the history of a change shows what was asked for.
+    return_note = models.TextField(blank=True, default='')  # What the Head asked the drafter to change; required to return
+    returned_by = models.ForeignKey('UserProfile', null=True, blank=True,
+                                    on_delete=models.SET_NULL,
+                                    related_name='formula_versions_returned')  # SET_NULL, as drafted_by
+    returned_by_name = models.CharField(max_length=150, blank=True, default='')  # Display name at the time; survives returned_by going NULL
 
     objects = BOQFormulaVersionQuerySet.as_manager()
 
@@ -2297,6 +2305,14 @@ class BOQFormulaVersion(models.Model):
                            | (~models.Q(reason='') & models.Q(published_at__isnull=False)
                               & ~models.Q(published_by_name=''))),
                 name='boqformulaversion_published_complete'),
+            # DW-14D (L2): one open change (draft, submitted or returned) per item. The draft
+            # services check first and say who has it open; this is the backstop for two
+            # people saving at the same moment (the second INSERT fails, nothing written).
+            models.UniqueConstraint(
+                fields=['target'],
+                condition=models.Q(status__in=[FORMULA_VERSION_DRAFT, FORMULA_VERSION_SUBMITTED,
+                                               FORMULA_VERSION_RETURNED]),
+                name='boqformulaversion_one_open_per_target'),
         ]
         indexes = [
             # The latest published version per target: the export and the loader's notice.

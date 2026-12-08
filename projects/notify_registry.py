@@ -2058,6 +2058,94 @@ NOTIFICATION_EVENTS = _build_registry([
             header_fixed_chars=0, body_fixed_chars=64, param_count=2,
             params=_pms_daily_whatsapp_params, header_media=HEADER_MEDIA_IMAGE),
     ),
+
+    # --- DW-14D: BOQ formula changes (formula_versions, the draft services) ------------
+    # No WhatsApp on any of the three. No site figure in any value: totals only, so a
+    # person who cannot open a site learns nothing of it here (B-5a Q-B).
+    #
+    # SUBMITTED starts ACTIVE, an exception to "new events start paused" (Zuber, 8 Dec,
+    # answer 3): nothing can be submitted before start_formula_versions runs, so the
+    # first send is a real submission after go-live.
+    NotificationEvent(
+        code='formula_change_submitted',
+        label='Formula change submitted to the Design Head',
+        module='Design',
+        tier=TIER_ACT,
+        channels=('email',),
+        variables=(
+            Variable('drafter_name', 'Who submitted the change', 'Shyam Kumar'),
+            Variable('formula', 'The item and its code', 'Fasteners for ACDB (OPX-194)'),
+            Variable('version', 'The formula key and the new version number', 'R20 v2'),
+            Variable('new_words', 'The changed formula in words',
+                     '(all inverters + all DCDBs + all ACDBs) × 4, rounded up, at least 1'),
+            Variable('reason', 'Why it is changing, as the drafter wrote it',
+                     'No spare 4 any more.'),
+        ),
+        in_app_text=('{{ drafter_name }} submitted a formula change for {{ formula }} '
+                     '({{ version }}) for you to publish. Reason: {{ reason }}'),
+        default_subject='Formula change to publish: {{ formula }} ({{ version }})',
+        default_body=('{{ drafter_name }} submitted a change to the formula for '
+                      '{{ formula }} ({{ version }}) for you to publish.\n\n'
+                      'New formula: {{ new_words }}\n\n'
+                      'Reason: {{ reason }}\n\n'
+                      'Open it to see its effect on open BOQs, then publish or return it.'),
+        button_label='Review the change',
+        recipients_rule='The Design Head (the flag, active), never the drafter.',
+        default_state='active',
+    ),
+    # RETURNED is in-app only (ruling): email declared, OFF by default. Addition A: the
+    # Head's discard of someone else's change uses this event too, with "discarded" as
+    # the outcome and the reason in place of the note.
+    NotificationEvent(
+        code='formula_change_returned',
+        label='Formula change returned or discarded by the Design Head',
+        module='Design',
+        tier=TIER_ACT,
+        channels=('email',),
+        variables=(
+            Variable('head_name', 'The Design Head', 'Praveen Kethunia'),
+            Variable('outcome', '"returned" or "discarded"', 'returned'),
+            Variable('formula', 'The item and its code', 'Fasteners for ACDB (OPX-194)'),
+            Variable('version', 'The formula key and the version number', 'R20 v2'),
+            Variable('note', '"Note: …" (returned) or "Reason: …" (discarded)',
+                     'Note: Keep the spare 4 for the 60 kW ACDBs.'),
+        ),
+        in_app_text=('{{ head_name }} {{ outcome }} your formula change for {{ formula }} '
+                     '({{ version }}). {{ note }}'),
+        default_subject='Formula change {{ outcome }}: {{ formula }} ({{ version }})',
+        default_body=('{{ head_name }} {{ outcome }} your formula change for {{ formula }} '
+                      '({{ version }}).\n\n{{ note }}'),
+        button_label='Open the change',
+        recipients_rule='The person who drafted the change.',
+        default_state='paused',
+    ),
+    # PUBLISHED is in-app only (ruling): email declared, OFF by default.
+    NotificationEvent(
+        code='formula_published',
+        label='Formula published',
+        module='Design',
+        tier=TIER_KNOW,
+        channels=('email',),
+        variables=(
+            Variable('head_name', 'The Design Head who published it', 'Praveen Kethunia'),
+            Variable('formula', 'The item and its code', 'Fasteners for ACDB (OPX-194)'),
+            Variable('version', 'The formula key and the new version number', 'R20 v2'),
+            Variable('new_words', 'The published formula in words, or "switched off"',
+                     '(all inverters + all DCDBs + all ACDBs) × 4, rounded up, at least 1'),
+            Variable('open_boqs', 'How many open BOQs change at their next save', '12'),
+        ),
+        in_app_text=('{{ head_name }} published {{ formula }} as {{ version }}: '
+                     '{{ new_words }}. {{ open_boqs }} open BOQs change when they are next '
+                     'saved.'),
+        default_subject='Formula published: {{ formula }} ({{ version }})',
+        default_body=('{{ head_name }} published {{ formula }} as {{ version }}: '
+                      '{{ new_words }}.\n\n{{ open_boqs }} open BOQs change when they are '
+                      'next saved.'),
+        button_label='Open the formula',
+        recipients_rule=('Every active design user (role Design, the Design Head and his '
+                         'deputy), never the Head who published it.'),
+        default_state='paused',
+    ),
 ])
 
 

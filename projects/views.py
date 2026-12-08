@@ -160,6 +160,8 @@ from .models import (
 )
 # B-4 - copy a BOQ from another site, and Clear BOQ.
 from .models import FORMULA_SOURCE_COPY, VendorOrderLine
+# DW-14D - the design dashboard's "N waiting" beside Formulas (the Head only).
+from .models import BOQFormulaVersion, FORMULA_VERSION_SUBMITTED
 from .tender_stages import (
     STAGE_LABELS, STUCK_RULES, activated_progress, design_throughput, stage_summary,
     stuck_sites, tender_cards, tender_site_list,
@@ -1810,6 +1812,12 @@ def dashboard_design(request):
         # Approvals 2c — the steps waiting on this user, a deputy's labelled as such;
         # None for a designer without Design Head authority and nothing waiting.
         'approvals_waiting':    pending_approvals_card(request.user),
+        # DW-14D (L7): "N waiting" beside Formulas, for the Head himself (the flag): he is
+        # the only person who can publish them. One COUNT, for him only; None for everyone
+        # else, who pays no query.
+        'formulas_waiting':     (BOQFormulaVersion.objects.filter(
+                                     status=FORMULA_VERSION_SUBMITTED).count()
+                                 if user_is_design_head(request.user) else None),
     })
 
 

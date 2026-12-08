@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from django.db.models import Q
+from django.utils import formats, timezone
 
 from . import formula_versions as fv
 from .accb import ACCB_CONFIGURED_CODE
@@ -59,9 +60,8 @@ SHORT_DESCRIPTION = 40  # A new item row's name: this much of the description, t
 
 # --- Words a person reads (P8, approved 7 Dec) ------------------------------------------
 TEST_LINE = 'This is a test. Nothing is saved and no BOQ changes.'
-LOCKED_NOTE = ('INC 2P, INC Tin Shade and INC Ballast are locked. You can read them here '
-               'but not change them.')
-NOT_A_DESIGN_USER = 'Formulas are for design users.'
+LOCKED_NOTE = fv.LOCKED_NOTE       # one sentence, shared with DW-14D's draft refusals
+NOT_A_DESIGN_USER = fv.NOT_A_DESIGN_USER
 PICK_SITE = 'Pick a site from the list.'
 PICK_REF = 'Pick an item or group from the list.'
 PICK_ITEM = 'Pick an item from the list.'
@@ -86,6 +86,21 @@ ALL_IN_GROUP = 'Every inverter, DCDB, ACDB, module and structure is in its group
 NO_HISTORY = 'History starts when the editor goes live.'
 KEY_HIDDEN = "This formula differs from the rules file, so its key isn't shown."
 NO_MORE_TO_ADD = 'Every item that can have a formula already has one.'
+# DW-14D (P7, approved 8 Dec; "the Design Head", never a name, in status lines: answer 5).
+TEST_LINE_LIVE = ('Try a change and see its effect. Save it as a draft, then submit it to '
+                  'the Design Head. Only the Design Head publishes, and no BOQ changes '
+                  'until it is next saved.')
+WAITING = 'Waiting for the Design Head'
+DRAFT_BY = 'Draft by {name}, saved {when}'
+RETURNED_LINE = 'Returned by {name}: {note}'
+SWITCHED_OFF = 'Switched off'
+DRAFT_SAVED = 'Draft saved.'
+SUBMITTED_DONE = 'Submitted to the Design Head.'
+TAKEN_BACK_DONE = 'Taken back. It is a draft again.'
+RETURNED_DONE = 'Returned with your note.'
+DISCARDED_DONE = 'Discarded.'
+FILTERS = (('all', 'All'), ('waiting', 'Waiting'), ('drafts', 'Drafts'),
+           ('off', 'Switched off'))
 
 STATUS_LABELS = dict(DESIGN_ASSIGNMENT_STATUS_CHOICES)
 
@@ -148,6 +163,10 @@ def formula_words(entry, descriptions):
         weight = Decimal(d['weight'])
         size = -weight if weight < 0 else weight
         name = driver_name(d, descriptions)
+        if name.startswith('on the '):
+            # L12: R24/R25's stored label "on the Tin Shade line" reads as the number on
+            # it. Page wording only; the stored label is not changed.
+            name = 'number ' + name
         term = name if size == 1 else f'{_num(size)} × {name}'
         if n == 0:
             joined = ('− ' + term) if weight < 0 else term
@@ -157,7 +176,7 @@ def formula_words(entry, descriptions):
     if Decimal(entry['multiplier']) != 1:
         text += f" × {_num(entry['multiplier'])}"
     if entry.get('site_factor') == SITE_FACTOR_MODULE_WP:
-        text += ' × module Wp'
+        text += ' × module wattage'      # L12: words only; the factor is the module's Wp
     if Decimal(entry['divisor']) != 1:
         text += f" ÷ {_num(entry['divisor'])}"
     if Decimal(entry['constant']):
@@ -190,6 +209,10 @@ class Formula:
     own_rule_key: str | None        # passed to _propose() when no version records the key
     words: str = ''
     key_note: str = ''
+    # DW-14D, with versions only:
+    switched_off: bool = False      # its live version is off: no active rule, still listed (L7)
+    live_number: int | None = None  # the live version's number
+    change: object = None           # the item's open change (BOQFormulaVersion), or None
 
     @property
     def locked(self):
@@ -201,18 +224,43 @@ def has_versions():
     return BOQFormulaVersion.objects.exists()
 
 
-def live_formulas(descriptions, versions):
-    """Every active RESCO formula on an active target, in catalogue order, with its keys.
+@dataclass
+class VersionState:
+    """Every version in one read (DW-14D): each target's key, each key's live version and
+    each target's open change."""
+    keys: dict = field(default_factory=dict)      # target code -> key (V3: fixed for ever)
+    live: dict = field(default_factory=dict)      # key -> newest published version
+    open: dict = field(default_factory=dict)      # target code -> open change
+
+
+def version_state():
+    """One query, whatever the number of versions: every version with its target, without
+    the stored preview (the only large column, never shown here)."""
+    state = VersionState()
+    for v in (BOQFormulaVersion.objects.select_related('target').defer('preview')
+              .order_by('key', 'number')):
+        state.keys[v.target.code] = v.key
+        if v.status == FORMULA_VERSION_PUBLISHED:
+            state.live[v.key] = v
+        elif v.status in fv.OPEN_CHANGE_STATUSES:
+            state.open[v.target.code] = v
+    return state
+
+
+def live_formulas(descriptions, versions, group_names=None, state=None):
+    """Every active RESCO formula on an active target, in catalogue order, with its keys;
+    with versions also every switched-off formula (L7) and each one's open change.
 
     Queries: the rules, their drivers, the drivers' items and groups (_rules_with_drivers,
-    four), plus one for the version keys when versions exist. The rules file is read from
-    disk (no query) when they do not."""
+    four), plus one (version_state) when versions exist. The rules file is read from disk
+    (no query) when they do not. `group_names` parses a switched-off version; the page
+    passes the groups it has already read, and `state` when it has read version_state()."""
     rules = _rules_with_drivers(BOQFormulaRule.objects.filter(
         is_active=True, target__is_active=True, target__project_type=PROJECT_TYPE))
     out = []
     if versions:
-        # Each target's key, fixed for ever (V3): any version of it names the same key.
-        keys = dict(BOQFormulaVersion.objects.values_list('target__code', 'key').distinct())
+        state = state or version_state()
+        keys = state.keys
         for rule in rules:
             entry = fv.rule_to_entry(rule)
             key = keys.get(rule.target.code)
@@ -223,6 +271,21 @@ def live_formulas(descriptions, versions):
                                    None, PLACEHOLDER_KEY, PLACEHOLDER_KEY))
             else:
                 out.append(Formula(rule, {**entry, 'key': key}, rule.target, key, key, None))
+        # L7: a formula switched off has no active rule but stays listed, from its live
+        # version (the formula as it was, marked off).
+        listed = {f.target.code for f in out}
+        for key, live in state.live.items():
+            target = live.target
+            if (live.definition.get('active', True) or target.code in listed
+                    or not target.is_active or target.project_type != PROJECT_TYPE):
+                continue
+            entry = fv.parse_definition(live.definition, group_names or set())
+            out.append(Formula(None, {**entry, 'key': key}, target, key, key, None,
+                               switched_off=True))
+        for f in out:
+            live = state.live.get(f.check_key)
+            f.live_number = live.number if live is not None else None
+            f.change = state.open.get(f.target.code)
     else:
         _groups, file_rules, _sha = read_file(DEFAULT_FILE)
         in_file = {r['target']: r for r in file_rules}
@@ -239,6 +302,39 @@ def live_formulas(descriptions, versions):
         f.words = formula_words(f.entry, descriptions)
     out.sort(key=lambda f: (f.target.sort_order, f.target.code))
     return out
+
+
+def new_changes(state, formulas):
+    """Open changes for an item that has no formula yet (a new formula's draft), in code
+    order: listed under All, Drafts and Waiting beside the formulas. No query: they are in
+    version_state()'s read."""
+    if state is None:
+        return []
+    listed = {f.target.code for f in formulas}
+    return [v for code, v in sorted(state.open.items()) if code not in listed]
+
+
+def status_line(change):
+    """The open change in a line (P7): "Draft by …, saved …", "Waiting for the Design
+    Head" or "Returned by …: note". Names only for who did something (answer 5)."""
+    if change is None:
+        return ''
+    if change.status == fv.FORMULA_VERSION_SUBMITTED:
+        return WAITING
+    if change.status == fv.FORMULA_VERSION_RETURNED:
+        return RETURNED_LINE.format(name=change.returned_by_name, note=change.return_note)
+    when = formats.date_format(timezone.localtime(change.updated_at), 'j M Y, H:i')
+    return DRAFT_BY.format(name=change.drafted_by_name, when=when)
+
+
+def filter_kind(change, switched_off=False):
+    """Which filters (L7) a row falls under, besides All."""
+    kinds = set()
+    if switched_off:
+        kinds.add('off')
+    if change is not None:
+        kinds.add('waiting' if change.status == fv.FORMULA_VERSION_SUBMITTED else 'drafts')
+    return kinds
 
 
 def search(formulas, query):
@@ -525,6 +621,63 @@ def build_entry(form, *, target, key, stored_entry, choices, items, groups):
         if fv._same_formula({**entry, 'summary': stored_entry['summary']}, stored_entry):
             entry['summary'] = stored_entry['summary']
     return entry
+
+
+def _as_typed(value):
+    """A stored draft value as the form shows it: a number as a person writes it, anything
+    else (a draft saved with errors keeps what was typed) as it was."""
+    text = '' if value is None else str(value)
+    try:
+        return _num(text)
+    except (InvalidOperation, ValueError):
+        return text
+
+
+def form_from_definition(definition):
+    """DW-14D: the form showing a saved draft, complete or not, exactly as it was saved:
+    rows, numbers, rounding and the floor. Check lines are not rows (as form_from_entry)."""
+    rows = []
+    for d in definition.get('drivers') or []:
+        if d.get('role') == DRIVER_ROLE_CHECK:
+            continue
+        ref = (f"g:{d['group']}" if d.get('group') else
+               f"i:{d['item']}" if d.get('item') else '')
+        rows.append(Row(ref, _as_typed(d.get('weight'))))
+    return ChangeForm(rows=rows or [Row()],
+                      multiplier=_as_typed(definition.get('multiplier', '1')),
+                      divisor=_as_typed(definition.get('divisor', '1')),
+                      constant=_as_typed(definition.get('constant', '0')),
+                      rounding=definition.get('rounding') or ROUND_UP,
+                      floor=bool(definition.get('floor_one_when_driven')))
+
+
+def draft_definition(form, *, target, items):
+    """L4: a draft may be saved with errors. The form as typed, in the rules-file entry's
+    shape: what the parser would refuse (a blank number, an unknown item) is kept as typed,
+    so the draft reopens exactly as it was left; submitting refuses it until it is fixed.
+    Labels are not kept: build_entry() works them out again from the live formula."""
+    drivers = []
+    for row in form.rows:
+        if row.ref.startswith('g:'):
+            driver = {'group': row.ref[2:]}
+        elif row.ref.startswith('i:'):
+            code = row.ref[2:]
+            driver = {'item': code, 'unit': items[code].unit if code in items else ''}
+        else:
+            driver = {'item': ''}
+        driver.update(weight=row.number, label='')
+        drivers.append(driver)
+    return {'target': target.code, 'unit': target.unit,
+            'summary': new_summary(target.description), 'drivers': drivers,
+            'multiplier': form.multiplier, 'divisor': form.divisor, 'constant': form.constant,
+            'rounding': form.rounding, 'floor_one_when_driven': form.floor, 'active': True,
+            'excel': fv.NO_EXCEL}
+
+
+def seen_digest(entry):
+    """L4: the formula whose effect was shown, as a fingerprint the form posts back with
+    Submit or Publish, so a change edited after "See the effect" is not sent unseen."""
+    return fv._digest(fv.definition_json(entry))
 
 
 def counted_twice(drivers, groups):
@@ -836,18 +989,22 @@ def shape_effect(preview, readable, items):
 # ---------------------------------------------------------------------------
 
 def history(key, descriptions, group_names):
-    """The key's published versions, newest first: number, formula, who, when, reason.
-    One query. [] for a placeholder key."""
+    """The key's published versions, newest first: number, formula, who, when, reason, and
+    (DW-14D, L8) whether it may be gone back to: an older version that was on. One query.
+    [] for a placeholder key."""
     if key == PLACEHOLDER_KEY:
         return []
     out = []
-    for v in (BOQFormulaVersion.objects.filter(key=key, status=FORMULA_VERSION_PUBLISHED)
-              .order_by('-number')):
+    for n, v in enumerate(BOQFormulaVersion.objects.filter(
+            key=key, status=FORMULA_VERSION_PUBLISHED).defer('preview').order_by('-number')):
+        active = False
         try:
             entry = fv.parse_definition(v.definition, group_names)
-            words = formula_words(entry, descriptions) if entry['active'] else 'Switched off'
+            active = entry['active']
+            words = formula_words(entry, descriptions) if active else SWITCHED_OFF
         except fv.FormulaRefused:
             words = ''
         out.append({'number': v.number, 'words': words, 'who': v.published_by_name,
-                    'when': v.published_at, 'reason': v.reason})
+                    'when': v.published_at, 'reason': v.reason,
+                    'can_go_back': n > 0 and active})
     return out

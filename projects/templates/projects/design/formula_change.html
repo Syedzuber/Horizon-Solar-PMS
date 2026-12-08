@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% comment %}
+DW-14D — one formula change (formula_page_views.design_formula_change). The review (L5): the
+old and new formula in words, who drafted it, when and why, a fresh effect on open BOQs, and
+the buttons L3 allows this user (`allowed`, from formula_versions.allowed_actions). Opening
+it writes nothing. Every button is a plain POST answered by a redirect; a refused one comes
+back here with the sentence and everything typed (Addition C).
+
+Publish posts back what this page showed: the live-rules fingerprint, the change's
+saved time and the typed count he confirmed. If any has moved, nothing is published and the
+page reloads with the new effect. No script on this page.
+{% endcomment %}
+
+{% block title %}Formula change — SolarPMS{% endblock %}
+
+{% block extra_head %}<style>.fx-words { font-size: 1.15rem; line-height: 1.5; }</style>{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+  <div>
+    <h5 class="mb-0">{{ target.description }}</h5>
+    <div class="text-muted small">{{ target.code }} · {{ version.key }} v{{ version.number }}</div>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    <a href="{{ formula_url }}" class="btn btn-sm btn-outline-secondary">Open the formula</a>
+    <a href="{% url 'design_formulas' %}" class="btn btn-sm btn-outline-secondary">All formulas</a>
+  </div>
+</div>
+
+<div class="alert alert-warning py-2 small" data-fx="change-status">{{ status }}</div>
+{% if error %}<div class="alert alert-danger py-2 small" data-fx="action-error">{{ error }}</div>{% endif %}
+
+<div class="card shadow-sm border-0 mb-3"><div class="card-body small">
+  <div class="row g-3">
+    <div class="col-md-6">
+      <div class="text-muted">Now{% if old_number %} (version {{ old_number }}){% endif %}</div>
+      <div class="fx-words" data-fx="old-words">{% if old_words %}{{ old_words }}{% else %}No formula yet{% endif %}</div>
+    </div>
+    <div class="col-md-6">
+      <div class="text-muted">With this change</div>
+      <div class="fx-words" data-fx="new-words">{% if new_words %}{{ new_words }}{% else %}This draft has errors{% endif %}</div>
+    </div>
+  </div>
+  <div class="mt-3">Drafted by {{ version.drafted_by_name }}, saved {{ version.updated_at|date:"j M Y, H:i" }}</div>
+  {% if version.reason %}<div class="mt-1" data-fx="reason">Why: {{ version.reason }}</div>{% endif %}
+  {% if version.return_note %}<div class="mt-1" data-fx="return-note">Returned by {{ version.returned_by_name }}: {{ version.return_note }}</div>{% endif %}
+  {% for p in problems %}<div class="alert alert-danger small mt-2 mb-0" data-fx="problem">{{ p }}</div>{% endfor %}
+</div></div>
+
+{% if effect %}{% include "projects/design/_formula_effect.html" %}{% endif %}
+
+<div class="d-flex flex-column gap-3 mb-4" data-fx="actions">
+
+  {% if 'edit' in allowed %}
+    <div><a href="{{ formula_url }}" class="btn btn-sm btn-outline-secondary" data-fx="edit">Edit</a></div>
+  {% endif %}
+
+  {% if 'submit' in allowed and not problems %}
+    <form method="post" class="card shadow-sm border-0"><div class="card-body small">
+      {% csrf_token %}<input type="hidden" name="do" value="submit">
+      <label class="form-label mb-1" for="fx-reason">Why is this changing?</label>
+      <textarea id="fx-reason" name="reason" rows="2" class="form-control form-control-sm mb-2" maxlength="2000">{{ reason }}</textarea>
+      <button class="btn btn-sm btn-brand" data-fx="submit">Submit to the Design Head</button>
+    </div></form>
+  {% endif %}
+
+  {% if 'publish' in allowed and not problems %}
+    <form method="post" class="card shadow-sm border-0"><div class="card-body small">
+      {% csrf_token %}
+      <input type="hidden" name="do" value="publish">
+      <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+      <input type="hidden" name="updated" value="{{ updated }}">
+      <input type="hidden" name="typed_count" value="{{ typed_count }}">
+      {% if publish_needs_reason %}
+        <label class="form-label mb-1" for="fx-publish-reason">Why is this changing?</label>
+        <textarea id="fx-publish-reason" name="reason" rows="2" class="form-control form-control-sm mb-2" maxlength="2000">{{ reason }}</textarea>
+      {% endif %}
+      {% if typed_count %}
+        <div class="form-check mb-2">
+          <input class="form-check-input" type="checkbox" name="typed_ok" value="1" id="fx-typed-ok">
+          <label class="form-check-label" for="fx-typed-ok">I understand {{ typed_count }} typed quantit{{ typed_count|pluralize:"y,ies" }} will be replaced</label>
+        </div>
+      {% endif %}
+      <button class="btn btn-sm btn-brand" data-fx="publish">Publish</button>
+    </div></form>
+  {% endif %}
+
+  {% if 'return' in allowed %}
+    <form method="post" class="card shadow-sm border-0"><div class="card-body small">
+      {% csrf_token %}<input type="hidden" name="do" value="return">
+      <label class="form-label mb-1" for="fx-note">Return note</label>
+      <textarea id="fx-note" name="note" rows="2" class="form-control form-control-sm mb-2" maxlength="2000">{{ note }}</textarea>
+      <button class="btn btn-sm btn-outline-secondary" data-fx="return">Return</button>
+    </div></form>
+  {% endif %}
+
+  {% if 'take_back' in allowed %}
+    <form method="post">{% csrf_token %}<input type="hidden" name="do" value="take_back">
+      <button class="btn btn-sm btn-outline-secondary" data-fx="take-back">Take back</button>
+    </form>
+  {% endif %}
+
+  {% if 'discard' in allowed %}
+    <form method="post" class="card shadow-sm border-0"><div class="card-body small">
+      {% csrf_token %}<input type="hidden" name="do" value="discard">
+      {% if discard_reason_needed %}
+        <label class="form-label mb-1" for="fx-discard-reason">Why are you discarding it?</label>
+        <textarea id="fx-discard-reason" name="discard_reason" rows="2" class="form-control form-control-sm mb-2" maxlength="2000">{{ discard_reason }}</textarea>
+      {% endif %}
+      <button class="btn btn-sm btn-outline-danger" data-fx="discard">Discard</button>
+    </div></form>
+  {% endif %}
+</div>
+{% endblock %}

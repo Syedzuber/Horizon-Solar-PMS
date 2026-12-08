@@ -402,12 +402,19 @@ class PublishTests(VersionBase):
         self.assertEqual(fv.live_fingerprint(), self.start_fingerprint)
 
     def test_two_drafts_from_v1_the_second_is_refused(self):
+        # DW-14D (L2): an item has one open change at a time, so the second draft from v1
+        # is made after the first is published and then pointed back at v1, as a draft
+        # made before that publish would be.
         a = self.draft('R20', constant='0')
+        v1 = a.replaces
+        self.publish(a)
         b = self.draft('R20', user=self.designer, constant='8')
+        BOQFormulaVersion.objects.filter(pk=b.pk).update(replaces=v1)
+        b.refresh_from_db()
         fv.submit_version(b)
         self.assertEqual(a.replaces, b.replaces)
-        self.publish(a)
         self.assertRefused(b, fv.REPLACED)
+        b.delete()
         # Going back to v1 still works.
         v1 = BOQFormulaVersion.objects.get(key='R20', number=1)
         self.publish(fv.go_back(v1, user=self.head.user))
@@ -484,7 +491,9 @@ class RefusalTests(VersionBase):
         self.assertIn('OPX-184', message)
 
     def test_a_negative_number(self):
-        self.assertRefused(self.draft('R20', constant='-1'), 'must be 0 or more')
+        draft = self.draft('R20', constant='-1')
+        self.assertRefused(draft, 'must be 0 or more')
+        draft.delete()      # DW-14D (L2): one open change per item
         self.assertRefused(self.draft('R20', multiplier='-4'), 'must be 0 or more')
         self.assertRefused(
             self.draft('R5', drivers=[{'item': 'OPX-130', 'unit': 'Meter', 'weight': '-1'}]),
@@ -525,8 +534,9 @@ class RefusalTests(VersionBase):
     def test_a_locked_rule_switch_off_included(self):
         for key in sorted(LOCKED_KEYS):
             with self.subTest(key=key):
-                self.assertRefused(fv.draft_switch(key, user=self.head.user, active=False),
-                                   'locked')
+                draft = fv.draft_switch(key, user=self.head.user, active=False)
+                self.assertRefused(draft, 'locked')
+                draft.delete()      # DW-14D (L2): one open change per item
         self.assertRefused(self.draft('R24', multiplier='2'), 'locked')
 
     def test_a_rule_that_overflows_on_one_boq_names_the_site(self):

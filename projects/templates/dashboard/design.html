@@ -59,7 +59,8 @@
   {% endcomment %}
   <a href="{% url 'design_boq_group_list' %}" class="btn btn-sm btn-outline-secondary float-end">BOQ groups</a>
   {# DW-14C: the Formulas page, unconditional for the same reason as BOQ groups (same gate). #}
-  <a href="{% url 'design_formulas' %}" class="btn btn-sm btn-outline-secondary float-end me-2 js-formulas-link">Formulas</a>
+  {# DW-14D (L7): the Head sees how many formula changes wait for him; the link opens them. #}
+  <a href="{% url 'design_formulas' %}{% if formulas_waiting %}?show=waiting{% endif %}" class="btn btn-sm btn-outline-secondary float-end me-2 js-formulas-link">Formulas{% if formulas_waiting %} <span class="badge text-bg-warning" data-fx="formulas-waiting">{{ formulas_waiting }} waiting</span>{% endif %}</a>
   <h5 class="mb-0 fw-semibold">
     {% if design_first_name %}Welcome, {{ design_first_name }}!{% else %}Design Dashboard{% endif %}
   </h5>

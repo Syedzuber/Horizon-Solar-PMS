@@ -97,7 +97,10 @@ NON_ACTIVITY_CODES = frozenset({
     # DW-14B (Zuber, Q13): creating the starting formula versions is a one-off data step
     # with no site. 'boq_formula_version_published' is deliberately NOT here: publishing a
     # formula is the Design Head's own act (it carries no site either, so it never makes a
-    # site "Active today").
+    # site "Active today"). DW-14D's 'boq_formula_version_submitted', '_returned' and
+    # '_discarded' are NOT here for the same reason: each is a person's own act on a
+    # formula, with no site. They fall in the Reports' "Design" category by the "boq_"
+    # prefix and read "BOQ formula version submitted" etc. by the naming rule.
     'boq_formula_versions_started',     # start_formula_versions --apply
 })
 # 'milestone_amounts_imported' is deliberately NOT 'milestone_amounts_set': the Finance

@@ -1,8 +1,13 @@
 {% extends "base.html" %}
 {% comment %}
-DW-14C — the Formulas page (formula_page_views). Read and try only: NOTHING ON THIS PAGE IS
-SAVED. Every figure, working and effect is worked out on the server; the only script is
-Alpine adding and removing rows in the change form (local display state, no calls).
+DW-14C — the Formulas page (formula_page_views). Every figure, working and effect is worked
+out on the server; the only script is Alpine adding and removing rows in the change form and
+filtering a dropdown (local display state, no calls).
+
+DW-14D: once the editor is live (`live`: versions exist) the list has the All / Waiting /
+Drafts / Switched off filters, each formula shows its open change, and the open formula
+offers Save draft, Submit, Publish, Switch off / on and Go back to those allowed (the views
+decide; every write is a plain POST answered by a redirect). Before that, try only.
 
 Two panes: the list on the left, the open formula on the right. Below 860 px one pane at a
 time (the .fx-open class), with "← All formulas" back to the list. No x-show here at all,
@@ -12,6 +17,44 @@ so none can sit on a Bootstrap d-flex element.
 {% block title %}Formulas — SolarPMS{% endblock %}
 
 {% block extra_head %}
+<script>
+  /* DW-14D (L12, Addition B): "Type to filter" for a long dropdown. Local only: it keeps
+     the server's full option list in memory and rebuilds the visible options as the person
+     types (hiding an <option> does not work in Safari on iPhone). The option already chosen
+     is always kept, chosen, whatever is typed, so filtering never changes or clears a row
+     and the form posts exactly what the row shows. With JavaScript off the box stays
+     hidden and the full dropdown works as before. */
+  document.addEventListener('alpine:init', () => {
+    Alpine.data('fxFilter', () => ({
+      all: [],
+      init() {
+        const select = this.$refs.select;
+        for (const node of select.children) {
+          if (node.tagName === 'OPTGROUP') {
+            this.all.push({label: node.label, options: [...node.children].map(o => [o.value, o.text])});
+          } else {
+            this.all.push({label: null, options: [[node.value, node.text]]});
+          }
+        }
+      },
+      filter(text) {
+        const select = this.$refs.select;
+        const chosen = select.value;
+        const words = text.trim().toLowerCase();
+        select.replaceChildren();
+        for (const section of this.all) {
+          const keep = section.options.filter(([value, label]) =>
+            value === '' || value === chosen || !words || label.toLowerCase().includes(words));
+          if (!keep.length) continue;
+          const parent = section.label === null ? select : document.createElement('optgroup');
+          if (section.label !== null) { parent.label = section.label; select.appendChild(parent); }
+          for (const [value, label] of keep) parent.appendChild(new Option(label, value, false, value === chosen));
+        }
+        select.value = chosen;
+      },
+    }));
+  });
+</script>
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
 <style>
   .fx-panes { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 1rem; align-items: start; }
@@ -47,20 +90,38 @@ so none can sit on a Bootstrap d-flex element.
   {# ── The list ─────────────────────────────────────────────────────────── #}
   <aside class="fx-list">
     <form method="get" action="{% url 'design_formulas' %}" class="mb-2">
+      {% if show != 'all' %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
       <input type="search" name="q" value="{{ query }}" class="form-control form-control-sm"
              placeholder="Search by name or code" aria-label="Search by name or code">
     </form>
+    {% if filters %}
+      <div class="btn-group btn-group-sm flex-wrap mb-2" role="group" aria-label="Show" data-fx="filters">
+        {% for key, label, count in filters %}
+          <a href="{% url 'design_formulas' %}?show={{ key }}{% if query %}&amp;q={{ query|urlencode }}{% endif %}"
+             class="btn {% if show == key %}btn-brand{% else %}btn-outline-secondary{% endif %}">{{ label }} {{ count }}</a>
+        {% endfor %}
+      </div>
+    {% endif %}
     <div class="list-group list-group-flush border rounded fx-list-items small">
       {% for f in formulas %}
         <a href="{% url 'design_formula_detail' code=f.target.code %}{% if query %}?q={{ query|urlencode }}{% endif %}"
            class="list-group-item list-group-item-action{% if formula and formula.target.code == f.target.code %} active{% endif %}">
           <div class="fw-semibold">{{ f.target.description|truncatechars:60 }}
-            {% if f.locked %}<span class="badge text-bg-secondary ms-1">Locked</span>{% endif %}</div>
-          <div class="text-muted">{{ f.target.code }}{% if f.shown_key %} · {{ f.shown_key }}{% endif %}</div>
+            {% if f.locked %}<span class="badge text-bg-secondary ms-1">Locked</span>{% endif %}
+            {% if f.switched_off %}<span class="badge text-bg-light border ms-1">Switched off</span>{% endif %}</div>
+          <div class="text-muted">{{ f.target.code }}{% if f.shown_key %} · {{ f.shown_key }}{% endif %}{% if f.live_number %} · version {{ f.live_number }}{% endif %}</div>
           <div>{{ f.words }}</div>
+          {% if f.status %}<div class="text-warning-emphasis" data-fx="row-status">{{ f.status }}</div>{% endif %}
         </a>
       {% empty %}
-        <div class="list-group-item text-muted">No formula matches “{{ query }}”.</div>
+        {% if not fresh_rows %}<div class="list-group-item text-muted">No formula matches “{{ query }}”.</div>{% endif %}
+      {% endfor %}
+      {% for r in fresh_rows %}
+        <a href="{{ r.url }}" class="list-group-item list-group-item-action" data-fx="new-change-row">
+          <div class="fw-semibold">{{ r.change.target.description|truncatechars:60 }}</div>
+          <div class="text-muted">{{ r.change.target.code }} · {{ r.change.key }} · New formula</div>
+          <div class="text-warning-emphasis">{{ r.status }}</div>
+        </a>
       {% endfor %}
     </div>
     <div class="mt-2 d-flex justify-content-between align-items-center small">
@@ -102,7 +163,9 @@ so none can sit on a Bootstrap d-flex element.
             <form method="get" action="{% url 'design_formula_add' %}" class="row g-2 align-items-end">
               <div class="col-sm-9">
                 <label class="form-label small mb-1" for="fx-item">Item</label>
-                <select id="fx-item" name="item" class="form-select form-select-sm">
+                <div x-data="fxFilter">
+                <input type="search" class="form-control form-control-sm mb-1" placeholder="Type to filter" aria-label="Type to filter the items" hidden x-init="$el.hidden = false" @input="filter($event.target.value)">
+                <select id="fx-item" name="item" class="form-select form-select-sm" x-ref="select">
                   <option value="">Pick an item…</option>
                   {% regroup candidates by category as by_category %}
                   {% for section in by_category %}
@@ -111,6 +174,7 @@ so none can sit on a Bootstrap d-flex element.
                     </optgroup>
                   {% endfor %}
                 </select>
+                </div>
               </div>
               <div class="col-sm-3"><button class="btn btn-sm btn-brand w-100">Open</button></div>
             </form>
@@ -130,11 +194,32 @@ so none can sit on a Bootstrap d-flex element.
               <div class="text-muted small">
                 {{ target.code }} · {{ target.unit }}
                 {% if formula and formula.shown_key %} · Key {{ formula.shown_key }}{% endif %}
+                {% if formula.live_number %} · Version {{ formula.live_number }}{% endif %}
                 {% if formula.locked %}<span class="badge text-bg-secondary ms-1">Locked</span>{% endif %}
+                {% if formula.switched_off %}<span class="badge text-bg-light border ms-1">Switched off</span>{% endif %}
               </div>
             </div>
+            {% if formula and can_start %}
+              <form method="post" action="{% url 'design_formula_start' code=target.code %}" data-fx="switch">
+                {% csrf_token %}
+                {% if formula.switched_off %}
+                  <input type="hidden" name="kind" value="on"><button class="btn btn-sm btn-outline-secondary">Switch on</button>
+                {% else %}
+                  <input type="hidden" name="kind" value="off"><button class="btn btn-sm btn-outline-secondary">Switch off</button>
+                {% endif %}
+              </form>
+            {% endif %}
           </div>
+          {% if change %}
+            <div class="alert alert-warning small py-2 mt-2 mb-0" data-fx="open-change">
+              {# A return note usually ends in its own full stop; add one only when it doesn't. #}
+              {{ change_status }}{% if change_status|slice:"-1:" not in ".!?" %}.{% endif %}
+              {% if open_elsewhere %}{{ open_elsewhere }}{% endif %}
+              <a href="{% url 'design_formula_change' pk=change.pk %}">Open the change</a>
+            </div>
+          {% endif %}
           {% if formula %}
+            {% if formula.switched_off %}<div class="text-muted small mt-2" data-fx="switched-off">Switched off. When it was on:</div>{% endif %}
             <div class="fx-words mt-2" data-fx="words">{{ formula.words }}</div>
             {% if formula.key_note %}<div class="text-muted small mt-1">{{ formula.key_note }}</div>{% endif %}
             {% if formula.locked %}<div class="alert alert-light border small mt-2 mb-0">{{ locked_note }}</div>{% endif %}
@@ -198,7 +283,7 @@ so none can sit on a Bootstrap d-flex element.
           <div class="alert alert-danger small" data-fx="form-error">{{ form.errors.form }}</div>
         {% endif %}
 
-        {% if effect %}{% include "projects/design/_formula_effect.html" %}{% endif %}
+        {# DW-14D: the effect now sits inside the change form, above Submit / Publish (L4). #}
 
         {# ── Where it's used ── #}
         <div class="card shadow-sm border-0 mb-3"><div class="card-body small" data-fx="usage">
@@ -218,7 +303,15 @@ so none can sit on a Bootstrap d-flex element.
           {% elif history %}
             <ul class="list-unstyled mb-0">
               {% for v in history %}
-                <li class="mb-1">v{{ v.number }} · {{ v.words }} · {{ v.who }} · {{ v.when|date:"j M Y" }} · {{ v.reason }}</li>
+                <li class="mb-1 d-flex flex-wrap gap-2 align-items-start">
+                  <span>v{{ v.number }} · {{ v.words }} · {{ v.who }} · {{ v.when|date:"j M Y" }} · {{ v.reason }}</span>
+                  {% if v.can_go_back and can_start %}
+                    <form method="post" action="{% url 'design_formula_start' code=target.code %}" data-fx="go-back">
+                      {% csrf_token %}<input type="hidden" name="kind" value="back"><input type="hidden" name="number" value="{{ v.number }}">
+                      <button class="btn btn-sm btn-outline-secondary py-0">Go back to this</button>
+                    </form>
+                  {% endif %}
+                </li>
               {% endfor %}
             </ul>
           {% else %}

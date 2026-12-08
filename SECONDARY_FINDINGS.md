@@ -1365,3 +1365,16 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
   - "Then add" left blank is refused ("Enter a number."), like every other number on the form.
   - A completely blank row (no item, no number) is dropped silently, because "Add a row" can leave one behind.
   - A new item row's label (short description and code) is put in the formula itself, so the working on a site names the item the same way as the formula words do.
+
+## From DW-14D — draft, submit and publish formulas (2026-12-08)
+
+- **The newest production dump (7 Dec, `horizon_prod_7Dec_preDW16.dump`) is from before DW-16's data step.** On it the loader's dry run says "rules same 40; groups same 6, update 1" (OPX-279 and OPX-280 not yet in "all ACDBs"). The T8 rehearsal applied `load_formula_rules --apply` first, as DW-16's deploy does. At go-live, step 3 must say "groups same 7"; "update 1" means DW-16's apply has not run on production yet. Run that first, then re-run the dry run.
+- **The DW-14C finding on `next_free_key()` (R1 on a database without versions) is closed by L1.** No draft can be saved until `start_formula_versions` has run, and after that `next_free_key()` reads R26.
+- **The R24 and R25 labels ("on the Tin Shade line") are now read as "number on the Tin Shade line" by the page (L12).** The stored labels are unchanged. If a future version rewrites them, the page's "on the" rule simply stops applying.
+- **`allowed_actions()` lets the Head submit his own draft**, as L3's table says ("own only"), though his form shows Publish instead. A submitted change of his own sits under Waiting until he publishes or takes it back. Log only.
+- **A returned change stays "returned" while the drafter edits it**, and becomes "submitted" when sent again. The return note stays on the version after it is published, so the history of a change keeps what was asked. Log only.
+- **A discarded change is deleted (answer 1), so its activity entry's `entity_id` points at a row that no longer exists.** The entry's text names the key, version and item. Log only.
+- **TODO in `publish_reviewed()` (answer 4):** the typed count is checked just before `publish_version()`, not under its locks.
+- **The published message's count is DW-14B's "would change" figure, measured rule against rule (V9), not against the stored BOQ figures.** In the T8 rehearsal, going back from v2 to v1 said "(40 open BOQs)", but only the BOQ saved under v2 will actually change at its next save; the other 39 still hold v1's figures. The figure is right for a first change and overstates after a quick back-and-forth. Question for Zuber/Praveen; not changed here.
+- **The history names the publisher on every line, not the drafter** (DW-14C's format). After go-live every line reads "Praveen Kethunia"; who drafted a change shows only on the change page and in the activity log. Log only.
+- **A line that a published formula takes to 0 shows "Works out to 0, so the next save removes this line." and the save deletes it** (DW-14B/C behaviour, seen on JKDDA003 in the first T8 attempt). Expected; noted because the rehearsal hit it.

@@ -88,10 +88,11 @@ WORDS = {
     'R21b': '= all inverters, rounded up, at least 1',
     'R22': '= fire extinguishers × 2, rounded up, at least 1',
     'R23': '= fire extinguishers, rounded up, at least 1',
-    'R24': '= on the Tin Shade line × module Wp ÷ 1000, exact to 0.01',
-    'R25': '= on the Ballast line × module Wp ÷ 1000, exact to 0.01',
+    # DW-14D (L12): "number on the … line" and "module wattage", in the page's words only.
+    'R24': '= number on the Tin Shade line × module wattage ÷ 1000, exact to 0.01',
+    'R25': '= number on the Ballast line × module wattage ÷ 1000, exact to 0.01',
     'INC2P': ('= (all modules − 3P structures − Other structures − Ballast − Tin Shade) × '
-              'module Wp ÷ 1000, exact to 0.01, below 0 set to 0 with a warning, checked '
+              'module wattage ÷ 1000, exact to 0.01, below 0 set to 0 with a warning, checked '
               'against 25 structure lines'),
 }
 

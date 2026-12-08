@@ -3,8 +3,14 @@ DW-14C — Try a change / Add a formula (included by formulas.html). A plain POS
 out" and "See the effect" re-render the page from what was posted, so every typed value is
 kept and each error sits beside its row or field. Nothing is saved.
 
-Alpine only adds a row (a copy of the <template> below) and removes one; it holds no figure
-and makes no call. Without it the rows already on the page still post.
+Alpine only adds a row (a copy of the <template> below), removes one and filters a row's
+dropdown (fxFilter, formulas.html); it holds no figure and makes no call. Without it the
+rows already on the page still post and every dropdown is whole.
+
+DW-14D: with `can_save` (the editor is live and L3 allows it) the form also has the reason,
+Save draft, and after "See the effect" Submit to the Design Head (the Head: Publish), which
+post back the formula the effect was shown for (`seen`); a refused write re-renders this
+form with everything typed (Addition C).
 {% endcomment %}
 <form method="post" class="card shadow-sm border-0 mb-3" x-data data-fx="change-form">
   {% csrf_token %}
@@ -54,9 +60,10 @@ and makes no call. Without it the rows already on the page still post.
     <div class="small fw-semibold mb-1">Item or group × number</div>
     <div x-ref="rows">
       {% for row in form.rows %}
-        <div class="fx-row mb-2">
+        <div class="fx-row mb-2" x-data="fxFilter">
+          <input type="search" class="form-control form-control-sm mb-1" placeholder="Type to filter" aria-label="Type to filter the items" hidden x-init="$el.hidden = false" @input="filter($event.target.value)">
           <div class="input-group input-group-sm">
-            <select name="ref" class="form-select" aria-label="Item or group">
+            <select name="ref" class="form-select" aria-label="Item or group" x-ref="select">
               <option value="">Item or group…</option>
               {% if row.ref and not row.known %}<option value="{{ row.ref }}" selected>{{ row.ref }}</option>{% endif %}
               {% for section, options in choice_sections %}<optgroup label="{{ section }}">{% for ref, name in options %}<option value="{{ ref }}"{% if ref == row.ref %} selected{% endif %}>{{ name }}</option>{% endfor %}</optgroup>{% endfor %}
@@ -70,9 +77,10 @@ and makes no call. Without it the rows already on the page still post.
       {% endfor %}
     </div>
     <template x-ref="blank">
-      <div class="fx-row mb-2">
+      <div class="fx-row mb-2" x-data="fxFilter">
+        <input type="search" class="form-control form-control-sm mb-1" placeholder="Type to filter" aria-label="Type to filter the items" hidden x-init="$el.hidden = false" @input="filter($event.target.value)">
         <div class="input-group input-group-sm">
-          <select name="ref" class="form-select" aria-label="Item or group">
+          <select name="ref" class="form-select" aria-label="Item or group" x-ref="select">
             <option value="">Item or group…</option>
             {% for section, options in choice_sections %}<optgroup label="{{ section }}">{% for ref, name in options %}<option value="{{ ref }}">{{ name }}</option>{% endfor %}</optgroup>{% endfor %}
           </select>
@@ -120,10 +128,19 @@ and makes no call. Without it the rows already on the page still post.
     {% for p in problems %}<div class="alert alert-danger small mt-2 mb-0" data-fx="form-error">{{ p }}</div>{% endfor %}
     {% for w in form.warnings %}<div class="alert alert-warning small mt-2 mb-0" data-fx="warning">{{ w }}</div>{% endfor %}
 
+    {% if can_save %}
+      <div class="small mt-3">
+        <label class="form-label mb-1" for="fx-reason">Why is this changing?</label>
+        <textarea id="fx-reason" name="reason" rows="2" class="form-control form-control-sm" maxlength="2000">{{ reason }}</textarea>
+      </div>
+    {% endif %}
+
     <div class="d-flex flex-wrap gap-2 mt-3">
       <button name="do" value="work" class="btn btn-sm btn-brand">Work it out</button>
       <button name="do" value="effect" class="btn btn-sm btn-outline-secondary">See the effect</button>
+      {% if can_save %}<button name="do" value="save" class="btn btn-sm btn-outline-secondary" data-fx="save">Save draft</button>{% endif %}
     </div>
+    {% if action_error %}<div class="alert alert-danger small mt-2 mb-0" data-fx="action-error">{{ action_error }}</div>{% endif %}
 
     {% if new_words and not problems %}
       <div class="mt-3" data-fx="new-formula">
@@ -137,6 +154,28 @@ and makes no call. Without it the rows already on the page still post.
               <tr><td>With the change</td><td>{% if after.computed is not None %}{{ after.computed|floatformat:"-2" }} {{ target.unit }}{% endif %}</td><td>{{ after.working }}{{ after.error }}</td></tr>
             </tbody>
           </table>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    {% if effect %}<div class="mt-3">{% include "projects/design/_formula_effect.html" %}</div>{% endif %}
+
+    {% if seen %}
+      {# L4: after the effect only; posts back the formula it was shown for (and, for the Head, L5's fingerprint and typed count). #}
+      <div class="border-top pt-2 mt-2" data-fx="send">
+        <input type="hidden" name="seen" value="{{ seen }}">
+        {% if can_publish %}
+          <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+          <input type="hidden" name="typed_count" value="{{ typed_count }}">
+          {% if typed_count %}
+            <div class="form-check small mb-2">
+              <input class="form-check-input" type="checkbox" name="typed_ok" value="1" id="fx-typed-ok">
+              <label class="form-check-label" for="fx-typed-ok">I understand {{ typed_count }} typed quantit{{ typed_count|pluralize:"y,ies" }} will be replaced</label>
+            </div>
+          {% endif %}
+          <button name="do" value="publish" class="btn btn-sm btn-brand" data-fx="publish">Publish</button>
+        {% else %}
+          <button name="do" value="submit" class="btn btn-sm btn-brand" data-fx="submit">Submit to the Design Head</button>
         {% endif %}
       </div>
     {% endif %}
