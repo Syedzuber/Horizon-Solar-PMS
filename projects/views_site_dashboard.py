@@ -70,6 +70,7 @@ from .payments import payment_counts
 from .permissions import (DASHBOARD_MANAGER_ROLES, user_can_map_attendance,
                           user_can_raise_group_order, user_can_view_ceo_dashboard_lists,
                           user_can_enter_epc_profit,  # FIN-P-B2: the More row's link
+                          user_can_view_epc_profit,  # FIN-P-B3: the More row's link
                           user_can_view_finance_work,  # FIN-M-B8b: the More row's link
                           user_can_view_finance_head_page,  # FIN-H-B3: the More row's link
                           user_can_view_payment_queue, user_can_view_site_dashboard,
@@ -750,7 +751,8 @@ def _more_links(user, profile):
                  with the counts the SCM dashboard showed (one query each, only when shown)
         Finance  Finance Head (FIN-H-B3): user_can_view_finance_head_page — the Finance
                  Head, CEO, Admin and System Admin. EPC costs (FIN-P-B2 G13):
-                 user_can_enter_epc_profit — active Finance users only.
+                 user_can_enter_epc_profit — active Finance users only. EPC report
+                 (FIN-P-B3 H11): user_can_view_epc_profit — the Finance Head, CEO, Admin.
                  Finance work (FIN-M-B8b): user_can_view_finance_work — Finance, whose
                  landing it is, and CEO / Admin / System Admin, who read it. The payments
                  queue: user_can_view_payment_queue, with the approved-to-pay count from
@@ -814,6 +816,11 @@ def _more_links(user, profile):
     # report, not this screen), so are not shown it. No query and no count.
     if user_can_enter_epc_profit(user):
         finance.append(_link('EPC costs', reverse('finance_epc')))
+    # FIN-P-B3 H11: the EPC report, for everyone it admits — the Finance Head, CEO and
+    # Admin (user_can_view_epc_profit, F11). Plain Finance, System Admin and every other
+    # role get its 403, so are not shown it. No query and no count.
+    if user_can_view_epc_profit(user):
+        finance.append(_link('EPC report', reverse('finance_epc_report')))
     # The payments queue: Finance, CEO, Admin, System Admin and payment approvers, as the
     # queue itself admits (and the nav's Payments link). The count is approved-to-pay, the
     # old Finance dashboard's "Payment Requests Pending" figure.

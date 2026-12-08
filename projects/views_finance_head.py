@@ -78,7 +78,11 @@ from .finance_head import BUCKETS, PERIODS, TYPES, finance_head_summary
 from .finance_head_checks import check_filters, finance_head_checks
 from .finance_head_items import clean_item_params, finance_head_items
 from .models import APPROVAL_APPROVED, APPROVAL_KIND_CONTRACTOR_BILL, PaymentRequest
-from .permissions import user_can_view_approval_list, user_can_view_finance_head_page
+from .permissions import (
+    user_can_view_approval_list,
+    user_can_view_epc_profit,  # FIN-P-B3 H11: the EPC report link
+    user_can_view_finance_head_page,
+)
 from .receipts import receipts_live
 # Finance work's rupees() is the page family's one full-figure format (views._format_inr
 # underneath). views_finance_work imports views at module level, never this module, so
@@ -567,4 +571,9 @@ def finance_head(request):
         'who': {'rows': _who_rows(checks['who']),
                 'has_payment_data': checks['who']['has_payment_data'],
                 'footnote': _who_footnote(checks['who'], receipts_on)},
+        # FIN-P-B3 H11: the EPC report link, for the Finance Head, CEO and Admin only
+        # (user_can_view_epc_profit, F11). System Admin opens this page but gets the
+        # report's 403 (it administers accounts, not money), so is not shown the link.
+        # No query: the profile is already loaded by this page's own check.
+        'can_view_epc_report': user_can_view_epc_profit(request.user),
     })

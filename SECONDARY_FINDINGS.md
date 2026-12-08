@@ -1439,3 +1439,10 @@ Local `solarpms_local` = production copy of 7 Dec 2026 (last outside login 09:55
 - **The version check relies on every write going through epc_profit.py**, which stamps `updated_at`. A future `filter().update()` on EpcProfitRecord that skips the stamp would make a stale form look current. The B1 tripwire test already stops any other module from writing these models. Log only.
 - **The screen loads Alpine and Lucide from public CDNs**, as Finance work and the Site Dashboard do. If the CDN is unreachable, rows cannot be opened (the form stays hidden). Pre-existing pattern. Log only.
 - **Bulk confirm works through the ticked rows one by one** (one read and one locked write per row). That is fine at today's 47 sites; a few hundred ticked rows in one click would make a slow request under gunicorn's 30-second default (see DW-14E-2 above). Log only.
+
+## From FIN-P-B3 — EPC revenue and expenses report with Excel download (2026-12-08)
+
+- **The B2 question "should X Y - Y also become X Y?" is closed by H12.** Locally 7 more in-scope names now pre-fill shorter. Two of them still repeat a first name ("Mr. Yogesh Yogesh Kumar", "Mr.Love Love Purohit") and "Suresh Tanwar - Suresh" repeats a first name, so it is kept; Finance fixes these by hand (B3 answers 8a, 8b). The saved record "Pankaj Chaddha - Chaddha" keeps its saved name (8c).
+- **F6 can flag only the order amount and the advance month.** Those are the two PMS figures kept at confirmation. A later change to a site's DC capacity cannot be flagged against the confirmed sold size without a new snapshot column (a migration). Log only.
+- **On a phone the report's five total tiles leave one empty grid cell** (the shared `.kpis` grid puts two per row). Cosmetic, and the same on other Site Dashboard pages with an odd number of tiles. Log only.
+- **Choice I made without asking: a confirmed row whose site is both deleted and test (or Cancelled, or not Residential) is left out and counted under H5.** It is not shown as "Project deleted in PMS". A deleted test site is still test data. A test pins it. Say if you want the other way.

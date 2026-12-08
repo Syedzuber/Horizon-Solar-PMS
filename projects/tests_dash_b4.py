@@ -258,17 +258,21 @@ class MoreRowTests(B4Fixture):
             # (CEO, Admin, System Admin here; a plain Finance user is not one of them).
             # FIN-P-B2 G13: "EPC costs" follows it for active Finance users only (the
             # screen's 403 for CEO, Admin and System Admin keeps it off their rows).
+            # FIN-P-B3 H11: "EPC report" follows them for CEO and Admin (and the Finance
+            # Head); plain Finance and System Admin get the report's 403, so not the link.
             self.finance:  {'Tasks': self.TASKS,
                             'Finance': ['Finance work', 'EPC costs',
                                         'Payments queue · to pay']},
             self.ceo:      {'Tasks': self.TASKS,
-                            'Finance': ['Finance Head', 'Finance work', 'Payments queue · to pay'],
+                            'Finance': ['Finance Head', 'Finance work', 'EPC report',
+                                        'Payments queue · to pay'],
                             'CEO': ['Portfolio analytics (Residential)', 'Tenders overview',
                                     'Overdue tasks list', 'Reports']},
             self.admin:    {'Tasks': self.TASKS,
                             'SCM': ['Contractors to map',
                                     'Vendor attendance · 0 sites · 0 people'],
-                            'Finance': ['Finance Head', 'Finance work', 'Payments queue · to pay'],
+                            'Finance': ['Finance Head', 'Finance work', 'EPC report',
+                                        'Payments queue · to pay'],
                             'Admin': ['Manage users', 'Activity log', 'Admin panel'],
                             'CEO': ['Portfolio analytics (Residential)', 'Tenders overview',
                                     'Overdue tasks list', 'Reports']},

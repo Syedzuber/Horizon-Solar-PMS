@@ -55,6 +55,9 @@ the EPC costs screen always passes one (a test pins it).
 
 FIN-P-B2 also adds the screen's reads: entry_rows() (every row of the screen, a fixed
 number of queries), record_for_screen() and history_for(). They write nothing.
+
+FIN-P-B3 adds profit_report(): the EPC revenue and expenses report's one calculation,
+which the report page, its Excel download and the tests all read. It writes nothing.
 """
 import datetime
 from dataclasses import dataclass, field
@@ -158,16 +161,24 @@ def _squash(text):
 
 
 def prefill_name(name):
-    """The customer name a site pre-fills (FIN-P-B2 ruling 11): "Kapil Acharya - Kapil
-    Acharya" becomes "Kapil Acharya" when the two sides of a single " - " are the same,
-    ignoring case and spaces; any other name is kept as it is. The CRM import writes
-    "<person> - <contact>", which repeats the name when the two are one person. Used for
-    the screen and the record only: the project's own name is never changed."""
+    """The customer name a site pre-fills (FIN-P-B2 ruling 11, FIN-P-B3 H12): the text
+    after a single " - " is dropped when it repeats the last whole word or words before
+    it, ignoring case and spaces. "Kapil Acharya - Kapil Acharya" and "Saurabh Rana -
+    Rana" both pre-fill as the part before the dash; "Ram Kumar - Sita" and "Suresh
+    Tanwar - Suresh" (a FIRST name repeated, B3 answer 8b) are kept as they are. The CRM
+    import writes "<person> - <contact>", which repeats the name, or its surname, when
+    the two are one person. Pre-fill only: a saved record and the project's own name are
+    never changed (B3 answer 8c)."""
     name = (name or '').strip()
     parts = name.split(' - ')
     if len(parts) == 2:
         left, right = parts[0].strip(), parts[1].strip()
-        if left and _squash(left) == _squash(right):
+        words = left.split()
+        tail = _squash(right)
+        # Whole words only, counted from the end: "Ram Kumar - umar" is not a repeat,
+        # and comparing squashed text lets "Manoj Thakur - manojthakur" still match.
+        if tail and any(_squash(' '.join(words[-k:])) == tail
+                        for k in range(1, len(words) + 1)):
             return left
     return name
 
@@ -1194,3 +1205,200 @@ def history_for(record):
     .filter here and nowhere else)."""
     return list(EpcProfitHistory.objects.filter(record_id=record.pk)
                 .select_related('by__user').order_by('-at', '-pk'))
+
+
+# ---------------------------------------------------------------------------
+# FIN-P-B3 — the EPC revenue and expenses report (read only)
+# ---------------------------------------------------------------------------
+#
+# ONE function, profit_report(), works out every figure the report shows: the rows, the
+# lots, the totals, what is left out and how many customers are not ready. The page
+# (views_epc_profit.epc_report_page), the Excel download (epc_profit_excel) and the tests
+# all read its result and calculate nothing of their own, so the page and the Excel can
+# never disagree (B3 stop condition). The Excel holds plain values, never formulas (B3
+# change to H8): formulas openpyxl writes have no stored result and show blank in phone
+# and email previews.
+
+#: F14: the period switch's value for every year at once.
+PERIOD_ALL = 'all'
+
+#: F14: the financial year runs April to March.
+FY_START_MONTH = 4
+
+#: Finance's own sheet: its title and its ten columns, in its order (B3 ruling).
+REPORT_TITLE = 'EPC Project wise Revenue and Expenses'
+REPORT_COLUMNS = (
+    'S. No.', 'Customer Name', 'Month', 'Capacity', 'Order Amount Including GST',
+    'Direct Cost', 'Profit/(Loss)', 'Profit %age', 'Lot of', 'Average Margin',
+)
+
+
+def fy_of(month):
+    """F14: the financial year a month falls in, as its starting calendar year: March 2027
+    is FY 2026-27 (2026), April 2027 is FY 2027-28 (2027). No query."""
+    return month.year if month.month >= FY_START_MONTH else month.year - 1
+
+
+def fy_label(year):
+    """'FY 2026-27' for 2026."""
+    return f'FY {year}-{(year + 1) % 100:02d}'
+
+
+@dataclass(frozen=True)
+class ReportLine:
+    """One customer in the report. Every figure is the record's own, confirmed one (F5)."""
+    serial: int               # S. No., 1 upwards in the report's order (H2)
+    record: object            # the confirmed EpcProfitRecord
+    name: str                 # Finance's customer name, as saved
+    month: object             # advance month, the 1st
+    size: Decimal             # sold size in kW: the lot key (F10)
+    order_amount: Decimal
+    direct_cost: Decimal
+    profit: Profit            # amount and margin (per cent, 2 places), GST-inclusive (F3)
+    lot_count: object         # F10: on the lot's first line only, else None
+    lot_margin: object        # F10: the lot's profit ÷ its order amount, per cent, 2 places; first line only
+    pms_changes: tuple        # F6 / H6: what PMS changed since confirmation, () if nothing
+    project_deleted: bool     # H5: the linked site was deleted in PMS; the line stays
+
+    @property
+    def is_loss(self):
+        return self.profit.amount < 0
+
+
+@dataclass(frozen=True)
+class ReportTotals:
+    """H3 (and the Excel's total row): over the report's lines."""
+    customers: int
+    capacity: Decimal         # total sold kW (B3 answer 2: the Excel's total row)
+    order_amount: Decimal
+    direct_cost: Decimal
+    profit: object            # Profit on the totals (margin = total profit ÷ total order), None with no lines
+
+
+@dataclass(frozen=True)
+class ProfitReport:
+    period: str               # PERIOD_ALL or a year as text, '2026'
+    period_label: str         # 'FY 2026-27' or 'All years'
+    periods: tuple            # ((value, label), …): current year, earlier years with confirmed rows, All
+    lines: tuple
+    totals: ReportTotals
+    # H5, for the chosen period (B3 answer 3): confirmed rows left out of the report.
+    not_shown_cancelled: int
+    not_shown_out_of_scope: int   # test data or no longer Residential
+    # H4, as of now and for every year: B2's own tab counts.
+    to_fill: int
+    to_fill_costs_needed: int     # of to_fill: handed over and the direct cost not complete
+    waiting: int                  # Ready to confirm: waiting for the Finance Head
+    left_out: int
+
+    @property
+    def not_shown(self):
+        return self.not_shown_cancelled + self.not_shown_out_of_scope
+
+
+def _report_excluded(project):
+    """H5: a confirmed row whose site is now Cancelled, test data or not Residential is
+    not in the report. Checked BEFORE deletion: a deleted test site is still test data,
+    and only a site that belonged to the report stays as "Project deleted in PMS". A
+    hand-added customer (no site) is never excluded (B3 answer 4). No query."""
+    if project is None:
+        return None
+    if project.status in NO_PREFILL_STATUSES:
+        return 'cancelled'
+    if project.is_test or project.project_type != SCOPE_PROJECT_TYPE:
+        return 'out_of_scope'
+    return None
+
+
+def profit_report(period=None, rows=None):
+    """The EPC revenue and expenses report for `period` (F14): PERIOD_ALL, a financial
+    year's starting year as text ('2026'), or None / anything unknown for the current
+    year. THE ONE CALCULATION behind the page, the Excel and the tests.
+
+    THREE QUERIES whatever the number of customers: it reads entry_rows(), the EPC costs
+    screen's own list (sites, records with their sites, and the receipt aggregate behind
+    the F6 comparison), and works out everything else in Python. `rows` (an entry_rows()
+    result) may be passed to reuse one already read. Writes nothing.
+
+    Only confirmed rows are in it (F5). Order (H2): sold size, smallest first, then
+    advance month, then customer name; the record pk breaks a tie so the order is stable.
+    A lot (F10) is every line with the same sold size: 3 and 3.10 are different lots."""
+    rows = entry_rows() if rows is None else rows
+    current = fy_of(timezone.localdate())
+
+    shown, excluded = [], []
+    for row in rows:
+        record = row.record
+        if record is None or record.status != EpcProfitRecord.CONFIRMED:
+            continue
+        reason = _report_excluded(row.project)
+        if reason is None:
+            shown.append(row)
+        else:
+            excluded.append((row, reason))
+
+    # B3 answer 1: the current year, then every earlier year back to the earliest
+    # confirmed advance month, then All. Excluded rows count too: they are confirmed, and
+    # a year holding only them must still be reachable for its H5 "not shown" line. A
+    # confirmed month is never after the current one (the writer's G12 check), so no year
+    # is later than `current`.
+    earliest = min((fy_of(r.record.advance_month)
+                    for r in shown + [row for row, _reason in excluded]), default=current)
+    years = list(range(current, min(earliest, current) - 1, -1))
+    periods = tuple((str(y), fy_label(y)) for y in years) + ((PERIOD_ALL, 'All years'),)
+    # An unknown period falls back to the current year, never to an error page (task 2).
+    if period not in dict(periods):
+        period = str(current)
+
+    def in_period(record):
+        return period == PERIOD_ALL or fy_of(record.advance_month) == int(period)
+
+    shown = [r for r in shown if in_period(r.record)]
+    shown.sort(key=lambda r: (r.record.sold_size_kw, r.record.advance_month,
+                              r.record.customer_name.casefold(), r.record.pk))
+
+    # F10: lot count and average margin, per sold size, over the period's lines only.
+    lots = {}
+    for r in shown:
+        order, cost, count = lots.get(r.record.sold_size_kw, (Decimal(0), Decimal(0), 0))
+        lots[r.record.sold_size_kw] = (order + r.record.order_amount,
+                                       cost + r.record.direct_cost, count + 1)
+
+    lines, seen_sizes = [], set()
+    for serial, r in enumerate(shown, start=1):
+        rec = r.record
+        first = rec.sold_size_kw not in seen_sizes
+        seen_sizes.add(rec.sold_size_kw)
+        lot_order, lot_cost, lot_count = lots[rec.sold_size_kw]
+        lines.append(ReportLine(
+            serial=serial, record=rec, name=rec.customer_name, month=rec.advance_month,
+            size=rec.sold_size_kw, order_amount=rec.order_amount,
+            direct_cost=rec.direct_cost,
+            profit=profit_of(rec.order_amount, rec.direct_cost),
+            lot_count=lot_count if first else None,
+            lot_margin=profit_of(lot_order, lot_cost).margin if first else None,
+            pms_changes=tuple(r.pms_changes), project_deleted=r.site_deleted))
+
+    order_total = sum((ln.order_amount for ln in lines), Decimal(0))
+    cost_total = sum((ln.direct_cost for ln in lines), Decimal(0))
+    totals = ReportTotals(
+        customers=len(lines),
+        capacity=sum((ln.size for ln in lines), Decimal(0)),
+        order_amount=order_total, direct_cost=cost_total,
+        profit=profit_of(order_total, cost_total) if lines else None)
+
+    period_excluded = [reason for r, reason in excluded if in_period(r.record)]
+    counts = tab_counts(rows)
+    return ProfitReport(
+        period=period,
+        period_label=dict(periods)[period],
+        periods=periods,
+        lines=tuple(lines),
+        totals=totals,
+        not_shown_cancelled=period_excluded.count('cancelled'),
+        not_shown_out_of_scope=period_excluded.count('out_of_scope'),
+        to_fill=counts[TAB_FILL],
+        to_fill_costs_needed=sum(1 for r in rows if r.tab == TAB_FILL and r.costs_needed),
+        waiting=counts[TAB_READY],
+        left_out=counts[TAB_LEFT],
+    )

@@ -85,6 +85,12 @@ urlpatterns = [
     path('finance/epc/leave-out/',        views_epc_profit.epc_costs_leave_out, name='finance_epc_leave_out'),
     path('finance/epc/bring-back/',       views_epc_profit.epc_costs_bring_back, name='finance_epc_bring_back'),
     path('finance/epc/<int:pk>/history/', views_epc_profit.epc_costs_history, name='finance_epc_history'),
+    # FIN-P-B3 EPC revenue and expenses report and its Excel download — the Finance Head,
+    # CEO and Admin only (permissions.user_can_view_epc_profit, F11); plain Finance,
+    # System Admin and every other role 403. GET only, read only, same ?fy= period on both.
+    # Not under /reports/ (F11).
+    path('finance/epc/report/',           views_epc_profit.epc_report_page, name='finance_epc_report'),
+    path('finance/epc/report/excel/',     views_epc_profit.epc_report_excel, name='finance_epc_report_excel'),
 
     # ---------------------------------------------------------------------------
     # User management — Admin only

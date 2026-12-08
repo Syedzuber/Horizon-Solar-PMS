@@ -28,7 +28,7 @@ from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.messages.storage.base import Message
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -36,6 +36,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST, require_safe
 
 from . import epc_profit
+from . import epc_profit_excel
 from .decorators import _forbidden, login_required
 from .epc_profit import (
     CANCELLED_ONLY, FIGURE_LABELS, NEW_VERSION, TAB_ALL, TAB_CONFIRMED, TAB_FILL,
@@ -43,7 +44,10 @@ from .epc_profit import (
 )
 from .models import EpcProfitHistory, Project
 from .money_format import format_rupees
-from .permissions import user_can_confirm_epc_profit, user_can_enter_epc_profit
+from .permissions import (
+    user_can_confirm_epc_profit, user_can_enter_epc_profit, user_can_view_epc_profit,
+    user_can_view_finance_head_page,
+)
 
 #: The tabs in the order the screen shows them (G2).
 TABS = (TAB_FILL, TAB_READY, TAB_CONFIRMED, TAB_LEFT, TAB_ALL)
@@ -344,6 +348,10 @@ def _page(request, tab, q, bound=None):
         'page_messages': top,
         'clear_href': page_url(tab),
         'empty_text': _empty_text(tab, q),
+        # H11: the report link, only for someone the report admits. On this screen that is
+        # the Finance Head alone (plain Finance gets the report's 403, F11). No query: the
+        # profile is already loaded by the screen's own check.
+        'can_view_report': user_can_view_epc_profit(request.user),
     })
 
 
@@ -699,3 +707,160 @@ def epc_costs_history(request, pk):
         'lines': lines,
         'back_href': page_url(tab, q),
     })
+
+
+# ---------------------------------------------------------------------------
+# FIN-P-B3 — the EPC revenue and expenses report and its Excel download
+# ---------------------------------------------------------------------------
+#
+# Every figure comes from epc_profit.profit_report(); this part only turns them into
+# text. The Excel (epc_profit_excel) reads the same result, so the two cannot disagree.
+
+def bracket_money(value):
+    """'₹5,336'; a loss in brackets, '(₹6,500)' (H6: never by colour alone)."""
+    value = Decimal(value)
+    return f'({format_rupees(-value)})' if value < 0 else format_rupees(value)
+
+
+def bracket_percent(value):
+    """'2.96%'; a loss in brackets, '(3.71%)' (H6)."""
+    return f'({abs(value):.2f}%)' if value < 0 else f'{value:.2f}%'
+
+
+def report_month(value):
+    """'May-26', as Finance's sheet shows it (B3 answer 9)."""
+    return value.strftime('%b-%y')
+
+
+def _plural(n, one, many):
+    return f'{n} {one if n == 1 else many}'
+
+
+def readiness_line(report):
+    """H4, word for word: who is not in the report yet, as of now, for every year."""
+    return (f'{report.to_fill} to fill ({report.to_fill_costs_needed} handed over, costs '
+            f'needed) · {report.waiting} waiting for the Finance Head · '
+            f'{report.left_out} left out')
+
+
+def not_shown_line(report):
+    """H5: confirmed customers of this period left out of the report, and why; '' if none."""
+    if not report.not_shown:
+        return ''
+    parts = []
+    if report.not_shown_cancelled:
+        parts.append(f'{report.not_shown_cancelled} Cancelled')
+    if report.not_shown_out_of_scope:
+        parts.append(f'{report.not_shown_out_of_scope} test or not Residential')
+    return (f'{_plural(report.not_shown, "confirmed customer", "confirmed customers")} '
+            f'not shown: {", ".join(parts)}')
+
+
+def _change_text(changes):
+    """H6's detail: 'order amount ₹1,80,000 → ₹1,90,000'."""
+    out = []
+    for field_name, then, now in changes:
+        fmt = FIGURE_TEXT[field_name]
+        out.append(f'{FIGURE_LABELS[field_name]} {fmt(then) or "none"} → {fmt(now) or "none"}')
+    return '; '.join(out)
+
+
+def _report_line(line):
+    return {
+        'serial': line.serial,
+        'name': line.name,
+        'month': report_month(line.month),
+        'size': kw_text(line.size),
+        'order_amount': money(line.order_amount),
+        'direct_cost': money(line.direct_cost),
+        'profit': bracket_money(line.profit.amount),
+        'margin': bracket_percent(line.profit.margin),
+        'loss': line.is_loss,
+        'lot_count': line.lot_count,
+        'lot_margin': bracket_percent(line.lot_margin) if line.lot_margin is not None else '',
+        'lot_loss': line.lot_margin is not None and line.lot_margin < 0,
+        'lot_first': line.lot_count is not None,
+        'pms_changed': bool(line.pms_changes),
+        'pms_change_text': _change_text(line.pms_changes),
+        'project_deleted': line.project_deleted,
+    }
+
+
+def _report_tiles(report):
+    """H3: customers, order amount, direct cost, profit and margin, over the lines."""
+    t = report.totals
+    return [
+        {'key': 'customers', 'label': 'Customers', 'value': str(t.customers), 'loss': False},
+        {'key': 'order', 'label': 'Order amount', 'value': money(t.order_amount), 'loss': False},
+        {'key': 'cost', 'label': 'Direct cost', 'value': money(t.direct_cost), 'loss': False},
+        {'key': 'profit', 'label': 'Profit', 'value': bracket_money(t.profit.amount),
+         'loss': t.profit.amount < 0},
+        {'key': 'margin', 'label': 'Margin', 'value': bracket_percent(t.profit.margin),
+         'loss': t.profit.margin < 0},
+    ]
+
+
+def report_query(period):
+    """'?fy=2026' / '?fy=all': the only parameter either report URL takes. No money."""
+    return f'?{urlencode({"fy": period})}'
+
+
+@login_required
+@never_cache
+@require_safe
+def epc_report_page(request):
+    """
+    The EPC revenue and expenses report (FIN-P-B3): confirmed Residential customers in
+    Finance's Excel layout, grouped by sold size into lots, for a financial year or all
+    years (?fy=), with totals above and who is not ready yet below. Opening it writes
+    nothing. Access: the Finance Head, CEO and Admin (permissions.user_can_view_epc_profit,
+    F11); everyone else gets the 403 page. GET only.
+    """
+    # F11: the report is the Finance Head's, and the CEO's and Admin's to read. Plain
+    # Finance enter the figures but do not read the report; System Admin administers
+    # accounts, not money; every other role sees no cost or profit. All get the same 403
+    # every wrong-role page gives, so a probe learns nothing.
+    if not user_can_view_epc_profit(request.user):
+        return _forbidden(request)
+    report = epc_profit.profit_report(request.GET.get('fy'))
+    return render(request, 'projects/epc_report.html', {
+        'report': report,
+        'columns': epc_profit.REPORT_COLUMNS,
+        'periods': [{'value': v, 'label': label, 'active': v == report.period,
+                     'href': report_query(v)} for v, label in report.periods],
+        'lines': [_report_line(line) for line in report.lines],
+        'tiles': _report_tiles(report) if report.lines else [],
+        'readiness': readiness_line(report),
+        'not_shown': not_shown_line(report),
+        'excel_href': reverse('finance_epc_report_excel') + report_query(report.period),
+        # Links out, each only for someone its page admits (no link leads to a 403): the
+        # Finance Head page for all three readers; EPC costs for the Finance Head only,
+        # since CEO and Admin read figures but do not enter them. No query: the profile is
+        # already loaded by the check above.
+        'can_open_finance_head': user_can_view_finance_head_page(request.user),
+        'can_open_epc_costs': user_can_enter_epc_profit(request.user),
+    })
+
+
+@login_required
+@never_cache
+@require_safe
+def epc_report_excel(request):
+    """
+    Download the EPC revenue and expenses report as an Excel file (FIN-P-B3 H8), for the
+    same ?fy= period as the page: the same figures, written as plain values, never
+    formulas. Writes nothing. Access: the Finance Head, CEO and Admin
+    (permissions.user_can_view_epc_profit, F11); everyone else gets the 403 page. GET only.
+    """
+    # F11: the same readers as the page, for the same reason; the file carries every
+    # cost and profit the page shows, so it is never looser than the page.
+    if not user_can_view_epc_profit(request.user):
+        return _forbidden(request)
+    report = epc_profit.profit_report(request.GET.get('fy'))
+    response = HttpResponse(epc_profit_excel.workbook_bytes(report),
+                            content_type=epc_profit_excel.XLSX_TYPE)
+    # The name is built from fixed words and a year only, never from user text, so it
+    # cannot break the header.
+    response['Content-Disposition'] = (
+        f'attachment; filename="{epc_profit_excel.file_name(report)}"')
+    return response

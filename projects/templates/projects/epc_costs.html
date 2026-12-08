@@ -90,7 +90,7 @@
       <h1>EPC costs</h1>
       <p class="sub">Every live Residential site. Name, size and order amount come from PMS until you save. All amounts include GST.</p>
     </div>
-    <div class="wbtns"><a class="wbtn" href="{% url 'finance_work' %}" data-finance-work>Finance work →</a></div>
+    <div class="wbtns">{% if can_view_report %}<a class="wbtn" href="{% url 'finance_epc_report' %}" data-epc-report>EPC report →</a>{% endif %}<a class="wbtn" href="{% url 'finance_work' %}" data-finance-work>Finance work →</a></div>
   </div>
 
   {% if results %}

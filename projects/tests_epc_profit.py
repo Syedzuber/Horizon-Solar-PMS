@@ -995,7 +995,9 @@ class NamePrefillTests(EpcBase):
             ('Kapil Acharya - Kapil Acharya', 'Kapil Acharya'),
             ('abdul jabbar - Abdul  Jabbar', 'abdul jabbar'),
             ('Manoj Thakur -  manojthakur', 'Manoj Thakur'),
-            ('Mr. Yogesh Yogesh Kumar - Yogesh Kumar', 'Mr. Yogesh Yogesh Kumar - Yogesh Kumar'),
+            # FIN-P-B3 H12: the last words repeated are dropped too; the doubled first
+            # name stays for Finance to fix by hand (B3 answer 8a).
+            ('Mr. Yogesh Yogesh Kumar - Yogesh Kumar', 'Mr. Yogesh Yogesh Kumar'),
             ('Deepak Jain - SHRI AHIMSA MINES', 'Deepak Jain - SHRI AHIMSA MINES'),
             ('A - A - A', 'A - A - A'),
             ('Ramesh', 'Ramesh'),
@@ -1004,6 +1006,41 @@ class NamePrefillTests(EpcBase):
         for raw, expected in cases:
             with self.subTest(raw=raw):
                 self.assertEqual(prefill_name(raw), expected)
+
+    def test_h12_a_repeated_surname_is_dropped(self):
+        """FIN-P-B3 H12: the text after " - " repeating the last whole word or words
+        before it, ignoring case and spaces, is dropped; nothing else changes."""
+        cases = [
+            ('Saurabh Rana - Rana', 'Saurabh Rana'),
+            ('Gaurav Dimri - dimri', 'Gaurav Dimri'),
+            ('Phoolwati Devi -  DEVI ', 'Phoolwati Devi'),
+            ('Mr.Love Love Purohit - Love Purohit', 'Mr.Love Love Purohit'),
+            ('Ram Kumar Singh - kumarsingh', 'Ram Kumar Singh'),
+            # Must not change:
+            ('Ram Kumar - Sita', 'Ram Kumar - Sita'),
+            ('Suresh Tanwar - Suresh', 'Suresh Tanwar - Suresh'),     # B3 answer 8b
+            ('Ram Kumar - umar', 'Ram Kumar - umar'),                 # not a whole word
+            ('Ram Kumar - Kumar Ram', 'Ram Kumar - Kumar Ram'),
+            ('Rana - Saurabh Rana', 'Rana - Saurabh Rana'),           # longer than before it
+            ('Deepak Jain - SHRI AHIMSA MINES', 'Deepak Jain - SHRI AHIMSA MINES'),
+            ('Rana - Rana - Rana', 'Rana - Rana - Rana'),             # two dashes
+            ('Saurabh Rana -Rana', 'Saurabh Rana -Rana'),             # not " - "
+            ('Saurabh Rana - ', 'Saurabh Rana -'),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(prefill_name(raw), expected)
+
+    def test_h12_is_prefill_only(self):
+        site = self.make_site(name='Saurabh Rana - Rana')
+        self.assertEqual(prefill_for_projects([site])[site.pk].customer_name, 'Saurabh Rana')
+        rec = save_figures(self.fin.user, project=site, values={'order_amount': '1000'},
+                           customer_name='Saurabh Rana - Rana')
+        site.refresh_from_db()
+        rec.refresh_from_db()
+        # A name saved as typed stays as typed (B3 answer 8c); the project keeps its own.
+        self.assertEqual(rec.customer_name, 'Saurabh Rana - Rana')
+        self.assertEqual(site.customer_name, 'Saurabh Rana - Rana')
 
     def test_prefill_record_and_project(self):
         site = self.make_site(name='Kapil Acharya - Kapil Acharya')

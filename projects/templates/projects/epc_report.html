@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}EPC report — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}FIN-P-B3 — the EPC revenue and expenses report (views_epc_profit.epc_report_page).
+   Read only: no form posts, no Alpine, no script. The Site Dashboard stack (sd_base.css +
+   sd_queue.css) and Finance's ten columns. H10: on a phone the table scrolls inside its own
+   box and the S. No. and customer columns stay fixed. H6: a loss is in brackets AND red,
+   never colour alone. Every figure is views_epc_profit's text of epc_profit.profit_report(),
+   the result the Excel download writes too.{% endcomment %}
+<link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
+<link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
+<style>
+  .sd .head { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+  .sd .ctrl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; min-width: 0; margin: 0 0 12px; }
+  .sd .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--sd-line); border-radius: 8px; overflow: hidden; background: var(--sd-surface); }
+  .sd .seg a { padding: 6px 11px; color: var(--sd-muted); text-decoration: none; font-size: .875rem; white-space: nowrap; }
+  .sd .pill { font-size: 11px; padding: 1px 7px; border-radius: 99px; white-space: nowrap; font-weight: 500; display: inline-block; margin-top: 3px; }
+  .sd .kpis { margin-bottom: 14px; }
+  .sd .kpi .v { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+  .sd .loss { color: var(--sd-crit); }
+  .sd .meta { font-size: 12.5px; color: var(--sd-muted); margin: 6px 0 0; }
+  .sd .tbox { overflow-x: auto; border: 1px solid var(--sd-line); border-radius: 10px; background: var(--sd-surface); }
+  .sd table.epc { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 900px; font-size: 13px; }
+  .sd table.epc th, .sd table.epc td { padding: 7px 10px; border-bottom: 1px solid var(--sd-line); vertical-align: top; background: var(--sd-surface); }
+  .sd table.epc th { font-size: 11.5px; font-weight: 600; color: var(--sd-muted); text-align: left; background: var(--sd-surface-2); }
+  .sd table.epc .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sd table.epc tr.lot td { border-top: 2px solid var(--sd-line); }
+  .sd table.epc .sno { position: sticky; left: 0; width: 46px; min-width: 46px; z-index: 1; }
+  .sd table.epc .cust { position: sticky; left: 46px; min-width: 170px; z-index: 1; box-shadow: 1px 0 0 var(--sd-line); }
+  .sd .empty { background: var(--sd-surface); border: 1px solid var(--sd-line); border-radius: 10px; padding: 18px; color: var(--sd-muted); }
+  @media (max-width: 760px) {
+    .sd .seg a { padding: 6px 8px; font-size: .8rem; }
+    .sd table.epc .cust { min-width: 130px; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="sd" id="epc-report">
+  <div class="head">
+    <div>
+      <div class="eyebrow">Finance · Residential</div>
+      <h1>EPC revenue and expenses</h1>
+      <p class="sub">Confirmed customers only, by the month the advance came. All amounts include GST; profit is GST-inclusive.</p>
+    </div>
+    <div class="wbtns">
+      {% if lines %}<a class="wbtn pri" href="{{ excel_href }}" data-excel>Download Excel</a>{% endif %}
+      {% if can_open_epc_costs %}<a class="wbtn" href="{% url 'finance_epc' %}" data-epc-costs>EPC costs →</a>{% endif %}
+      {% if can_open_finance_head %}<a class="wbtn" href="{% url 'finance_head' %}" data-finance-head>Finance Head →</a>{% endif %}
+    </div>
+  </div>
+
+  <div class="ctrl">
+    <nav class="seg" aria-label="Period">
+      {% for p in periods %}<a href="{{ p.href }}" aria-current="{% if p.active %}true{% else %}false{% endif %}" data-period="{{ p.value }}">{{ p.label }}</a>{% endfor %}
+    </nav>
+  </div>
+
+  {% if lines %}
+  <div class="kpis" id="totals">
+    {% for t in tiles %}<div class="kpi" data-tile="{{ t.key }}"><span class="v{% if t.loss %} loss{% endif %}">{{ t.value }}</span><span class="l">{{ t.label }}</span></div>{% endfor %}
+  </div>
+
+  <div class="tbox" data-table-box>
+    <table class="epc" id="epc-lines">
+      <thead><tr>
+        {% for c in columns %}<th scope="col" class="{% if forloop.counter == 1 %}sno{% elif forloop.counter == 2 %}cust{% elif forloop.counter > 3 %}r{% endif %}">{{ c }}</th>{% endfor %}
+      </tr></thead>
+      <tbody>
+        {% for l in lines %}
+        <tr class="{% if l.lot_first and not forloop.first %}lot{% endif %}" data-line="{{ l.serial }}">
+          <td class="sno">{{ l.serial }}</td>
+          <td class="cust">{{ l.name }}{% if l.pms_changed %}<br><span class="pill warn" title="{{ l.pms_change_text }}" data-pms-changed>PMS changed since confirmation</span>{% endif %}{% if l.project_deleted %}<br><span class="pill mut" data-project-deleted>Project deleted in PMS</span>{% endif %}</td>
+          <td>{{ l.month }}</td>
+          <td class="r">{{ l.size }}</td>
+          <td class="r">{{ l.order_amount }}</td>
+          <td class="r">{{ l.direct_cost }}</td>
+          <td class="r{% if l.loss %} loss{% endif %}" data-profit>{{ l.profit }}</td>
+          <td class="r{% if l.loss %} loss{% endif %}" data-margin>{{ l.margin }}</td>
+          <td class="r" data-lot>{% if l.lot_first %}{{ l.lot_count }}{% endif %}</td>
+          <td class="r{% if l.lot_loss %} loss{% endif %}" data-lot-margin>{{ l.lot_margin }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">Grouped by sold size, smallest first. Lot of and Average Margin are on each size's first row: the lot's total profit ÷ its total order amount.</p>
+  {% else %}
+  <div class="empty" data-empty>No confirmed customers in this period</div>
+  {% endif %}
+
+  {% if not_shown %}<p class="meta" data-not-shown>{{ not_shown }}</p>{% endif %}
+  <p class="meta" data-readiness>Not in the report yet, as of now: {{ readiness }}</p>
+</div>
+{% endblock %}
