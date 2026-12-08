@@ -5986,3 +5986,71 @@ def user_can_complete_receipt_amount(user, receipt):
     if receipt.status != _receipt_statuses().AMOUNT_NEEDED:
         return False
     return _receipt_project_live(receipt)
+
+
+# ---------------------------------------------------------------------------
+# FIN-P-B1 — the EPC profit report's Finance record (EpcProfitRecord). Who may read the
+# report, enter figures, enter a site's order amount, and confirm a row (F4, F11, F17,
+# F19). projects/epc_profit.py asks these before every write and AGAIN under the row lock.
+#
+# EVERY HELPER refuses anonymous users and anyone whose profile or login is inactive
+# (_user_and_profile_active): a person who has left must not read or move profit figures.
+# ---------------------------------------------------------------------------
+
+#: Who reads the profit report besides the Finance Head (F11). System Admin is left out on
+#: purpose: it administers accounts, not money, and the report shows cost and profit.
+EPC_PROFIT_VIEW_ROLES = frozenset({'CEO', 'Admin'})
+
+#: Who enters every figure, adds customers by hand, leaves out, brings back and links
+#: (F11, F17). The Finance Head is a Finance user and so is included.
+EPC_PROFIT_ENTRY_ROLES = frozenset({'Finance'})
+
+
+def user_can_view_epc_profit(user):
+    """True when `user` may read the EPC profit report (F11).
+
+    Allowed: the Finance Head (user_is_finance_head), and an active CEO or Admin
+    (EPC_PROFIT_VIEW_ROLES). Blocked: plain Finance users — they enter figures but the
+    report is the Head's — BD (who sees only their own order amounts, F19), System Admin,
+    SCM, PM and every other role, and anyone inactive. No query beyond the profile load.
+    """
+    profile = _user_and_profile_active(user)
+    if profile is None:
+        return False
+    return profile.role in EPC_PROFIT_VIEW_ROLES or user_is_finance_head(user)
+
+
+def user_can_enter_epc_profit(user):
+    """True when `user` may enter any figure on any record (F11, F17).
+
+    Allowed: an active Finance user, the Finance Head included. Blocked: everyone else —
+    BD may enter only the order amount of their own sites (user_can_enter_epc_order_amount);
+    CEO and Admin read the report but do not enter; anyone inactive. Not record-scoped:
+    the writer refuses a confirmed row whoever asks.
+    """
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in EPC_PROFIT_ENTRY_ROLES
+
+
+def user_can_confirm_epc_profit(user):
+    """True when `user` may confirm a row or undo a confirmation (F4, F6).
+
+    Allowed: the Finance Head only, including on rows he entered himself (F4). Blocked:
+    other Finance users, CEO, Admin and everyone else; anyone inactive; a Head flag left
+    on a non-Finance role (user_is_finance_head ignores it).
+    """
+    return user_is_finance_head(user)
+
+
+def user_can_enter_epc_order_amount(user, project):
+    """True when `user` may set the order amount on `project`'s record (F17, F19).
+
+    Allowed: an active Finance user on any record, including a hand-added customer
+    (project None); and the site's own BD (user_is_site_bd) on that site. Blocked: a BD
+    on another BD's site or on a hand-added customer — BD ownership is per site; a site's
+    BD once deactivated or moved to another role; every other role; anyone inactive.
+    This says nothing about clearing: only Finance clears a figure (the writer checks).
+    """
+    if user_can_enter_epc_profit(user):
+        return True
+    return user_is_site_bd(user, project)

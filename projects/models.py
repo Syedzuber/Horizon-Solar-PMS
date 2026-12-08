@@ -2630,6 +2630,256 @@ class PaymentReceiptQuery(models.Model):
         return f"Query ({state}) on receipt {self.receipt_id}"
 
 
+def _epc_figure_recorded_q(value, prefix):
+    """FIN-P-B1 answer 5: a figure and its provenance are set together or not at all.
+    Set means value, source, who and role are all filled; blank means all four empty."""
+    return ((models.Q(**{f'{value}__isnull': True}) & models.Q(**{f'{prefix}_source': ''})
+             & models.Q(**{f'{prefix}_entered_by__isnull': True})
+             & models.Q(**{f'{prefix}_entered_role': ''}))
+            | (models.Q(**{f'{value}__isnull': False}) & ~models.Q(**{f'{prefix}_source': ''})
+               & models.Q(**{f'{prefix}_entered_by__isnull': False})
+               & ~models.Q(**{f'{prefix}_entered_role': ''})))
+
+
+class EpcProfitRecord(models.Model):
+    """ONE FINANCE RECORD PER RESIDENTIAL CUSTOMER FOR THE EPC PROFIT REPORT (FIN-P-B1).
+
+    Finance's own copy of four figures, every one including GST (F3): advance month, sold
+    size, order amount and direct cost. PMS figures only PRE-FILL it (F1); nothing here is
+    read back into a project, milestone, receipt, order, payment or bill, and nothing here
+    changes when they change. A confirmed row is locked and is itself the snapshot (F6);
+    the PMS order amount and advance month at confirmation are kept beside it so a later
+    PMS difference can be flagged.
+
+    projects/epc_profit.py is the ONLY writer — no save() override, no signal — and it
+    writes one EpcProfitHistory row per change. Nothing goes to ActivityLog or
+    StatusTransition (F12): project timelines show those to PMs and Site Engineers, and
+    these figures are Finance's.
+
+    A row exists only after the first save for a customer (F16); the entry screen lists
+    in-scope projects live. A hand-added customer has no project and may be linked later
+    (F7).
+    """
+
+    ENTERED   = 'entered'
+    CONFIRMED = 'confirmed'
+    STATUS_CHOICES = [(ENTERED, 'Entered'), (CONFIRMED, 'Confirmed')]
+
+    # Where a figure came from (F2, answer 4). The writer turns typed/uploaded into `pms`
+    # when month, size or amount equals the live pre-fill; direct cost is never `pms`.
+    # `calculated` (direct cost only) exists for the purchases-based figure (F18) and is
+    # refused by the writer until that session.
+    SOURCE_PMS        = 'pms'
+    SOURCE_TYPED      = 'typed'
+    SOURCE_UPLOADED   = 'uploaded'
+    SOURCE_CALCULATED = 'calculated'
+    SOURCE_CHOICES = [
+        (SOURCE_PMS,        'PMS pre-fill'),
+        (SOURCE_TYPED,      'Typed'),
+        (SOURCE_UPLOADED,   'Uploaded'),
+        (SOURCE_CALCULATED, 'Calculated'),
+    ]
+
+    # PROTECT (answer 8): a hard delete of a site with a Finance record is refused, never
+    # cascaded or turned silently into a hand-added customer. A soft delete leaves the
+    # link as it is. OneToOne makes "at most one record per project" a database rule (F7);
+    # NULL (hand-added) may repeat.
+    project = models.OneToOneField(
+        Project, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='epc_profit_record',
+    )
+    customer_name = models.CharField(max_length=200)  # Finance's display name; first set from Project.customer_name, then Finance-only
+
+    advance_month = models.DateField(null=True, blank=True)  # always the 1st of the month (constraint); the month the advance arrived
+    advance_month_source = models.CharField(max_length=10, choices=SOURCE_CHOICES, blank=True, default='')
+    advance_month_entered_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    advance_month_entered_role = models.CharField(max_length=20, blank=True, default='')  # role at entry, kept though roles change
+
+    sold_size_kw = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)  # Project.dc_capacity_kw's precision
+    sold_size_source = models.CharField(max_length=10, choices=SOURCE_CHOICES, blank=True, default='')
+    sold_size_entered_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    sold_size_entered_role = models.CharField(max_length=20, blank=True, default='')
+
+    order_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)  # Project.contract_value's precision; incl. GST
+    order_amount_source = models.CharField(max_length=10, choices=SOURCE_CHOICES, blank=True, default='')
+    order_amount_entered_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    order_amount_entered_role = models.CharField(max_length=20, blank=True, default='')
+
+    direct_cost = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)  # one total per customer (F18); incl. GST
+    direct_cost_complete = models.BooleanField(default=False)  # Finance says the total is final; confirm needs it (F5)
+    direct_cost_source = models.CharField(max_length=10, choices=SOURCE_CHOICES, blank=True, default='')
+    direct_cost_entered_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    direct_cost_entered_role = models.CharField(max_length=20, blank=True, default='')
+
+    left_out = models.BooleanField(default=False)  # F8: kept out of the report; reversible
+    left_out_note = models.TextField(blank=True, default='')  # why; required while left out, cleared on bring-back (history keeps it)
+
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=ENTERED)
+    confirmed_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    # What PMS held when the row was confirmed (F6), so a later PMS change can be flagged.
+    # Blank on a hand-added customer or when PMS held nothing. Cleared by undo; the undo's
+    # history row keeps them (answer 9).
+    pms_order_amount_at_confirm = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    pms_advance_month_at_confirm = models.DateField(null=True, blank=True)
+
+    # default=, not auto_now(_add): the writer stamps these itself, the receipts precedent.
+    created_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT, related_name='+')
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT, related_name='+')
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['customer_name', 'pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(customer_name=''),
+                name='epc_profit_name_required',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=['entered', 'confirmed']),
+                name='epc_profit_status_valid',
+            ),
+            # A month is stored as its 1st, so two entries of May compare equal.
+            models.CheckConstraint(
+                condition=models.Q(advance_month__isnull=True) | models.Q(advance_month__day=1),
+                name='epc_profit_month_is_first',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(sold_size_kw__isnull=True) | models.Q(sold_size_kw__gt=0),
+                name='epc_profit_size_positive',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(order_amount__isnull=True) | models.Q(order_amount__gt=0),
+                name='epc_profit_order_amount_positive',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(direct_cost__isnull=True) | models.Q(direct_cost__gt=0),
+                name='epc_profit_direct_cost_positive',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(direct_cost_complete=False) | models.Q(direct_cost__isnull=False),
+                name='epc_profit_complete_needs_cost',
+            ),
+            # Which sources each figure may carry (answer 4): direct cost is never a PMS
+            # pre-fill, and only direct cost can be calculated.
+            models.CheckConstraint(
+                condition=models.Q(advance_month_source__in=['', 'pms', 'typed', 'uploaded']),
+                name='epc_profit_month_source_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(sold_size_source__in=['', 'pms', 'typed', 'uploaded']),
+                name='epc_profit_size_source_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(order_amount_source__in=['', 'pms', 'typed', 'uploaded']),
+                name='epc_profit_order_amount_source_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(direct_cost_source__in=['', 'typed', 'uploaded', 'calculated']),
+                name='epc_profit_direct_cost_source_valid',
+            ),
+            models.CheckConstraint(
+                condition=_epc_figure_recorded_q('advance_month', 'advance_month'),
+                name='epc_profit_month_provenance',
+            ),
+            models.CheckConstraint(
+                condition=_epc_figure_recorded_q('sold_size_kw', 'sold_size'),
+                name='epc_profit_size_provenance',
+            ),
+            models.CheckConstraint(
+                condition=_epc_figure_recorded_q('order_amount', 'order_amount'),
+                name='epc_profit_order_amount_provenance',
+            ),
+            models.CheckConstraint(
+                condition=_epc_figure_recorded_q('direct_cost', 'direct_cost'),
+                name='epc_profit_direct_cost_provenance',
+            ),
+            # F8: leaving a customer out says why.
+            models.CheckConstraint(
+                condition=models.Q(left_out=False) | ~models.Q(left_out_note=''),
+                name='epc_profit_left_out_needs_note',
+            ),
+            # F5/F6: a confirmed row is complete, stamped and in the report; an entered row
+            # carries no confirmation stamp or PMS snapshot (undo clears them, answer 9).
+            models.CheckConstraint(
+                condition=((models.Q(status='confirmed')
+                            & models.Q(advance_month__isnull=False)
+                            & models.Q(sold_size_kw__isnull=False)
+                            & models.Q(order_amount__isnull=False)
+                            & models.Q(direct_cost__isnull=False)
+                            & models.Q(direct_cost_complete=True)
+                            & models.Q(confirmed_by__isnull=False)
+                            & models.Q(confirmed_at__isnull=False)
+                            & models.Q(left_out=False))
+                           | (models.Q(status='entered')
+                              & models.Q(confirmed_by__isnull=True)
+                              & models.Q(confirmed_at__isnull=True)
+                              & models.Q(pms_order_amount_at_confirm__isnull=True)
+                              & models.Q(pms_advance_month_at_confirm__isnull=True))),
+                name='epc_profit_confirmed_complete',
+            ),
+        ]
+
+    def __str__(self):
+        # No money here: the Django admin's delete-confirmation page prints this when a
+        # protected project is deleted.
+        return f"EPC profit record {self.pk}: {self.customer_name}"
+
+
+class EpcProfitHistory(models.Model):
+    """ONE ROW PER CHANGE TO AN EpcProfitRecord (FIN-P-B1, F12). Append-only.
+
+    Written only by projects/epc_profit.py, which never edits or deletes a row (a test
+    pins that). Kept apart from ActivityLog and StatusTransition because the project
+    timeline shows those to PMs and Site Engineers. Values are stored as text, as the
+    record held them, so the row stays readable whatever the field's type.
+    """
+
+    CREATED       = 'created'
+    ADDED_BY_HAND = 'added_by_hand'
+    SET           = 'set'
+    CLEARED       = 'cleared'
+    CONFIRMED     = 'confirmed'
+    UNDONE        = 'undone'
+    LEFT_OUT      = 'left_out'
+    BROUGHT_BACK  = 'brought_back'
+    LINKED        = 'linked'
+    ACTION_CHOICES = [
+        (CREATED,       'Created'),
+        (ADDED_BY_HAND, 'Added by hand'),
+        (SET,           'Set'),
+        (CLEARED,       'Cleared'),
+        (CONFIRMED,     'Confirmed'),
+        (UNDONE,        'Confirmation undone'),
+        (LEFT_OUT,      'Left out'),
+        (BROUGHT_BACK,  'Brought back'),
+        (LINKED,        'Linked to a project'),
+    ]
+
+    record = models.ForeignKey(EpcProfitRecord, on_delete=models.PROTECT, related_name='history')
+    at = models.DateTimeField(default=timezone.now)
+    by = models.ForeignKey('UserProfile', on_delete=models.PROTECT, related_name='+')
+    by_role = models.CharField(max_length=20, blank=True, default='')  # role at the time, kept though roles change
+    action = models.CharField(max_length=20, choices=ACTION_CHOICES)
+    field = models.CharField(max_length=40, blank=True, default='')  # record field name for set/cleared; '' otherwise
+    old_value = models.TextField(blank=True, default='')
+    new_value = models.TextField(blank=True, default='')
+    source = models.CharField(max_length=10, blank=True, default='')  # the figure's source after a set ('' for other actions)
+    note = models.TextField(blank=True, default='')  # required for undo, leave out and bring back (checked by the writer)
+
+    class Meta:
+        ordering = ['at', 'pk']
+
+    def __str__(self):
+        return f"EPC profit history {self.pk} ({self.action}) on record {self.record_id}"
+
+
 class TaskAttachment(models.Model):
     """File (document or photo) attached to a specific task. Stored in Supabase; soft-deleted here."""
 

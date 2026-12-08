@@ -1423,3 +1423,11 @@ Local `solarpms_local` = production copy of 7 Dec 2026 (last outside login 09:55
 - **No payment can exceed its order's total** (order_views.py:905-906, `available = total − committed`). A final invoice above the PO can be paid only through a second record, which a cost reader would then count in full. Question for the FIN-P build.
 - **Migration 0173 is now applied to `solarpms_local`** (8 Dec 07:30 UTC). This corrects FIN-P-A's note above.
 - **3 of 10 vendors have a GST number** (`Vendor.gst_number`, models.py:1004); 0 orders exist to carry any GST basis. Log only.
+
+## From FIN-P-B1 — EPC profit record, writer and permissions (2026-12-08)
+
+- **The advance-month pre-fill is blank for all 47 in-scope sites today.** It reads only confirmed M1 receipts, and the local copy holds 0 receipts of any status on in-scope sites. Until receipts are recorded and confirmed (or FIN-M-B5-7 migrates the old ones), Finance types or uploads every month. Log only.
+- **Only 1 of 47 in-scope sites has a BD set** (the one holder is chandanksingh, an active BD). The BD path for order amounts (F17) will carry almost nothing at go-live. 45 of the 47 order amounts pre-fill from `contract_value`; Finance enters the other 2 (no contract value). Log only.
+- **The advance month has no lower bound.** The writer refuses a month after the current IST month, as ruled, but accepts any earlier one (for example 1990-01). `check_typed_date()` applies 2020..today+5y elsewhere. Question for the entry-screen session.
+- **Running one test file on Postgres takes about 10 minutes**, almost all of it building the test database through the full migration chain (0001-0174, with seeds). `--keepdb` brings a re-run down to seconds. Log only.
+- **The first-save race is covered by a simulated test, not a real two-connection one.** On Postgres under READ COMMITTED the losing insert waits for the winner and then fails on the one-to-one; the writer catches that in a savepoint and continues as an ordinary change. The test forces the "nothing found" lookup with a mock. Log only.
