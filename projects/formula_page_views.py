@@ -26,21 +26,23 @@ and builds the pages.
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.http import Http404, HttpResponseForbidden
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from . import formula_groups as fg
 from . import formula_page as fp
 from . import formula_versions as fv
 from .boq_formulas import load_rules
 from .design_nav import DesignNav
-from .models import BOQFormulaVersion, BOQItemMaster, FORMULA_VERSION_PUBLISHED
+from .models import BOQFormulaVersion, BOQItemGroup, BOQItemMaster, FORMULA_VERSION_PUBLISHED
 from .permissions import (
     boq_readable_projects_q, user_can_use_design_boq_groups, user_is_design_head,
 )
 
 TEMPLATE = 'projects/design/formulas.html'
 CHANGE_TEMPLATE = 'projects/design/formula_change.html'
+GROUP_TEMPLATE = 'projects/design/formula_group.html'      # DW-14E-1
 
 #: The write actions the formula form posts (DW-14D); 'work' and 'effect' write nothing.
 WRITES = ('save', 'submit', 'publish')
@@ -72,6 +74,23 @@ def design_formula_add(request):
     formula's draft once the editor is live. Access: design users; site figures only for
     sites the user can open; publishing by the Design Head only."""
     return _page(request, adding=True)
+
+
+def _gap_rows(gaps, groups, user):
+    """G6: the gap box's rows with an "Add to group" link to the group page's effect, for
+    the Design Head only (DW-R24) and never for "all modules", which follows the
+    catalogue's Module tick (Q6). No query."""
+    if gaps is None:
+        return None
+    can_change = fv.is_publisher(user)
+    rows = []
+    for code, description, category, name in gaps:
+        url = ''
+        if can_change and name != fg.MODULE_GROUP_NAME:
+            url = (reverse('design_formula_group', kwargs={'pk': groups[name].pk})
+                   + f'?add={code}')
+        rows.append((code, description, category, name, url))
+    return rows
 
 
 def _url_of(target, formula_known):
@@ -111,6 +130,7 @@ def _page(request, code=None, adding=False):
     # C7: the "not in their group" box is for the Head himself (the flag), who owns the
     # catalogue; the check costs no query (catalogue() and read_groups() are already read).
     is_head = user_is_design_head(user)
+    gaps = fp.group_gaps(groups, items) if is_head else None
     for f in formulas:
         f.status = fp.status_line(f.change)
         f.kinds = fp.filter_kind(f.change, f.switched_off)
@@ -138,8 +158,11 @@ def _page(request, code=None, adding=False):
         'fresh_rows': shown_fresh,
         'formula_count': len(formulas),
         'is_head': is_head,
-        'group_gaps': fp.group_gaps(groups, items) if is_head else None,
+        'group_gaps': gaps,
+        'group_gap_rows': _gap_rows(gaps, groups, user) if versions else None,
         'all_in_group': fp.ALL_IN_GROUP,
+        # DW-14E (Q5): every group's page, read-only for design users, once live (M1).
+        'group_list': list(groups.values()) if versions else [],
         'adding': adding,
         'open': bool(code) or adding,
     }
@@ -335,10 +358,9 @@ def _confirmed(post):
 
 
 def _published_message(version, preview):
-    """L9, with the count from the effect."""
-    text = fv.PUBLISHED_DONE.format(number=version.number)
-    n = preview.changed_open_boqs
-    return f'{text[:-1]} ({n} open BOQ{"" if n == 1 else "s"}).'
+    """L9. DW-14E (S1, Zuber 8 Dec): no "(N open BOQs)" count; the effect's count was
+    rule against rule and overstated after a quick back-and-forth."""
+    return fv.PUBLISHED_DONE.format(number=version.number)
 
 
 # ---------------------------------------------------------------------------
@@ -478,6 +500,107 @@ def _change_page(request, version, *, error='', posted=None):
         'discard_reason': posted.get('discard_reason', ''),
     }
     return render(request, CHANGE_TEMPLATE, ctx)
+
+
+# ---------------------------------------------------------------------------
+# DW-14E-1 — one formula group: read by design users, changed by the Design Head
+# ---------------------------------------------------------------------------
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+def design_formula_group(request, pk):
+    """One formula group: its members and the formulas that read it. Design users read it;
+    the Design Head alone adds or removes a member, after seeing the effect on open BOQs
+    and Mark complete (G1-G3). Nothing here until formula versions exist (M1)."""
+    user = request.user
+    # Design users only, as the Formulas page (C1): groups are what the formulas sum.
+    if not user_can_use_design_boq_groups(user):
+        return HttpResponseForbidden(fp.NOT_A_DESIGN_USER)
+    # M1: before go-live the page does not exist, and a forged post is refused.
+    if not fv.versions_exist():
+        if request.method == 'POST':
+            messages.error(request, fv.NOT_LIVE)
+            return redirect('design_formulas')
+        raise Http404('Formula groups open when the editor goes live.')
+    group = get_object_or_404(BOQItemGroup, pk=pk)
+    head = fv.is_publisher(user)
+
+    if request.method == 'POST':
+        # Who may is change_member()'s decision (DW-R24), so a forged post from anyone
+        # else meets the same refusal; nothing is checked only here.
+        adding = request.POST.get('action') == 'add'
+        code = (request.POST.get('item', '') or '').strip()
+        reason = request.POST.get('reason', '')
+        item = BOQItemMaster.objects.filter(code=code, project_type=fv.PROJECT_TYPE).first()
+        try:
+            if item is None:
+                raise fg.GroupRefused(fp.PICK_ITEM)
+            fg.change_member(user, group=group, item=item, adding=adding, reason=reason,
+                             fingerprint=request.POST.get('fingerprint', ''))
+        except fg.GroupRefused as exc:
+            if not head or item is None:
+                messages.error(request, exc.message)
+                return redirect('design_formula_group', pk=group.pk)
+            # Refused: the effect again, worked out afresh (a new fingerprint), with the
+            # sentence and the reason as typed.
+            return _group_page(request, group, head, item=item, adding=adding,
+                               error=exc.message, reason=reason)
+        done = fg.ADDED_DONE if adding else fg.REMOVED_DONE
+        messages.success(request, _group_message(done.format(code=item.code,
+                                                             group=group.name)))
+        return redirect('design_formula_group', pk=group.pk)
+
+    add = (request.GET.get('add', '') or '').strip()
+    remove = (request.GET.get('remove', '') or '').strip()
+    item = None
+    if add or remove:
+        # The effect is the Head's screen: it leads only to his change (G1).
+        if not head:
+            return HttpResponseForbidden(fg.HEAD_ONLY)
+        item = BOQItemMaster.objects.filter(code=add or remove,
+                                            project_type=fv.PROJECT_TYPE).first()
+        if item is None:
+            messages.error(request, fp.PICK_ITEM)
+            return redirect('design_formula_group', pk=group.pk)
+    return _group_page(request, group, head, item=item, adding=bool(add))
+
+
+def _group_message(text):
+    """The message after a group change."""
+    return text
+
+
+def _group_page(request, group, head, *, item=None, adding=False, error='', reason=''):
+    """The group page; with `item`, the effect of adding or removing it (reads only)."""
+    user = request.user
+    members = fg.members_of(group)
+    modules = group.name == fg.MODULE_GROUP_NAME
+    nav = DesignNav(user)
+    ctx = {
+        'design_queue': nav.queue(),
+        'design_nav': nav,
+        'group': group,
+        'members': members,
+        'readers': fg.readers_of(group),
+        'no_formula': fg.NO_FORMULA,
+        'head': head,
+        'modules': modules,
+        'modules_read_only': fg.MODULES_READ_ONLY,
+        'candidates': fg.add_candidates(group, members) if head and not modules else [],
+        'error': error,
+    }
+    if item is not None:
+        effect = fg.group_effect(group, item, adding=adding)
+        readable_q = boq_readable_projects_q(user)
+        ctx.update(
+            item=item, adding=adding, reason=reason, fingerprint=effect.fingerprint,
+            problems=effect.problems, rows=effect.rows, gaps_gained=effect.gaps_gained,
+            gaps_lost=effect.gaps_lost, no_boq_changes=fg.NO_BOQ_CHANGES,
+            effect=(fp.shape_effect(effect.preview, fp.readable_sites(readable_q,
+                                                                      not readable_q),
+                                    fp.catalogue())
+                    if not effect.problems else None))
+    return render(request, GROUP_TEMPLATE, ctx)
 
 
 # ---------------------------------------------------------------------------

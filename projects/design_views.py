@@ -30,6 +30,7 @@ from django.db.models import Count, F, Max, OuterRef, Prefetch, Q, Subquery, Sum
 from django.http import Http404, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.html import format_html
 from django.utils import timezone
 
 from .decorators import login_required
@@ -69,6 +70,9 @@ from .forms import (
 )
 # DW-5 (M3): the Head's save keeps the "all modules" group in step.
 from .boq_modules import sync_module_group_membership
+# DW-14E (G7, G8): the new item's group question and the gap note, once the editor is live.
+from . import formula_groups
+from . import formula_versions
 from .models import (
     # Session E — the Design mirror derivation. `Task` is read and written ONLY by
     # apply_mirror_status() below, never by a view in this module: the design workspace
@@ -9848,12 +9852,20 @@ def design_boq_catalogue_create(request):
     if not user_is_design_head(request.user):
         return HttpResponseForbidden(_CATALOGUE_FORBIDDEN)
 
+    # DW-14E (G7): once the editor is live, a new Inverter, DCDB, ACDB, MMS or Earthing item
+    # asks which group it counts with. Only for the publisher (DW-R24: the same check as a
+    # group change); before go-live, and on the Admin form, the form is as it was.
+    questions = (formula_groups.catalogue_questions()
+                 if formula_versions.versions_exist()
+                 and formula_versions.is_publisher(request.user) else None)
+
     if request.method == 'POST':
-        form = HeadCatalogueItemForm(request.POST)
+        form = HeadCatalogueItemForm(request.POST, group_questions=questions)
         del form.fields['project_type']
         if form.is_valid():
             # DW-5: the item and its group membership in one transaction, so a member the
-            # rule check refuses (B-2a) leaves no item behind either.
+            # rule check refuses (B-2a) leaves no item behind either. DW-14E: the G7 group
+            # joins in the same transaction, for the same reason.
             with transaction.atomic():
                 item = form.save(commit=False)
                 item.project_type = 'OPEX'
@@ -9863,9 +9875,13 @@ def design_boq_catalogue_create(request):
                                      f"Created RESCO BOQ catalogue item '{item.code}'", None,
                                      action_code='design_boq_item_created')
                 joined = sync_module_group_membership(item, request.user.profile)
+                if form.group_to_join:
+                    formula_groups.join_group(item, form.group_to_join, request.user.profile)
             messages.success(request, f'Catalogue item "{item.code}" added.'
                              + (' It is in "all modules" and is offered in the Modules '
-                                'pop-up.' if joined == 'added' else ''))
+                                'pop-up.' if joined == 'added' else '')
+                             + (f' It is in “{form.group_to_join}”.'
+                                if form.group_to_join else ''))
             return redirect('design_boq_catalogue')
     else:
         # The next slot at the end of the OPEX template, scoped to OPEX. The Admin screen's
@@ -9877,7 +9893,8 @@ def design_boq_catalogue_create(request):
         # new item never lands on a retired one's number.
         next_order = (_opex_catalogue_qs()
                       .aggregate(m=Max('sort_order'))['m'] or 0) + 10
-        form = HeadCatalogueItemForm(initial={'sort_order': next_order, 'is_active': True})
+        form = HeadCatalogueItemForm(initial={'sort_order': next_order, 'is_active': True},
+                                     group_questions=questions)
         del form.fields['project_type']
     # DW-4 (O5): the help text names the items either side of the position shown.
     form.describe_position('OPEX')
@@ -9887,7 +9904,28 @@ def design_boq_catalogue_create(request):
         'form':  form,
         'title': 'Add RESCO Catalogue Item',
         'item':  None,
+        # DW-14E (G7): the questions by category, for the script that shows the right one
+        # as the category is typed (no call: the server's clean() is the rule).
+        'group_questions': ({c: {'label': q.label, 'help': q.help}
+                             for c, q in questions.items()} if questions is not None
+                            else None),
     })
+
+
+def _group_gap_note(request, item, text):
+    """DW-14E (G8): `text` (the save message), plus, when the saved item is now a "not in
+    their group" gap, a sentence saying so with a link to that group's "Add to group"
+    effect. Only once the editor is live; the item is never moved between groups here."""
+    if not formula_versions.versions_exist():
+        return text
+    gap = formula_groups.gap_of(item)
+    if gap is None:
+        return text
+    category, name, pk = gap
+    return format_html(
+        '{} It is a {} item but isn\'t in “{}”: <a href="{}?add={}">Add to group</a>.',
+        text, category, name, reverse('design_formula_group', kwargs={'pk': pk}),
+        item.code)
 
 
 @login_required
@@ -9925,6 +9963,7 @@ def design_boq_catalogue_edit(request, item_id):
     if request.method == 'POST':
         # Before binding: is_valid() writes the posted values onto `item`.
         before = catalogue_snapshot(item)
+        was = (item.category, item.is_active)
         form = HeadCatalogueItemForm(request.POST, instance=item)
         del form.fields['code']
         del form.fields['project_type']
@@ -9935,7 +9974,12 @@ def design_boq_catalogue_edit(request, item_id):
                                      f"Updated RESCO BOQ catalogue item '{item.code}'", before,
                                      action_code='design_boq_item_updated')
                 sync_module_group_membership(item, request.user.profile)
-            messages.success(request, f'Catalogue item "{item.code}" saved.')
+            text = f'Catalogue item "{item.code}" saved.'
+            # G8: a category change or a reactivation does not move the item between
+            # groups; if it leaves a gap, the message says so.
+            if item.category != was[0] or (item.is_active and not was[1]):
+                text = _group_gap_note(request, item, text)
+            messages.success(request, text)
             return redirect('design_boq_catalogue')
     else:
         form = HeadCatalogueItemForm(instance=item)
@@ -10014,7 +10058,11 @@ def design_boq_catalogue_toggle(request, item_id):
     log_catalogue_change(request.user.profile, item,
                          f"{state.capitalize()} RESCO BOQ catalogue item '{item.code}'",
                          before, action_code=f'design_boq_item_{state}')
-    messages.success(request, f'Catalogue item "{item.code}" {state}.')
+    text = f'Catalogue item "{item.code}" {state}.'
+    if item.is_active:
+        # DW-14E (G8): a reactivated item is not put back in a group; say if it is a gap.
+        text = _group_gap_note(request, item, text)
+    messages.success(request, text)
     return redirect('design_boq_catalogue')
 
 

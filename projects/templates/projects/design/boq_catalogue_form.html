@@ -48,6 +48,22 @@ grouped under. Neither is hidden — both are gone, so a crafted POST cannot set
       {% endif %}
 
       {% for field in form %}
+        {% if field.name == 'formula_group' %}
+        {# DW-14E (G7): Yes / No, nothing preselected; the script words it for the category. #}
+        <fieldset class="mb-3" data-group-field>
+          <legend class="form-label small fw-semibold mb-1" data-group-label>{{ field.label }} <span class="text-danger">*</span></legend>
+          {% for radio in field %}
+            <div class="form-check form-check-inline">
+              {{ radio.tag }}
+              <label class="form-check-label small" for="{{ radio.id_for_label }}">{{ radio.choice_label }}</label>
+            </div>
+          {% endfor %}
+          <div class="form-text small" data-group-help>{{ field.help_text }}</div>
+          {% for error in field.errors %}
+            <div class="text-danger small mt-1">{{ error }}</div>
+          {% endfor %}
+        </fieldset>
+        {% else %}
         <div class="mb-3"{% if field.name == 'is_module' or field.name == 'module_wp' %} data-module-field{% endif %}>
           <label for="{{ field.id_for_label }}" class="form-label small fw-semibold">
             {{ field.label }}{% if field.field.required %}
@@ -61,6 +77,7 @@ grouped under. Neither is hidden — both are gone, so a crafted POST cannot set
             <div class="text-danger small mt-1">{{ error }}</div>
           {% endfor %}
         </div>
+        {% endif %}
       {% endfor %}
 
       <div class="d-flex align-items-center gap-3 pt-1">
@@ -94,5 +111,35 @@ fields stay in the form either way; HeadCatalogueItemForm.clean() is the rule.
   sync();
 })();
 </script>
+
+{% if group_questions %}
+{{ group_questions|json_script:"fx-group-questions" }}
+{% comment %}
+DW-14E (G7): the group question shows only for a category that has one, worded for it.
+The text is set with textContent (never as HTML). A question that carries an error is
+never hidden. HeadCatalogueItemForm.clean() is the rule; this only shows it.
+{% endcomment %}
+<script>
+(function () {
+  var category = document.getElementById('id_category');
+  var box = document.querySelector('[data-group-field]');
+  var data = document.getElementById('fx-group-questions');
+  if (!category || !box || !data) { return; }
+  var questions = JSON.parse(data.textContent);
+  var label = box.querySelector('[data-group-label]');
+  var help = box.querySelector('[data-group-help]');
+  function sync() {
+    var q = questions[category.value.trim().toLowerCase()];
+    if (q) {
+      label.firstChild.textContent = q.label + ' ';
+      help.textContent = q.help;
+    }
+    box.hidden = !q && !box.querySelector('.text-danger');
+  }
+  category.addEventListener('input', sync);
+  sync();
+})();
+</script>
+{% endif %}
 
 {% endblock %}

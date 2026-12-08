@@ -396,11 +396,13 @@ class Group:
     name: str
     label: str
     members: list = field(default_factory=list)     # [(code, description)]
+    pk: int = 0                                     # DW-14E: the group page's address
 
 
 def read_groups():
     """{name: Group} with members, in two queries."""
-    groups = {g.name: Group(g.name, g.label) for g in BOQItemGroup.objects.order_by('name')}
+    groups = {g.name: Group(g.name, g.label, pk=g.pk)
+              for g in BOQItemGroup.objects.order_by('name')}
     for name, code, description in (BOQItemGroupMember.objects.order_by('group__name',
                                                                          'item__code')
                                     .values_list('group__name', 'item__code',
@@ -1004,7 +1006,30 @@ def history(key, descriptions, group_names):
             words = formula_words(entry, descriptions) if active else SWITCHED_OFF
         except fv.FormulaRefused:
             words = ''
-        out.append({'number': v.number, 'words': words, 'who': v.published_by_name,
+        out.append({'number': v.number, 'words': words, 'who': who_line(v),
                     'when': v.published_at, 'reason': v.reason,
                     'can_go_back': n > 0 and active})
     return out
+
+
+#: DW-14E (S2): how the history names who drafted and who published a version.
+STARTING_VERSION = 'Starting version'
+DRAFTED_AND_PUBLISHED = 'Drafted and published by {name}'
+DRAFTED_THEN_PUBLISHED = 'Drafted by {drafter} · Published by {publisher}'
+#: A starting version's reason begins with START_REASON's fixed words (start_versions()).
+_START_PREFIX = fv.START_REASON.split('{')[0]
+
+
+def who_line(version):
+    """S2: "Drafted by X · Published by Y", one name when the same person did both, and
+    "Starting version" for the v1 start_formula_versions made. Reads the stored names, so
+    the line survives a deleted profile. No query."""
+    if version.number == 1 and version.reason.startswith(_START_PREFIX):
+        return STARTING_VERSION
+    same = (version.drafted_by_id == version.published_by_id
+            if version.drafted_by_id and version.published_by_id
+            else version.drafted_by_name == version.published_by_name)
+    if same:
+        return DRAFTED_AND_PUBLISHED.format(name=version.published_by_name)
+    return DRAFTED_THEN_PUBLISHED.format(drafter=version.drafted_by_name,
+                                         publisher=version.published_by_name)

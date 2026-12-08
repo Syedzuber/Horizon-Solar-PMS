@@ -133,7 +133,15 @@ so none can sit on a Bootstrap d-flex element.
     <div class="card shadow-sm border-0 mt-3" data-fx="group-gaps">
       <div class="card-body py-2 small">
         <div class="fw-semibold mb-1">Catalogue items not in their group</div>
-        {% if group_gaps %}
+        {% if group_gap_rows %}
+          {# DW-14E (G6): live, each row links to its group's effect for the Head. #}
+          <ul class="mb-0 ps-3">
+            {% for code, description, category, group, url in group_gap_rows %}
+              <li>{{ code }} {{ description }} is a {{ category }} item but isn't in “{{ group }}”.
+                {% if url %}<a href="{{ url }}" class="btn btn-sm btn-outline-secondary py-0 ms-1" data-fx="add-to-group">Add to group</a>{% endif %}</li>
+            {% endfor %}
+          </ul>
+        {% elif group_gaps %}
           <ul class="mb-0 ps-3">
             {% for code, description, category, group in group_gaps %}
               <li>{{ code }} {{ description }} is a {{ category }} item but isn't in “{{ group }}”.</li>
@@ -142,6 +150,20 @@ so none can sit on a Bootstrap d-flex element.
         {% else %}
           <div class="text-muted">{{ all_in_group }}</div>
         {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if group_list %}
+    {# DW-14E (Q5): every formula group, read-only for design users; the Head changes them there. #}
+    <div class="card shadow-sm border-0 mt-3" data-fx="group-list">
+      <div class="card-body py-2 small">
+        <div class="fw-semibold mb-1">Formula groups</div>
+        <ul class="list-unstyled mb-0">
+          {% for g in group_list %}
+            <li><a href="{% url 'design_formula_group' pk=g.pk %}">{{ g.name }}</a> <span class="text-muted">({{ g.members|length }})</span></li>
+          {% endfor %}
+        </ul>
       </div>
     </div>
     {% endif %}

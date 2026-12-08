@@ -1271,8 +1271,25 @@ class HeadCatalogueItemForm(BOQItemMasterForm):
     class Meta(BOQItemMasterForm.Meta):
         fields = BOQItemMasterForm.Meta.fields + ['is_module', 'module_wp']
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, group_questions=None, **kwargs):
+        """`group_questions` (DW-14E, G7): {category in lower case: formula_groups.Question}
+        for a NEW item, once the editor is live; None (edit, or before go-live) adds no
+        question, so the form is as before. Passed in by the view rather than imported, so
+        this module needs nothing from the formula modules."""
         super().__init__(*args, **kwargs)
+        self.group_questions = group_questions
+        self.group_to_join = None      # set by clean(): the group a "Yes" joins
+        if group_questions is not None:
+            # Added after the shared __init__, so it is not stamped with form-control; the
+            # template draws it as two radio buttons.
+            self.fields['formula_group'] = forms.ChoiceField(
+                choices=[('yes', 'Yes'), ('no', 'No')], widget=forms.RadioSelect,
+                required=False, label='')
+            question = self._group_question((self.data.get('category') if self.is_bound
+                                             else self.initial.get('category')))
+            if question is not None:
+                self.fields['formula_group'].label = question.label
+                self.fields['formula_group'].help_text = question.help
         self.fields['is_module'].label = 'Module'
         self.fields['is_module'].help_text = (
             'A solar PV module, one item per wattage. Module items are entered in the BOQ '
@@ -1323,7 +1340,24 @@ class HeadCatalogueItemForm(BOQItemMasterForm):
                 if DesignSettings.current().default_module_wp == instance.module_wp:
                     self.add_error(None, MODULE_DEFAULT_LOCKED_MESSAGE.format(
                         wp=instance.module_wp))
+        # DW-14E (G7): a new Inverter, DCDB, ACDB, MMS or Earthing item must answer its group
+        # question, Yes or No, nothing preselected: an item that joins no group is how the
+        # two 60 kW ACDBs were missed (DW-16).
+        if self.group_questions is not None:
+            question = self._group_question(cleaned.get('category'))
+            answer = cleaned.get('formula_group')
+            if question is not None:
+                if answer not in ('yes', 'no'):
+                    self.add_error('formula_group', question.unanswered)
+                elif answer == 'yes':
+                    self.group_to_join = question.group
         return cleaned
+
+    def _group_question(self, category):
+        """The G7 question for a typed category, or None."""
+        if not self.group_questions:
+            return None
+        return self.group_questions.get((category or '').strip().lower())
 
 
 class DesignSettingsForm(forms.Form):

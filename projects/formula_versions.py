@@ -607,7 +607,7 @@ def _compare(proposal, boqs, sheets, ordered, preview=None):
     new_t = {r.target_id for r in proposed.rules}
     clamped = {r.target_id for r in proposed.rules if r.clamp_at_zero}
     codes = proposed.codes
-    edited = proposal.target.pk
+    edited = _edited_ids(proposal)
     failures, below = [], []
     for boq in boqs:
         sheet = sheets.get(boq.pk, [])
@@ -657,25 +657,35 @@ def _compare(proposal, boqs, sheets, ordered, preview=None):
             moved += 1
             if bucket == BUCKET_OPEN:
                 preview.changes.append(LineChange(boq.site, boq.status, code, before, later,
-                                                  _kind(before, later), target_id == edited))
+                                                  _kind(before, later), target_id in edited))
         if moved and bucket != BUCKET_OPEN:
             preview.later[bucket] = preview.later.get(bucket, 0) + 1
             preview.later_lines[bucket] = preview.later_lines.get(bucket, 0) + moved
     return failures, below
 
 
-def _failure_text(failures, below):
+def _edited_ids(proposal):
+    """The targets whose moved lines the effect calls the change's own (LineChange.edited);
+    every other moved line is a chain effect. A formula change edits its one target. DW-14E:
+    a group change edits every formula that reads the group, so its proposal carries
+    `edited_ids`. A proposal without that attribute is DW-14B's and is read as before."""
+    edited = getattr(proposal, 'edited_ids', None)
+    return set(edited) if edited is not None else {proposal.target.pk}
+
+
+def _failure_text(failures, below, nothing='Nothing was published.'):
     """The refusal for a change that would stop a BOQ from saving or go below 0, naming the
-    first site (Q8) and how many more."""
+    first site (Q8) and how many more. `nothing` is the closing sentence: DW-14E's group
+    change says "Nothing was changed."; the default keeps DW-14B's words exactly."""
     if failures:
         site, why = failures[0]
         more = f' (and {len(failures) - 1} more BOQs)' if len(failures) > 1 else ''
         return (f"This change would stop {site}'s BOQ from saving{more}: {why} "
-                f"Nothing was published.")
+                f"{nothing}")
     site, code, raw = below[0]
     more = f' (and {len(below) - 1} more)' if len(below) > 1 else ''
     return (f'{code} would work out below 0 on {site} ({_plain(raw.quantize(Decimal("0.0001")))})'
-            f'{more}. Nothing was published.')
+            f'{more}. {nothing}')
 
 
 def preview_version(version):
@@ -1491,7 +1501,7 @@ def publish_reviewed(user, version, *, reason, fingerprint, updated, confirmed_t
         if after is None or after.status != current.status:
             raise FormulaRefused(state_refusal(after, user) or exc.message) from exc
         raise
-    _notify_published(published, user.profile, fresh)
+    _notify_published(published, user.profile)
     return published, fresh
 
 
@@ -1538,9 +1548,11 @@ def _notify_drafter(version, actor, outcome, note):
         'version': f'{version.key} v{version.number}', 'note': note})
 
 
-def _notify_published(version, actor, preview):
+def _notify_published(version, actor):
     # Every active design user (the page's gate: role Design, the Head, his deputy); the
-    # Head himself is dropped as the actor. Totals only: no site and no site's figure.
+    # Head himself is dropped as the actor. No site and no site's figure.
+    # DW-14E (Zuber, 8 Dec, answer 4): no open-BOQ count either. The count was "would
+    # change" measured rule against rule, which overstates after a quick back-and-forth.
     people = (UserProfile.objects.filter(is_active=True, user__is_active=True)
               .filter(Q(role='Design') | Q(is_design_head=True)
                       | Q(deputy_for__is_design_head=True))
@@ -1549,8 +1561,7 @@ def _notify_published(version, actor, preview):
            link=reverse('design_formula_detail', kwargs={'code': version.target.code}),
            values={'head_name': _name(actor), 'formula': _formula_name(version.target),
                    'version': f'{version.key} v{version.number}',
-                   'new_words': _words_of(version.definition),
-                   'open_boqs': str(preview.changed_open_boqs)})
+                   'new_words': _words_of(version.definition)})
 
 
 def save_and_submit(user, *, target, definition, reason, version=None):

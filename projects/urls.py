@@ -189,6 +189,8 @@ urlpatterns = [
     # that copies a formula (switch off or on, go back). 'change/<pk>/' has two segments, so
     # '<str:code>/' never reads it; it is listed first all the same.
     path('design/formulas/change/<int:pk>/',            formula_page_views.design_formula_change, name='design_formula_change'),
+    # DW-14E-1: one formula group (read; the Design Head adds or removes a member).
+    path('design/formulas/groups/<int:pk>/',            formula_page_views.design_formula_group,  name='design_formula_group'),
     path('design/formulas/<str:code>/',                 formula_page_views.design_formula_detail, name='design_formula_detail'),
     path('design/formulas/<str:code>/start/',           formula_page_views.design_formula_start,  name='design_formula_start'),
     # DW-5 (M8): the Head's design settings (the default module wattage). Head only.

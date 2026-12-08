@@ -1378,3 +1378,10 @@ Incidental issues noticed during audits. Logged, not fixed. Each entry: file/lin
 - **The published message's count is DW-14B's "would change" figure, measured rule against rule (V9), not against the stored BOQ figures.** In the T8 rehearsal, going back from v2 to v1 said "(40 open BOQs)", but only the BOQ saved under v2 will actually change at its next save; the other 39 still hold v1's figures. The figure is right for a first change and overstates after a quick back-and-forth. Question for Zuber/Praveen; not changed here.
 - **The history names the publisher on every line, not the drafter** (DW-14C's format). After go-live every line reads "Praveen Kethunia"; who drafted a change shows only on the change page and in the activity log. Log only.
 - **A line that a published formula takes to 0 shows "Works out to 0, so the next save removes this line." and the save deletes it** (DW-14B/C behaviour, seen on JKDDA003 in the first T8 attempt). Expected; noted because the rehearsal hit it.
+
+## From DW-14E-1 — formula groups kept up to date by the Design Head (2026-12-08)
+
+- **A group change's reason is cut at 255 characters in the activity log**, as a publish's is: `log_activity()` (models.py:3654) cuts `action` to `ActivityLog.action`'s max_length with an ellipsis. The sentence before the reason uses about 90 of those. Log only.
+- **INC 2P's cross-check lists the 2P structures by item code**, so a structure added to "all structures" counts for Mark complete but INC 2P does not know it. The new-item question for MMS says so (answer 11). Log only.
+- **"lightning arresters" (OPX-175, OPX-176) feeds no formula.** Its group page says "No formula reads this group." and every change shows no BOQ effect. Answer 9 dropped its new-item question. Question for Praveen: keep the group or retire it.
+- **One sentence on the group page is not in the approved labels:** "Every active {category} item is already in this group.", shown in place of the add picker when nothing is left to add. Question for Zuber.

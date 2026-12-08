@@ -2132,15 +2132,13 @@ NOTIFICATION_EVENTS = _build_registry([
             Variable('version', 'The formula key and the new version number', 'R20 v2'),
             Variable('new_words', 'The published formula in words, or "switched off"',
                      '(all inverters + all DCDBs + all ACDBs) × 4, rounded up, at least 1'),
-            Variable('open_boqs', 'How many open BOQs change at their next save', '12'),
+            # DW-14E (Zuber, 8 Dec, answer 4): no open-BOQ count, as on the page.
         ),
         in_app_text=('{{ head_name }} published {{ formula }} as {{ version }}: '
-                     '{{ new_words }}. {{ open_boqs }} open BOQs change when they are next '
-                     'saved.'),
+                     '{{ new_words }}. Open BOQs change when they are next saved.'),
         default_subject='Formula published: {{ formula }} ({{ version }})',
         default_body=('{{ head_name }} published {{ formula }} as {{ version }}: '
-                      '{{ new_words }}.\n\n{{ open_boqs }} open BOQs change when they are '
-                      'next saved.'),
+                      '{{ new_words }}.\n\nOpen BOQs change when they are next saved.'),
         button_label='Open the formula',
         recipients_rule=('Every active design user (role Design, the Design Head and his '
                          'deputy), never the Head who published it.'),

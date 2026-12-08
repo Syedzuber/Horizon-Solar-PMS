@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% comment %}
+DW-14E-1 — one formula group (formula_page_views.design_formula_group). Design users read
+its members and the formulas that read it. The Design Head picks an item to add, or Remove
+on a member, and sees the effect first (G3): the formulas that read the group, the open
+BOQs each would move, the Mark complete gaps gained and lost, and DW-14C's effect card.
+He confirms with a reason; that POST is answered by a redirect, and a refusal comes back
+here with the sentence, a fresh effect and his reason as typed. Nothing is worked out on
+the plain page. No script on this page.
+{% endcomment %}
+
+{% block title %}Formula group: {{ group.name }} — SolarPMS{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+  <div>
+    <h5 class="mb-0">Formula group: {{ group.name }}</h5>
+    <div class="text-muted small" data-fx="readers">
+      {% if readers %}Used by: {% for r in readers %}{{ r.key|default:r.code }} · {{ r.summary }}{% if not forloop.last %}; {% endif %}{% endfor %}
+      {% else %}{{ no_formula }}{% endif %}
+    </div>
+  </div>
+  <a href="{% url 'design_formulas' %}" class="btn btn-sm btn-outline-secondary">All formulas</a>
+</div>
+
+{% if error %}<div class="alert alert-danger py-2 small" data-fx="action-error">{{ error }}</div>{% endif %}
+
+{% if item %}
+  {# ── The effect of one change (the Head only) ── #}
+  <div class="card shadow-sm border-0 mb-3" data-fx="group-effect"><div class="card-body small">
+    <h6 class="mb-2">{% if adding %}Add {{ item.code }} to “{{ group.name }}”{% else %}Remove {{ item.code }} from “{{ group.name }}”{% endif %}</h6>
+    <div class="text-muted mb-2">{{ item.description }}</div>
+    {% for p in problems %}<div class="alert alert-danger py-2 mb-2" data-fx="problem">{{ p }}</div>{% endfor %}
+    {% if not problems %}
+      <div class="mb-2">{{ no_boq_changes }}</div>
+      <ul class="ps-3 mb-2" data-fx="formula-rows">
+        {% for r in rows %}
+          <li>{{ r.key|default:r.code }} · {{ r.summary }}: {{ r.boqs }} open BOQ{{ r.boqs|pluralize }} change ({{ r.up }} up, {{ r.down }} down, {{ r.to_zero }} to 0, {{ r.added }} new line{{ r.added|pluralize }}); {{ r.overrides_kept }} override{{ r.overrides_kept|pluralize }} kept.</li>
+        {% empty %}
+          <li>{{ no_formula }}</li>
+        {% endfor %}
+      </ul>
+      <div data-fx="gap-moves">Mark complete: {{ gaps_gained }} open BOQ{{ gaps_gained|pluralize }} would gain a gap; {{ gaps_lost }} would lose one.</div>
+    {% endif %}
+  </div></div>
+
+  {% if effect %}{% include "projects/design/_formula_effect.html" %}{% endif %}
+
+  {% if not problems %}
+    <form method="post" class="card shadow-sm border-0 mb-3" data-fx="confirm-group-change"><div class="card-body small">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="{% if adding %}add{% else %}remove{% endif %}">
+      <input type="hidden" name="item" value="{{ item.code }}">
+      <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+      <label for="fx-reason" class="form-label fw-semibold">Reason</label>
+      <textarea id="fx-reason" name="reason" rows="2" class="form-control form-control-sm mb-2">{{ reason }}</textarea>
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-sm btn-brand" data-fx="confirm">{% if adding %}Add to group{% else %}Remove from group{% endif %}</button>
+        <a href="{% url 'design_formula_group' pk=group.pk %}" class="btn btn-sm btn-outline-secondary">Cancel</a>
+      </div>
+    </div></form>
+  {% else %}
+    <a href="{% url 'design_formula_group' pk=group.pk %}" class="btn btn-sm btn-outline-secondary mb-3">Cancel</a>
+  {% endif %}
+{% endif %}
+
+{# ── The members ── #}
+<div class="card shadow-sm border-0 mb-3"><div class="card-body small">
+  <h6 class="mb-2">{{ members|length }} item{{ members|length|pluralize }}</h6>
+  {% if head and modules %}<div class="text-muted mb-2" data-fx="modules-read-only">{{ modules_read_only }}</div>{% endif %}
+  <table class="table table-sm mb-0" data-fx="members">
+    <thead><tr><th>Code</th><th>Item</th><th>Category</th>{% if head and not modules %}<th></th>{% endif %}</tr></thead>
+    <tbody>
+      {% for m in members %}
+        <tr>
+          <td>{{ m.item.code }}</td>
+          <td>{{ m.item.description }}{% if not m.item.is_active %} <span class="badge text-bg-light border">Retired</span>{% endif %}</td>
+          <td>{{ m.item.category }}</td>
+          {% if head and not modules %}
+            <td class="text-end">{% if members|length > 1 %}<a href="?remove={{ m.item.code|urlencode }}" class="btn btn-sm btn-outline-danger py-0" data-fx="remove">Remove</a>{% endif %}</td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div></div>
+
+{% if head and not modules %}
+  <form method="get" class="card shadow-sm border-0 mb-4" data-fx="add-form"><div class="card-body small">
+    <label for="fx-add" class="form-label fw-semibold">Add an item</label>
+    {% if candidates %}
+      <div class="d-flex flex-wrap gap-2">
+        <select id="fx-add" name="add" class="form-select form-select-sm" style="max-width:32rem;">
+          {% for c in candidates %}<option value="{{ c.code }}">{{ c.code }} · {{ c.description|truncatechars:70 }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm btn-outline-secondary" data-fx="see-effect">See the effect</button>
+      </div>
+    {% else %}
+      <div class="text-muted">Every active {% for c in members|dictsort:"item.category" %}{% ifchanged c.item.category %}{{ c.item.category }} {% endifchanged %}{% endfor %}item is already in this group.</div>
+    {% endif %}
+  </div></form>
+{% endif %}
+{% endblock %}
