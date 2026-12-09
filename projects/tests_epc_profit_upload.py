@@ -460,6 +460,35 @@ class SkipTests(UploadBase):
         line = self.line(self.preview(data), self.a)
         self.assertEqual((line.status, line.reason), (upload.SKIP, upload.SKIP_BAD_VERSION))
 
+    def test_a_customer_renamed_on_the_screen_skips_only_its_row(self):
+        # Follow-up to 1b: a rename after the download makes the row stale, so it is
+        # skipped as changed in PMS; its old name does not block the whole file.
+        data = self.fill(self.download(), {self.a: {'cost': 150000},
+                                           self.b: {'cost': 250000},
+                                           self.c: {'cost': 200000}})
+        save_figures(self.fin2.user, project=self.b, values={},
+                     customer_name='Ekansh Kumar Jain')          # renamed on the screen
+        response = self.preview(data)
+        p = self.plan(response)
+        self.assertEqual(p.errors, [])
+        line = self.line(response, self.b)
+        self.assertEqual((line.status, line.reason), (upload.SKIP, upload.SKIP_CHANGED))
+        self.assertEqual((p.to_change, p.skipped), (2, 1))
+        self.assertEqual(self.apply(self.token(response)).status_code, 302)
+        self.assertEqual(EpcProfitRecord.objects.get(project=self.a).direct_cost,
+                         D('150000.00'))
+        self.assertEqual(EpcProfitRecord.objects.get(project=self.c).direct_cost,
+                         D('200000.00'))
+        b = EpcProfitRecord.objects.get(project=self.b)
+        self.assertEqual((b.customer_name, b.direct_cost), ('Ekansh Kumar Jain', None))
+
+    def test_a_current_row_with_another_name_is_still_an_error(self):
+        self.save(self.a, direct_cost='100000')
+        data = self.fill(self.download(), {self.a: {'cost': 150000, 'name': 'Someone'}})
+        self.assertPreviewErrors(self.preview(data), upload.NAME_MISMATCH)
+        self.assertEqual(EpcProfitRecord.objects.get(project=self.a).direct_cost,
+                         D('100000.00'))
+
     def test_only_skipped_rows_offer_no_apply(self):
         data = self.download()
         self.save(self.a, direct_cost='5')

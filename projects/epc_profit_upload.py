@@ -660,7 +660,8 @@ def plan(read, rows=None):
     to it in Python.
 
     Every row's cells are checked, skipped rows included (J7: any error blocks the whole
-    upload). Then, for a row without errors, in this order: no code -> "Not in PMS yet";
+    upload); the name check (1b) only on rows whose version is not stale. Then, for a row
+    without errors, in this order: no code -> "Not in PMS yet";
     confirmed, left out, or no longer open for filling -> skipped; figures equal to what
     PMS shows -> "No change", whatever the version (J6); a row version that is not the
     download's -> skipped; else a change."""
@@ -700,8 +701,14 @@ def plan(read, rows=None):
                 seen[code] = n
                 line.row = row
                 # 1b: the name is locked in the sheet; a different one means the row is
-                # not the one PMS wrote for this code.
-                if not _same_name(line.sheet_name, row.name):
+                # not the one PMS wrote for this code. Not asked of a stale row (Zuber,
+                # B2b follow-up): a customer renamed on the screen since the download has
+                # a new version, so the row is skipped as changed in PMS below, instead
+                # of its old name blocking the whole file. A row whose version is current,
+                # or unreadable (None), still gets the check.
+                version = item.get('version')
+                stale = version is not None and version != row.version
+                if not stale and not _same_name(line.sheet_name, row.name):
                     line.errors.append(f'Row {n}: {NAME_MISMATCH}')
         record = line.row.record if line.row is not None else None
         # Answer 4: Yes needs a direct cost after the upload: the sheet's, or one saved. A
