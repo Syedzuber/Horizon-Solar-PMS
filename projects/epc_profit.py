@@ -58,6 +58,10 @@ number of queries), record_for_screen() and history_for(). They write nothing.
 
 FIN-P-B3 adds profit_report(): the EPC revenue and expenses report's one calculation,
 which the report page, its Excel download and the tests all read. It writes nothing.
+
+FIN-P-B2b (the Excel upload, epc_profit_upload.py) adds only clean_figure(), the public
+name of the writer's own figure check, and save_figures(via=VIA_EXCEL_UPLOAD), which marks
+the history rows an upload writes (J13). The upload writes through save_figures alone.
 """
 import datetime
 from dataclasses import dataclass, field
@@ -143,6 +147,13 @@ NEW_VERSION = 'new'
 
 #: G9's refusal, word for word as ruled.
 STALE_MESSAGE = 'Someone changed this customer. Check the figures and try again.'
+
+#: FIN-P-B2b J13 (answer 6): the marker save_figures(via=…) stores in the `note` of every
+#: history row the Excel upload writes, so the history can say "from Excel upload" even
+#: where the source became `pms` or the row is the "All costs are in" tick. Only these
+#: values are accepted; '' means an ordinary save.
+VIA_EXCEL_UPLOAD = 'Excel upload'
+VIA_MARKERS = frozenset({'', VIA_EXCEL_UPLOAD})
 
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 _MICROSECOND = datetime.timedelta(microseconds=1)
@@ -417,6 +428,17 @@ def _clean_figure(name, value):
     return _clean_decimal(value, FIGURE_LABELS[name], MONEY_LIMIT)
 
 
+def clean_figure(name, value):
+    """FIN-P-B2b (answer 7): the writer's own check of one figure, for a caller that must
+    know before writing whether a value would be refused (the Excel upload's preview).
+    Returns the cleaned value (the 1st of the month, or a 2-place Decimal) or raises
+    EpcProfitRefused with the writer's own message. `value` must not be blank. No query.
+    Public so the upload never imports a private name; save_figures runs the same check."""
+    if name not in FIGURES:
+        raise EpcProfitRefused(f'Unknown figure: {name}.')
+    return _clean_figure(name, value)
+
+
 def _clean_name(name):
     name = (name or '').strip()
     if not name:
@@ -540,14 +562,17 @@ def _refuse_if_confirmed(record):
 class _History:
     """History rows collected during one write, saved once the record has a pk."""
 
-    def __init__(self, profile, now):
+    def __init__(self, profile, now, via=''):
         self.profile = profile
         self.now = now
+        self.via = via        # J13: VIA_EXCEL_UPLOAD on an upload's rows, else ''
         self.rows = []
 
     def add(self, action, field='', old='', new='', source='', note=''):
+        # J13: the rows a save writes (created, set, cleared) never carry a person's note,
+        # so the upload's marker goes in the same column without hiding one.
         self.rows.append(dict(action=action, field=field, old_value=_text(old),
-                              new_value=_text(new), source=source, note=note))
+                              new_value=_text(new), source=source, note=note or self.via))
 
     def save(self, record):
         for row in self.rows:
@@ -624,7 +649,7 @@ def _stamp(record, profile, now):
 
 def save_figures(user, *, project=None, record=None, values=None, clear=(),
                  source=EpcProfitRecord.SOURCE_TYPED, complete=None, customer_name=None,
-                 expected_version=None):
+                 expected_version=None, via=''):
     """Set, change or clear figures on a customer's record; returns the record.
 
     Pass `project` from the entry screen's live list: the first save creates the site's
@@ -633,11 +658,18 @@ def save_figures(user, *, project=None, record=None, values=None, clear=(),
     figures to empty (Finance only); `complete` True/False marks the direct cost; and
     `customer_name` renames (Finance only). `expected_version` is the version the
     caller's form was drawn with (G9; NEW_VERSION for a site with no record then), or
-    None to skip the check. Access: active Finance for everything; the site's own BD for
-    the order amount only.
+    None to skip the check. `via` (FIN-P-B2b J13) is VIA_EXCEL_UPLOAD when the Excel upload
+    saves, stored in the note of every history row this save writes. Access: active
+    Finance for everything; the site's own BD for the order amount only.
+
+    Inside a caller's transaction this runs as a savepoint and holds its row lock until
+    the caller commits; a refusal raises out of it, so the caller's whole transaction
+    rolls back unless the caller catches it (the upload does not).
     """
     if (project is None) == (record is None):
         raise EpcProfitRefused('Save against either a site or a customer record.')
+    if via not in VIA_MARKERS:
+        raise EpcProfitRefused('Unknown save marker.')
     request = _clean_request(values, clear, source, complete, customer_name)
     profile = user.profile
     # First check against what the caller holds; the same check runs again under the lock.
@@ -653,7 +685,7 @@ def save_figures(user, *, project=None, record=None, values=None, clear=(),
                 # G9: a form drawn for an existing record finds none (cannot happen while
                 # records are never deleted, but the check costs nothing).
                 _check_version(None, expected_version)
-                created = _create_for_project(user, profile, project.pk, request, now)
+                created = _create_for_project(user, profile, project.pk, request, now, via)
                 if created is not None:
                     return created
                 # Lost a race with another first save for the same site: carry on as an
@@ -663,10 +695,10 @@ def save_figures(user, *, project=None, record=None, values=None, clear=(),
         else:
             current = _lock_record(record.pk)
         _check_version(current, expected_version)
-        return _change(user, profile, current, request, now)
+        return _change(user, profile, current, request, now, via)
 
 
-def _create_for_project(user, profile, project_pk, request, now):
+def _create_for_project(user, profile, project_pk, request, now, via=''):
     """The first save for a site (F16). Returns the new record, or None when another
     save created the site's record first (the one-to-one refused this one)."""
     fresh = _fresh_project(project_pk)
@@ -686,7 +718,7 @@ def _create_for_project(user, profile, project_pk, request, now):
         created_by=profile, created_at=now,
     )
     _stamp(rec, profile, now)
-    history = _History(profile, now)
+    history = _History(profile, now, via)
     history.add(EpcProfitHistory.CREATED, new=rec.customer_name)
     if not _apply(rec, profile, request, prefill, history):
         raise EpcProfitRefused('There is nothing to save.')
@@ -702,14 +734,14 @@ def _create_for_project(user, profile, project_pk, request, now):
     return rec
 
 
-def _change(user, profile, rec, request, now):
+def _change(user, profile, rec, request, now, via=''):
     """A change to an existing, locked record. Its project may since have left scope;
     the record is still Finance's and stays editable (answer 7)."""
     _refuse_if_confirmed(rec)
     fresh = _fresh_project(rec.project_id)
     _check_request_allowed(user, fresh, request)
     prefill = prefill_for_projects([fresh]).get(fresh.pk) if fresh is not None else None
-    history = _History(profile, now)
+    history = _History(profile, now, via)
     if not _apply(rec, profile, request, prefill, history):
         return rec
     _stamp(rec, profile, now)

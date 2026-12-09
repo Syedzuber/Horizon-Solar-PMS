@@ -85,6 +85,13 @@ urlpatterns = [
     path('finance/epc/leave-out/',        views_epc_profit.epc_costs_leave_out, name='finance_epc_leave_out'),
     path('finance/epc/bring-back/',       views_epc_profit.epc_costs_bring_back, name='finance_epc_bring_back'),
     path('finance/epc/<int:pk>/history/', views_epc_profit.epc_costs_history, name='finance_epc_history'),
+    # FIN-P-B2b — the Excel upload of EPC costs: active Finance users only
+    # (user_can_enter_epc_profit), every other role 403. The page and the sheet are GET;
+    # the preview and Apply are POST. The file is never stored; no money in any URL.
+    path('finance/epc/upload/',           views_epc_profit.epc_upload_page, name='finance_epc_upload'),
+    path('finance/epc/upload/sheet/',     views_epc_profit.epc_upload_sheet, name='finance_epc_upload_sheet'),
+    path('finance/epc/upload/preview/',   views_epc_profit.epc_upload_preview, name='finance_epc_upload_preview'),
+    path('finance/epc/upload/apply/',     views_epc_profit.epc_upload_apply, name='finance_epc_upload_apply'),
     # FIN-P-B3 EPC revenue and expenses report and its Excel download — the Finance Head,
     # CEO and Admin only (permissions.user_can_view_epc_profit, F11); plain Finance,
     # System Admin and every other role 403. GET only, read only, same ?fy= period on both.

@@ -483,8 +483,8 @@ class ExcelTests(ReportBase):
         for column in (1, 4, 5, 6, 7, 8, 9, 10):
             self.assertEqual(ws.cell(row, column).data_type, 'n', column)
         self.assertEqual(ws.cell(row, 5).number_format, '#,##0;(#,##0)')
-        self.assertEqual(ws.cell(row, 8).number_format, '0.00%')
-        self.assertEqual(ws.cell(row, 10).number_format, '0.00%')
+        self.assertEqual(ws.cell(row, 8).number_format, '0.00%;(0.00%)')
+        self.assertEqual(ws.cell(row, 10).number_format, '0.00%;(0.00%)')
         losing = next(r for r in range(row, row + 5) if ws.cell(r, 2).value == 'Losing')
         self.assertEqual(ws.cell(losing, 5).number_format, '#,##0.00;(#,##0.00)')  # paise
         self.assertEqual(ws.cell(losing, 6).number_format, '#,##0;(#,##0)')

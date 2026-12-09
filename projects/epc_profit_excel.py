@@ -35,7 +35,8 @@ XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 MONEY_FORMAT = '#,##0;(#,##0)'
 MONEY_PAISE_FORMAT = '#,##0.00;(#,##0.00)'
 #: B3 answer 7: percentages are stored as fractions and shown with two decimals.
-PERCENT_FORMAT = '0.00%'
+#: FIN-P-B2b J14: a negative one in brackets, as the amounts are.
+PERCENT_FORMAT = '0.00%;(0.00%)'
 MONTH_FORMAT = 'mmm-yy'
 SIZE_FORMAT = '0'
 SIZE_PART_FORMAT = '0.00'

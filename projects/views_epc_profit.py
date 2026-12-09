@@ -37,10 +37,11 @@ from django.views.decorators.http import require_POST, require_safe
 
 from . import epc_profit
 from . import epc_profit_excel
+from . import epc_profit_upload as upload
 from .decorators import _forbidden, login_required
 from .epc_profit import (
-    CANCELLED_ONLY, FIGURE_LABELS, NEW_VERSION, TAB_ALL, TAB_CONFIRMED, TAB_FILL,
-    TAB_LABELS, TAB_LEFT, TAB_READY, EpcProfitRefused,
+    CANCELLED_ONLY, FIGURE_LABELS, MARGIN_CHECK_ABOVE, NEW_VERSION, TAB_ALL, TAB_CONFIRMED,
+    TAB_FILL, TAB_LABELS, TAB_LEFT, TAB_READY, VIA_EXCEL_UPLOAD, EpcProfitRefused,
 )
 from .models import EpcProfitHistory, Project
 from .money_format import format_rupees
@@ -637,27 +638,46 @@ def _snapshot(text):
     return f'PMS then held order amount {amount} and advance month {month}.'
 
 
+#: FIN-P-B2b J13: the history actions a save writes, the only ones that carry the upload's
+#: marker in their note (never a person's note).
+_SAVE_ACTIONS = (EpcProfitHistory.CREATED, EpcProfitHistory.SET, EpcProfitHistory.CLEARED)
+
+
+def from_upload(h):
+    """True when the Excel upload wrote this history row (J13, answer 6)."""
+    return h.action in _SAVE_ACTIONS and h.note == VIA_EXCEL_UPLOAD
+
+
 def history_line(h):
-    """One EpcProfitHistory row as a sentence (G10)."""
+    """One EpcProfitHistory row as a sentence (G10); an upload's rows say "from Excel
+    upload" (J13)."""
     label = FIGURE_LABELS.get(h.field, h.field.replace('_', ' '))
+    via = from_upload(h)
+    upload_tail = ' (from Excel upload)' if via else ''
     if h.action == EpcProfitHistory.CREATED:
-        return f'Started the record for {h.new_value}.'
+        return f'Started the record for {h.new_value}{upload_tail}.'
     if h.action == EpcProfitHistory.ADDED_BY_HAND:
         return f'Added {h.new_value} by hand.'
     if h.action == EpcProfitHistory.SET:
         if h.field == 'direct_cost_complete':
-            return ('Ticked “All costs are in”.' if h.new_value == 'yes'
-                    else 'Unticked “All costs are in”.')
+            return ((f'Ticked “All costs are in”{upload_tail}.' if h.new_value == 'yes'
+                     else f'Unticked “All costs are in”{upload_tail}.'))
         if h.field == 'customer_name':
             return f'Renamed the customer from “{h.old_value}” to “{h.new_value}”.'
         source = SOURCE_WORDS.get(h.source)
-        tail = f' ({source})' if source else ''
+        if via:
+            # "uploaded" and "from Excel upload" say the same thing; a figure equal to the
+            # PMS pre-fill keeps saying it is the PMS figure (F2).
+            tail = (' (from Excel upload)' if h.source == 'uploaded'
+                    else f' ({source}, from Excel upload)' if source else upload_tail)
+        else:
+            tail = f' ({source})' if source else ''
         if h.old_value == '':
             return f'Set the {label} to {_value(h.field, h.new_value)}{tail}.'
         return (f'Changed the {label} from {_value(h.field, h.old_value)} to '
                 f'{_value(h.field, h.new_value)}{tail}.')
     if h.action == EpcProfitHistory.CLEARED:
-        return f'Cleared the {label} (it was {_value(h.field, h.old_value)}).'
+        return f'Cleared the {label} (it was {_value(h.field, h.old_value)}){upload_tail}.'
     if h.action == EpcProfitHistory.CONFIRMED:
         return ' '.join(filter(None, ['Confirmed the figures.', _snapshot(h.new_value)]))
     if h.action == EpcProfitHistory.UNDONE:
@@ -698,8 +718,9 @@ def epc_costs_history(request, pk):
     if record is None:
         raise Http404
     tab, q = _params(request.GET)
+    # J13: the upload's marker is shown in the sentence, not as a person's note.
     lines = [{'at': timezone.localtime(h.at), 'who': _person(h.by), 'role': h.by_role,
-              'text': history_line(h), 'note': h.note}
+              'text': history_line(h), 'note': '' if from_upload(h) else h.note}
              for h in epc_profit.history_for(record)]
     return render(request, 'projects/epc_costs_history.html', {
         'record': record,
@@ -864,3 +885,198 @@ def epc_report_excel(request):
     response['Content-Disposition'] = (
         f'attachment; filename="{epc_profit_excel.file_name(report)}"')
     return response
+
+
+# ---------------------------------------------------------------------------
+# FIN-P-B2b — the Excel upload (/finance/epc/upload/)
+# ---------------------------------------------------------------------------
+#
+# Every rule is in epc_profit_upload (reading, planning, applying) and every write goes
+# through epc_profit.save_figures; this part only draws the page. The preview and Apply
+# both call upload.plan(), so they cannot disagree (J9). The file is never stored (J12):
+# Apply gets the preview's items back from a signed hidden field.
+
+UPLOAD_TEMPLATE = 'projects/epc_upload.html'
+
+_STATUS_PILL = {
+    upload.CHANGE: ('To change', 'ok'),
+    upload.SAME: ('No change', 'mut'),
+    upload.SKIP: ('Skipped', 'warn'),
+    upload.ERROR: ('Error', 'crit'),
+}
+
+
+def _figure_words(figure, value):
+    return FIGURE_TEXT[figure](value) or 'blank'
+
+
+def _upload_line(line):
+    """One planned row as the preview draws it (J8): old → new, profit and B2's warnings,
+    and 1c's flag. Formatting only; the plan decided everything."""
+    changes = [f'{FIGURE_LABELS[f][:1].upper()}{FIGURE_LABELS[f][1:]}: '
+               f'{_figure_words(f, old)} → {_figure_words(f, new)}'
+               for f, old, new in line.changes]
+    if line.tick is True:
+        changes.append('“All costs are in” will be ticked.')
+    elif line.tick is False:
+        changes.append('“All costs are in” will be unticked.')
+    if line.untick:
+        # J10, said out loud: the writer unticks it because the cost changed.
+        changes.append('“All costs are in” will be unticked: the direct cost changed and '
+                       'All Costs In is blank.')
+    profit = line.profit
+    warning = ''
+    if profit is not None and profit.check:
+        warning = ('A loss' if profit.amount < 0
+                   else f'Margin above {MARGIN_CHECK_ABOVE:.0f}%')
+    pms = []
+    if line.flagged and line.row is not None and line.row.prefill is not None:
+        prefill = line.row.prefill
+        if prefill.order_amount is not None:
+            pms.append(f'order amount {money(prefill.order_amount)}')
+        if prefill.sold_size_kw is not None:
+            pms.append(f'size {kw_text(prefill.sold_size_kw)}')
+    label, tone = _STATUS_PILL[line.status]
+    return {
+        'n': line.n,
+        'name': line.name,
+        'code': line.code,
+        'status': line.status,
+        'pill': label,
+        'tone': tone,
+        'reason': line.reason,
+        'errors': line.errors,
+        'changes': changes,
+        'profit': ({'amount': money(profit.amount), 'margin': percent(profit.margin),
+                    'loss': profit.amount < 0} if profit is not None else None),
+        'warning': warning,
+        'flagged': line.flagged,
+        'pms': ', '.join(pms),
+    }
+
+
+def _upload_page(request, *, file_error='', notice='', read=None, the_plan=None,
+                 tick_error=False):
+    """Draw the upload page: the three steps, and the preview when there is a plan."""
+    context = {
+        'stage': 'upload',
+        'file_error': file_error,
+        'notice': notice,
+        'max_mb': upload.MAX_BYTES // 1024 // 1024,
+        'max_rows': upload.MAX_ROWS,
+        'flag_text': upload.FLAG_TEXT,
+    }
+    if the_plan is not None:
+        lines = [_upload_line(line) for line in the_plan.lines]
+        context.update({
+            'stage': 'preview',
+            'plan': the_plan,
+            'errors': the_plan.errors,
+            'lines': [ln for ln in lines if ln['status'] != upload.SAME],
+            'same_lines': [ln for ln in lines if ln['status'] == upload.SAME],
+            'token': (upload.sign_preview(request.user, read, the_plan)
+                      if the_plan.can_apply else ''),
+            'tick_error': tick_error,
+        })
+    return render(request, UPLOAD_TEMPLATE, context)
+
+
+@login_required
+@never_cache
+@require_safe
+def epc_upload_page(request):
+    """
+    The Excel upload page (FIN-P-B2b J1): download the sheet, upload it, check the preview
+    and apply it. Opening it writes nothing.
+    Access: active Finance users (permissions.user_can_enter_epc_profit); everyone else
+    gets the 403 page. GET only; the preview and Apply are the POST views below.
+    """
+    # F11 / F4: uploading counts as entering, which is Finance's; the Finance Head is one
+    # of them. Every other role gets the same 403 the EPC costs screen gives.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    return _upload_page(request)
+
+
+@login_required
+@never_cache
+@require_safe
+def epc_upload_sheet(request):
+    """
+    Download the sheet to fill (J2, J3): every customer in To fill and Ready to confirm,
+    in the screen's order, with saved figures or the PMS pre-fill. Writes nothing.
+    Access: active Finance users (user_can_enter_epc_profit); everyone else gets the 403
+    page. GET only.
+    """
+    # F11: the sheet carries costs and order amounts; Finance only, as the screen.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    response = HttpResponse(upload.sheet_bytes(), content_type=upload.XLSX_TYPE)
+    # Fixed words and a date only, never user text, so the header cannot break.
+    response['Content-Disposition'] = f'attachment; filename="{upload.file_name()}"'
+    return response
+
+
+@login_required
+@never_cache
+@require_POST
+def epc_upload_preview(request):
+    """
+    Read an uploaded sheet and show what it would change (J7, J8). Writes nothing and
+    stores nothing: the file is read in memory and dropped (J12).
+    Access: active Finance users (user_can_enter_epc_profit); everyone else gets the 403
+    page. POST only, with CSRF.
+    """
+    # F11 / F4: the preview shows costs and leads to a write; Finance only.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    uploaded = request.FILES.get('file')
+    if uploaded is None:
+        return _upload_page(request, file_error='Choose the filled sheet to upload.')
+    try:
+        read = upload.read_sheet(uploaded)
+    except upload.SheetRefused as exc:
+        return _upload_page(request, file_error=str(exc))
+    return _upload_page(request, read=read, the_plan=upload.plan(read))
+
+
+@login_required
+@never_cache
+@require_POST
+def epc_upload_apply(request):
+    """
+    Apply the previewed sheet (J9): the plan is worked out again; if it differs from the
+    preview nothing is written and a fresh preview is shown; otherwise every change is
+    saved in one transaction, all or nothing, with source "uploaded". Flagged rows need
+    the tick (1d), checked here. Afterwards the EPC costs screen, where the Finance Head
+    confirms (F4).
+    Access: active Finance users (user_can_enter_epc_profit); everyone else gets the 403
+    page. The writer checks again for every row. POST only, with CSRF.
+    """
+    # F11 / F4: uploading counts as entering, which is Finance's.
+    if not user_can_enter_epc_profit(request.user):
+        return _forbidden(request)
+    try:
+        read, fingerprint = upload.unsign_preview(request.user, request.POST.get('preview'))
+    except upload.PreviewRefused as exc:
+        return _upload_page(request, file_error=str(exc))
+    try:
+        done = upload.apply_upload(request.user, read, fingerprint,
+                                   checked=request.POST.get('checked') == 'on')
+    except upload.PlanChanged as exc:
+        return _upload_page(request, read=read, the_plan=exc.plan, notice=(
+            'Nothing was saved: PMS changed since the preview. Check this fresh preview '
+            'and apply again.'))
+    except upload.TickNeeded as exc:
+        return _upload_page(request, read=read, the_plan=exc.plan, tick_error=True,
+                            notice='Nothing was saved. ' + str(exc))
+    except EpcProfitRefused as exc:
+        # The writer refused a row under its lock: the whole upload rolled back. A fresh
+        # plan shows why (usually a row changed between this plan and its save).
+        return _upload_page(request, read=read, the_plan=upload.plan(read), notice=(
+            f'Nothing was saved: {exc} Check this fresh preview and apply again.'))
+    messages.success(request, (
+        f'Excel upload applied: {_plural(done.to_change, "customer", "customers")} changed, '
+        f'{done.no_change} with no change, {done.skipped} skipped. The Finance Head still '
+        f'confirms them here.'))
+    return redirect(page_url(TAB_FILL))

@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Upload EPC costs from Excel — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}FIN-P-B2b — the Excel upload of EPC costs (views_epc_profit.epc_upload_*). Three steps:
+   download the sheet, upload it, check the preview and apply it (J1). Every figure and status
+   here is epc_profit_upload.plan()'s; the page only draws it. No script: the tick (1d) is a
+   plain checkbox the server checks. The EPC costs screen's stylesheets (sd_base + sd_queue).{% endcomment %}
+<link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
+<link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
+<style>
+  .sd .head { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+  .sd .pill { font-size: 11.5px; padding: 2px 7px; border-radius: 99px; white-space: nowrap; font-weight: 500; display: inline-block; }
+  .sd .steps { list-style: none; padding: 0; margin: 0 0 16px; display: flex; flex-direction: column; gap: 10px; max-width: 760px; }
+  .sd .steps li, .sd .box { background: var(--sd-surface); border: 1px solid var(--sd-line); border-radius: 10px; padding: 12px 14px; }
+  .sd .steps b { display: block; margin-bottom: 4px; }
+  .sd .steps p { margin: 0 0 8px; font-size: 13.5px; color: var(--sd-muted); }
+  .sd .upform { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .sd .upform input[type=file] { max-width: 100%; font-size: 13px; }
+  .sd .alertbox { border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; font-size: 13.5px; max-width: 760px; }
+  .sd .alertbox.crit { background: var(--sd-crit-bg); color: var(--sd-crit); }
+  .sd .alertbox.warn { background: var(--sd-warn-bg); color: var(--sd-warn); }
+  .sd .alertbox ul { margin: 6px 0 0; padding-left: 18px; }
+  .sd .totals { display: flex; gap: 8px 16px; flex-wrap: wrap; font-size: 14px; margin: 0 0 12px; }
+  .sd .totals b { font-variant-numeric: tabular-nums; }
+  .sd .applyform { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; margin: 0 0 14px; max-width: 760px; }
+  .sd .applyform .chk { display: flex; gap: 8px; align-items: flex-start; font-weight: 500; font-size: 14px; }
+  .sd .applyform .chk input { width: 18px; height: 18px; margin-top: 2px; flex: none; }
+  .sd .plines { display: flex; flex-direction: column; gap: 8px; max-width: 900px; }
+  .sd .pline { background: var(--sd-surface); border: 1px solid var(--sd-line); border-radius: 10px; padding: 10px 14px; font-size: 13.5px; }
+  .sd .pline.flag { box-shadow: inset 4px 0 0 var(--sd-warn); }
+  .sd .pline.err { box-shadow: inset 4px 0 0 var(--sd-crit); }
+  .sd .pline .top { display: flex; gap: 6px 10px; flex-wrap: wrap; align-items: baseline; }
+  .sd .pline .who { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .sd .pline .meta { font-size: 12px; color: var(--sd-muted); }
+  .sd .pline ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+  .sd .pline .why { color: var(--sd-muted); margin-top: 4px; }
+  .sd .pline .flagtext { color: var(--sd-warn); font-weight: 500; margin-top: 4px; }
+  .sd .pline .errtext { color: var(--sd-crit); }
+  .sd .pline .profit { margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .sd .loss { color: var(--sd-crit); }
+  .sd details.same { margin-top: 12px; max-width: 900px; }
+  .sd details.same summary { cursor: pointer; font-weight: 500; margin-bottom: 8px; }
+  .sd h2 { font-size: 1.05rem; margin: 18px 0 8px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="sd" id="epc-upload">
+  <div class="head">
+    <div>
+      <div class="eyebrow">Finance · Residential</div>
+      <h1>Upload EPC costs from Excel</h1>
+      <p class="sub">Fill month, size, order amount and direct cost in Excel. All amounts include GST. The Finance Head still confirms every customer on EPC costs.</p>
+    </div>
+    <div class="wbtns"><a class="wbtn" href="{% url 'finance_epc' %}" data-back>← EPC costs</a></div>
+  </div>
+
+  {% if file_error %}<div class="alertbox crit" role="alert" data-file-error>{{ file_error }}</div>{% endif %}
+  {% if notice %}<div class="alertbox warn" role="status" data-notice>{{ notice }}</div>{% endif %}
+
+  {% if stage == 'preview' %}
+    <p class="totals" data-totals><span><b data-count="change">{{ plan.to_change }}</b> to change</span><span><b data-count="same">{{ plan.no_change }}</b> no change</span><span><b data-count="skip">{{ plan.skipped }}</b> skipped</span><span><b data-count="error">{{ errors|length }}</b> error{{ errors|length|pluralize }}</span></p>
+
+    {% if errors %}
+      <div class="alertbox crit" role="alert" data-errors>
+        <b>Nothing can be applied until every error is fixed.</b> Fix them in the sheet and upload it again.
+        <ul>{% for e in errors %}<li data-error>{{ e }}</li>{% endfor %}</ul>
+      </div>
+    {% elif not plan.to_change %}
+      <div class="alertbox warn" role="status" data-nothing>This file changes nothing. Nothing will be saved.</div>
+    {% endif %}
+
+    {% if plan.can_apply %}
+      <form method="post" action="{% url 'finance_epc_upload_apply' %}" class="applyform" data-apply-form>
+        {% csrf_token %}
+        <input type="hidden" name="preview" value="{{ token }}">
+        {% if plan.flagged %}
+          <label class="chk{% if tick_error %} loss{% endif %}"><input type="checkbox" name="checked" data-tick> I have checked the {{ plan.flagged }} customer{{ plan.flagged|pluralize }} marked above.</label>
+        {% endif %}
+        <button type="submit" class="btn btn-sm btn-brand" data-apply>Apply {{ plan.to_change }} change{{ plan.to_change|pluralize }}</button>
+      </form>
+    {% endif %}
+
+    <div class="plines" data-lines>
+      {% for l in lines %}
+        <div class="pline{% if l.flagged %} flag{% endif %}{% if l.status == 'error' %} err{% endif %}" data-line="{{ l.n }}" data-status="{{ l.status }}"{% if l.flagged %} data-flagged{% endif %}>
+          <div class="top"><span class="pill {{ l.tone }}">{{ l.pill }}</span><span class="who">{{ l.name|default:"(no name)" }}</span><span class="meta">{% if l.code %}{{ l.code }} · {% endif %}row {{ l.n }}</span></div>
+          {% if l.flagged %}<div class="flagtext" data-flag>{{ flag_text }}{% if l.pms %} PMS has {{ l.pms }}.{% endif %}</div>{% endif %}
+          {% if l.errors %}<ul>{% for e in l.errors %}<li class="errtext">{{ e }}</li>{% endfor %}</ul>{% endif %}
+          {% if l.reason %}<div class="why" data-reason>{{ l.reason }}</div>{% endif %}
+          {% if l.changes %}<ul data-changes>{% for c in l.changes %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
+          {% if l.profit %}<div class="profit">Profit <span class="{% if l.profit.loss %}loss{% endif %}">{{ l.profit.amount }} · {{ l.profit.margin }}</span>{% if l.warning %} <span class="pill warn" data-warning>{{ l.warning }}</span>{% endif %}</div>{% endif %}
+        </div>
+      {% endfor %}
+    </div>
+
+    {% if same_lines %}
+      <details class="same" data-same>
+        <summary>{{ same_lines|length }} customer{{ same_lines|length|pluralize }} with no change</summary>
+        <div class="plines">
+          {% for l in same_lines %}<div class="pline" data-line="{{ l.n }}" data-status="same"><div class="top"><span class="pill mut">No change</span><span class="who">{{ l.name }}</span><span class="meta">{{ l.code }} · row {{ l.n }}</span></div></div>{% endfor %}
+        </div>
+      </details>
+    {% endif %}
+
+    <h2>Upload a different file</h2>
+  {% else %}
+    <ol class="steps">
+      <li><b>1. Download the sheet</b>
+        <p>Every customer in To fill and Ready to confirm, with what PMS holds now. Code, customer name and row version are grey and locked.</p>
+        <a class="wbtn" href="{% url 'finance_epc_upload_sheet' %}" data-download>Download the sheet</a></li>
+      <li><b>2. Fill it in Excel</b>
+        <p>Choose the month from the list. Match costs customer by customer; do not paste a whole block from another sheet. A blank cell changes nothing.</p></li>
+      <li><b>3. Upload it and check the preview</b>
+        <p>Nothing is saved until you press Apply. The file is not kept. Up to {{ max_mb }} MB and {{ max_rows }} customers, .xlsx only.</p></li>
+    </ol>
+  {% endif %}
+
+  <form method="post" action="{% url 'finance_epc_upload_preview' %}" enctype="multipart/form-data" class="upform" data-upload-form>
+    {% csrf_token %}
+    <input type="file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required aria-label="Filled sheet">
+    <button type="submit" class="btn btn-sm btn-brand" data-preview>Upload and preview</button>
+  </form>
+</div>
+{% endblock %}
