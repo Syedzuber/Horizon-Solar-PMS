@@ -5,7 +5,7 @@
 {% block extra_head %}
 {% comment %}FIN-P-B3 — the EPC revenue and expenses report (views_epc_profit.epc_report_page).
    Read only: no form posts, no Alpine, no script. The Site Dashboard stack (sd_base.css +
-   sd_queue.css) and Finance's ten columns. H10: on a phone the table scrolls inside its own
+   sd_queue.css) and Finance's ten columns, plus FIN-P-B4's Lot margin % (page only). H10: on a phone the table scrolls inside its own
    box and the S. No. and customer columns stay fixed. H6: a loss is in brackets AND red,
    never colour alone. Every figure is views_epc_profit's text of epc_profit.profit_report(),
    the result the Excel download writes too.{% endcomment %}
@@ -22,7 +22,7 @@
   .sd .loss { color: var(--sd-crit); }
   .sd .meta { font-size: 12.5px; color: var(--sd-muted); margin: 6px 0 0; }
   .sd .tbox { overflow-x: auto; border: 1px solid var(--sd-line); border-radius: 10px; background: var(--sd-surface); }
-  .sd table.epc { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 900px; font-size: 13px; }
+  .sd table.epc { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 1000px; font-size: 13px; }
   .sd table.epc th, .sd table.epc td { padding: 7px 10px; border-bottom: 1px solid var(--sd-line); vertical-align: top; background: var(--sd-surface); }
   .sd table.epc th { font-size: 11.5px; font-weight: 600; color: var(--sd-muted); text-align: left; background: var(--sd-surface-2); }
   .sd table.epc .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -79,14 +79,15 @@
           <td class="r">{{ l.direct_cost }}</td>
           <td class="r{% if l.loss %} loss{% endif %}" data-profit>{{ l.profit }}</td>
           <td class="r{% if l.loss %} loss{% endif %}" data-margin>{{ l.margin }}</td>
-          <td class="r" data-lot>{% if l.lot_first %}{{ l.lot_count }}{% endif %}</td>
+          <td class="r" data-lot>{{ l.lot_label }}</td>
+          <td class="r{% if l.lot_loss %} loss{% endif %}" data-lot-average>{{ l.lot_average }}</td>
           <td class="r{% if l.lot_loss %} loss{% endif %}" data-lot-margin>{{ l.lot_margin }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  <p class="meta">Grouped by sold size, smallest first. Lot of and Average Margin are on each size's first row: the lot's total profit ÷ its total order amount.</p>
+  <p class="meta">Grouped into three lots by sold size: below 4 kW, 4 to 6 kW, above 6 kW. Each lot's figures are on its last row: Average Margin is the lot's profit per customer; Lot margin % is the lot's profit ÷ its order amount.</p>
   {% else %}
   <div class="empty" data-empty>No confirmed customers in this period</div>
   {% endif %}

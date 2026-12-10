@@ -8,9 +8,12 @@ written by openpyxl carry no stored result, so phone and email previews, which d
 recalculate, would show them blank.
 
 LAYOUT (H8): the title, Finance's ten column headings, one row per customer, one total
-row, then the notes (period, GST-inclusive, confirmed rows only, the date made). One
+row and FIN-P-B4's "Avg gross margin per kW" line (K5, as Finance's sheet closes), then
+the notes (period, GST-inclusive, confirmed rows only, the date made). One
 sheet, landscape, one page wide. Months are real dates shown as May-26; amounts and sizes
 are numbers; percentages are fractions shown with two decimals (0.0296 shows 2.96%).
+Lot of is text ('3 kW (17 No.)') and Average Margin is whole rupees, both on each lot's
+last row (B4 K1, K2).
 
 TEXT IS ALWAYS TEXT (H9): every string cell is written as a string, so a customer name
 that starts with = + - or @ can never become a formula.
@@ -48,7 +51,10 @@ FIRST_LINE_ROW = 4
 
 NO_LINES_TEXT = 'No confirmed customers in this period'
 
-_WIDTHS = (7, 30, 9, 10, 16, 14, 14, 11, 8, 11)
+#: B4 K5: Finance's closing line, under the total row; the figure sits in Profit/(Loss).
+PER_KW_TEXT = 'Avg gross margin per kW'
+
+_WIDTHS = (7, 30, 9, 10, 16, 14, 14, 11, 14, 12)
 _HEAD_FILL = PatternFill('solid', fgColor='E8F1EC')
 _THIN = Side(style='thin', color='B7C4BC')
 _RULE = Border(top=_THIN, bottom=_THIN)
@@ -129,11 +135,12 @@ def build_workbook(report):
         _number(ws, row, 6, line.direct_cost, _money_format(line.direct_cost))
         _number(ws, row, 7, line.profit.amount, _money_format(line.profit.amount))
         _number(ws, row, 8, fraction(line.profit.margin), PERCENT_FORMAT)
-        # F10: lot count and average margin on the lot's first row only; the other rows
-        # of the lot leave both cells empty, as Finance's sheet does.
-        if line.lot_count is not None:
-            _number(ws, row, 9, line.lot_count, COUNT_FORMAT)
-            _number(ws, row, 10, fraction(line.lot_margin), PERCENT_FORMAT)
+        # B4 K1 / K2: the lot's label and Average Margin (rupees per customer) on the
+        # lot's last row only; the other rows leave both cells empty, as Finance's sheet
+        # does. The Lot margin % is the page's alone.
+        if line.lot_label is not None:
+            _text(ws, row, 9, line.lot_label)
+            _number(ws, row, 10, line.lot_average, _money_format(line.lot_average))
         row += 1
 
     if report.lines:
@@ -153,6 +160,11 @@ def build_workbook(report):
                 border=_RULE)
         _number(ws, row, 8, fraction(t.profit.margin), PERCENT_FORMAT, font=bold,
                 border=_RULE)
+        row += 1
+        # B4 K5: total profit ÷ total kW, whole rupees, under Profit/(Loss) as in
+        # Finance's sheet.
+        _text(ws, row, 2, PER_KW_TEXT, font=bold)
+        _number(ws, row, 7, t.profit_per_kw, _money_format(t.profit_per_kw), font=bold)
     else:
         # H7's wording; no total row of zeros.
         _text(ws, row, 2, NO_LINES_TEXT, font=Font(italic=True))

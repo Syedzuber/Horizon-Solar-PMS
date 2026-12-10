@@ -797,10 +797,13 @@ def _report_line(line):
         'profit': bracket_money(line.profit.amount),
         'margin': bracket_percent(line.profit.margin),
         'loss': line.is_loss,
-        'lot_count': line.lot_count,
+        # FIN-P-B4 K1 / K2: the lot's figures, on its last line only ('' elsewhere).
+        'lot_label': line.lot_label or '',
+        'lot_average': (bracket_money(line.lot_average)
+                        if line.lot_average is not None else ''),
         'lot_margin': bracket_percent(line.lot_margin) if line.lot_margin is not None else '',
-        'lot_loss': line.lot_margin is not None and line.lot_margin < 0,
-        'lot_first': line.lot_count is not None,
+        'lot_loss': line.lot_average is not None and line.lot_average < 0,
+        'lot_first': line.band_first,
         'pms_changed': bool(line.pms_changes),
         'pms_change_text': _change_text(line.pms_changes),
         'project_deleted': line.project_deleted,
@@ -808,7 +811,8 @@ def _report_line(line):
 
 
 def _report_tiles(report):
-    """H3: customers, order amount, direct cost, profit and margin, over the lines."""
+    """H3: customers, order amount, direct cost, profit and margin, over the lines; and
+    FIN-P-B4 K5's profit per kW (whole rupees)."""
     t = report.totals
     return [
         {'key': 'customers', 'label': 'Customers', 'value': str(t.customers), 'loss': False},
@@ -818,7 +822,14 @@ def _report_tiles(report):
          'loss': t.profit.amount < 0},
         {'key': 'margin', 'label': 'Margin', 'value': bracket_percent(t.profit.margin),
          'loss': t.profit.margin < 0},
+        {'key': 'per_kw', 'label': 'Profit per kW', 'value': bracket_money(t.profit_per_kw),
+         'loss': t.profit_per_kw < 0},
     ]
+
+
+#: FIN-P-B4 K2: the page shows Finance's ten columns and, beside Average Margin, the lot's
+#: margin per cent. The Excel keeps Finance's ten only.
+REPORT_PAGE_COLUMNS = epc_profit.REPORT_COLUMNS + ('Lot margin %',)
 
 
 def report_query(period):
@@ -832,8 +843,9 @@ def report_query(period):
 def epc_report_page(request):
     """
     The EPC revenue and expenses report (FIN-P-B3): confirmed Residential customers in
-    Finance's Excel layout, grouped by sold size into lots, for a financial year or all
-    years (?fy=), with totals above and who is not ready yet below. Opening it writes
+    Finance's Excel layout, grouped into size-band lots (FIN-P-B4), for all years (the
+    default) or one financial year (?fy=), with totals above and who is not ready yet
+    below. Opening it writes
     nothing. Access: the Finance Head, CEO and Admin (permissions.user_can_view_epc_profit,
     F11); everyone else gets the 403 page. GET only.
     """
@@ -846,7 +858,7 @@ def epc_report_page(request):
     report = epc_profit.profit_report(request.GET.get('fy'))
     return render(request, 'projects/epc_report.html', {
         'report': report,
-        'columns': epc_profit.REPORT_COLUMNS,
+        'columns': REPORT_PAGE_COLUMNS,
         'periods': [{'value': v, 'label': label, 'active': v == report.period,
                      'href': report_query(v)} for v, label in report.periods],
         'lines': [_report_line(line) for line in report.lines],
@@ -913,8 +925,10 @@ def _figure_words(figure, value):
 def _upload_line(line):
     """One planned row as the preview draws it (J8): old → new, profit and B2's warnings,
     and 1c's flag. Formatting only; the plan decided everything."""
+    # FIN-P-B4 K6: an amount the plan rounded to paise says so on its own change line.
     changes = [f'{FIGURE_LABELS[f][:1].upper()}{FIGURE_LABELS[f][1:]}: '
                f'{_figure_words(f, old)} → {_figure_words(f, new)}'
+               + (f' ({upload.ROUNDED_TEXT})' if f in line.rounded else '')
                for f, old, new in line.changes]
     if line.tick is True:
         changes.append('“All costs are in” will be ticked.')

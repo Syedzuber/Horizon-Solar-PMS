@@ -62,6 +62,10 @@ which the report page, its Excel download and the tests all read. It writes noth
 FIN-P-B2b (the Excel upload, epc_profit_upload.py) adds only clean_figure(), the public
 name of the writer's own figure check, and save_figures(via=VIA_EXCEL_UPLOAD), which marks
 the history rows an upload writes (J13). The upload writes through save_figures alone.
+
+FIN-P-B4 makes profit_report() match Finance's own sheet: lots are three size bands
+(LOT_BAND_LIMITS), Average Margin is the lot's profit per customer in whole rupees, the
+default period is All, and the totals carry profit per kW. The writer is unchanged.
 """
 import datetime
 from dataclasses import dataclass, field
@@ -1251,8 +1255,23 @@ def history_for(record):
 # change to H8): formulas openpyxl writes have no stored result and show blank in phone
 # and email previews.
 
-#: F14: the period switch's value for every year at once.
+#: F14: the period switch's value for every year at once. FIN-P-B4 K4: also the default,
+#: and what an unknown value falls back to (answer 1): Finance's sheet is all-time.
 PERIOD_ALL = 'all'
+
+#: FIN-P-B4 K1: the lots are size bands on the confirmed sold size, and these two limits
+#: are the only place the bands are defined: below the first is the small band, from the
+#: first to the second (both included) the middle band, above the second the large band.
+#: 3.10 is in the small band, 4 and 6 in the middle one, 6.60 in the large one.
+LOT_BAND_LIMITS = (Decimal('4'), Decimal('6'))
+
+#: K1 / answer 4: the bands' names as Finance's sheet writes them (plain hyphen), in band
+#: order. Finance's names, not a restatement of the limits above: "3 kW" is the small band
+#: whatever sizes it holds.
+LOT_BAND_LABELS = ('3 kW', '4-6 kW', '>6 kW')
+
+#: Answer 3: Average Margin and profit per kW are averages, shown in whole rupees.
+RUPEE = Decimal('1')
 
 #: F14: the financial year runs April to March.
 FY_START_MONTH = 4
@@ -1276,6 +1295,27 @@ def fy_label(year):
     return f'FY {year}-{(year + 1) % 100:02d}'
 
 
+def lot_band(size):
+    """K1: the band a sold size falls in, 0 (below 4 kW), 1 (4 to 6 kW, both included) or
+    2 (above 6 kW), from LOT_BAND_LIMITS. No query."""
+    low, high = LOT_BAND_LIMITS
+    if size < low:
+        return 0
+    if size <= high:
+        return 1
+    return 2
+
+
+def lot_label(band, count):
+    """K1: '3 kW (17 No.)', as Finance's Lot of column writes it."""
+    return f'{LOT_BAND_LABELS[band]} ({count} No.)'
+
+
+def whole_rupees(value):
+    """Answer 3: an average to the whole rupee, half up (a loss rounds away from zero)."""
+    return value.quantize(RUPEE, rounding=ROUND_HALF_UP)
+
+
 @dataclass(frozen=True)
 class ReportLine:
     """One customer in the report. Every figure is the record's own, confirmed one (F5)."""
@@ -1283,12 +1323,17 @@ class ReportLine:
     record: object            # the confirmed EpcProfitRecord
     name: str                 # Finance's customer name, as saved
     month: object             # advance month, the 1st
-    size: Decimal             # sold size in kW: the lot key (F10)
+    size: Decimal             # sold size in kW; its band (lot_band) is the lot (B4 K1)
+    band: int                 # K1: 0, 1 or 2, LOT_BAND_LABELS' index
+    band_first: bool          # the first line of its lot: the page rules a line above it
     order_amount: Decimal
     direct_cost: Decimal
     profit: Profit            # amount and margin (per cent, 2 places), GST-inclusive (F3)
-    lot_count: object         # F10: on the lot's first line only, else None
-    lot_margin: object        # F10: the lot's profit ÷ its order amount, per cent, 2 places; first line only
+    # K2: the lot's figures, on the lot's LAST line only (as Finance's sheet), else None.
+    lot_label: object         # '3 kW (17 No.)'
+    lot_count: object         # customers in the lot
+    lot_average: object       # Average Margin: lot profit ÷ customers, whole rupees (answer 3)
+    lot_margin: object        # Lot margin %: lot profit ÷ lot order amount, per cent, 2 places; page only
     pms_changes: tuple        # F6 / H6: what PMS changed since confirmation, () if nothing
     project_deleted: bool     # H5: the linked site was deleted in PMS; the line stays
 
@@ -1305,6 +1350,7 @@ class ReportTotals:
     order_amount: Decimal
     direct_cost: Decimal
     profit: object            # Profit on the totals (margin = total profit ÷ total order), None with no lines
+    profit_per_kw: object     # B4 K5: total profit ÷ total kW, whole rupees (answer 3); None with no lines
 
 
 @dataclass(frozen=True)
@@ -1343,18 +1389,18 @@ def _report_excluded(project):
 
 
 def profit_report(period=None, rows=None):
-    """The EPC revenue and expenses report for `period` (F14): PERIOD_ALL, a financial
-    year's starting year as text ('2026'), or None / anything unknown for the current
-    year. THE ONE CALCULATION behind the page, the Excel and the tests.
+    """The EPC revenue and expenses report for `period` (F14): PERIOD_ALL, or a financial
+    year's starting year as text ('2026'); None or anything unknown gives All (B4 K4,
+    answer 1). THE ONE CALCULATION behind the page, the Excel and the tests.
 
     THREE QUERIES whatever the number of customers: it reads entry_rows(), the EPC costs
     screen's own list (sites, records with their sites, and the receipt aggregate behind
     the F6 comparison), and works out everything else in Python. `rows` (an entry_rows()
     result) may be passed to reuse one already read. Writes nothing.
 
-    Only confirmed rows are in it (F5). Order (H2): sold size, smallest first, then
+    Only confirmed rows are in it (F5). Order (B4 K3): size band, smallest first, then
     advance month, then customer name; the record pk breaks a tie so the order is stable.
-    A lot (F10) is every line with the same sold size: 3 and 3.10 are different lots."""
+    A lot (B4 K1) is every line in the same size band (lot_band), so 3 and 3.10 share one."""
     rows = entry_rows() if rows is None else rows
     current = fy_of(timezone.localdate())
 
@@ -1378,46 +1424,56 @@ def profit_report(period=None, rows=None):
                     for r in shown + [row for row, _reason in excluded]), default=current)
     years = list(range(current, min(earliest, current) - 1, -1))
     periods = tuple((str(y), fy_label(y)) for y in years) + ((PERIOD_ALL, 'All years'),)
-    # An unknown period falls back to the current year, never to an error page (task 2).
+    # B4 K4 / answer 1: no period, or an unknown one, gives All, never an error page.
     if period not in dict(periods):
-        period = str(current)
+        period = PERIOD_ALL
 
     def in_period(record):
         return period == PERIOD_ALL or fy_of(record.advance_month) == int(period)
 
     shown = [r for r in shown if in_period(r.record)]
-    shown.sort(key=lambda r: (r.record.sold_size_kw, r.record.advance_month,
+    shown.sort(key=lambda r: (lot_band(r.record.sold_size_kw), r.record.advance_month,
                               r.record.customer_name.casefold(), r.record.pk))
 
-    # F10: lot count and average margin, per sold size, over the period's lines only.
+    # K1 / K2: each band's order amount, direct cost and customers, over the period's
+    # lines only. Average Margin is the lot's total profit ÷ its customers, which equals
+    # Finance's =AVERAGE() of the lines' profits.
     lots = {}
     for r in shown:
-        order, cost, count = lots.get(r.record.sold_size_kw, (Decimal(0), Decimal(0), 0))
-        lots[r.record.sold_size_kw] = (order + r.record.order_amount,
-                                       cost + r.record.direct_cost, count + 1)
+        band = lot_band(r.record.sold_size_kw)
+        order, cost, count = lots.get(band, (Decimal(0), Decimal(0), 0))
+        lots[band] = (order + r.record.order_amount, cost + r.record.direct_cost, count + 1)
 
-    lines, seen_sizes = [], set()
-    for serial, r in enumerate(shown, start=1):
+    lines = []
+    for i, r in enumerate(shown):
         rec = r.record
-        first = rec.sold_size_kw not in seen_sizes
-        seen_sizes.add(rec.sold_size_kw)
-        lot_order, lot_cost, lot_count = lots[rec.sold_size_kw]
+        band = lot_band(rec.sold_size_kw)
+        first = i == 0 or lot_band(shown[i - 1].record.sold_size_kw) != band
+        # K2: the lot's figures go on its last line, as Finance's sheet puts them.
+        last = i == len(shown) - 1 or lot_band(shown[i + 1].record.sold_size_kw) != band
+        lot_order, lot_cost, lot_count = lots[band]
+        lot_profit = profit_of(lot_order, lot_cost)
         lines.append(ReportLine(
-            serial=serial, record=rec, name=rec.customer_name, month=rec.advance_month,
-            size=rec.sold_size_kw, order_amount=rec.order_amount,
-            direct_cost=rec.direct_cost,
+            serial=i + 1, record=rec, name=rec.customer_name, month=rec.advance_month,
+            size=rec.sold_size_kw, band=band, band_first=first,
+            order_amount=rec.order_amount, direct_cost=rec.direct_cost,
             profit=profit_of(rec.order_amount, rec.direct_cost),
-            lot_count=lot_count if first else None,
-            lot_margin=profit_of(lot_order, lot_cost).margin if first else None,
+            lot_label=lot_label(band, lot_count) if last else None,
+            lot_count=lot_count if last else None,
+            lot_average=whole_rupees(lot_profit.amount / lot_count) if last else None,
+            lot_margin=lot_profit.margin if last else None,
             pms_changes=tuple(r.pms_changes), project_deleted=r.site_deleted))
 
     order_total = sum((ln.order_amount for ln in lines), Decimal(0))
     cost_total = sum((ln.direct_cost for ln in lines), Decimal(0))
+    capacity = sum((ln.size for ln in lines), Decimal(0))
+    profit_total = profit_of(order_total, cost_total) if lines else None
     totals = ReportTotals(
-        customers=len(lines),
-        capacity=sum((ln.size for ln in lines), Decimal(0)),
-        order_amount=order_total, direct_cost=cost_total,
-        profit=profit_of(order_total, cost_total) if lines else None)
+        customers=len(lines), capacity=capacity,
+        order_amount=order_total, direct_cost=cost_total, profit=profit_total,
+        # K5: Finance's "Avg Gross Margin per kw". A confirmed size is always above zero
+        # (the writer's check), so a report with lines never divides by zero.
+        profit_per_kw=whole_rupees(profit_total.amount / capacity) if lines else None)
 
     period_excluded = [reason for r, reason in excluded if in_period(r.record)]
     counts = tab_counts(rows)

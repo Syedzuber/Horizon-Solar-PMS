@@ -35,7 +35,10 @@ NUMBERS (J11, pre-flight 4). openpyxl hands back a float for every number with a
 point, and a formula's saved result can carry float noise (195990.59999999998). No sum is
 ever done on the float: it is turned into text at 15 significant digits, Excel's own
 precision and what Excel shows, and only then into a Decimal. Text cells lose ₹, commas
-and spaces. The writer's own check (epc_profit.clean_figure) then decides.
+and spaces. FIN-P-B4 K6: an order amount or direct cost with more than two decimals
+(Finance's 195990.597) is rounded half up to paise in plan() and the preview says
+"rounded to paise"; a size is not rounded (answer 5). The writer's own check
+(epc_profit.clean_figure) then decides, and stays strict.
 
 FILE SAFETY (J12, pre-flight 5), cheapest check first, all before openpyxl opens it: the
 name ends in .xlsx; at most 2 MB; it is a zip of at most 100 parts that unpacks to at most
@@ -52,7 +55,7 @@ import json
 import re
 import zipfile
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from io import BytesIO
 
 from django.core import signing
@@ -110,6 +113,12 @@ MONTH_LIST_FROM = datetime.date(2024, 4, 1)
 
 #: 1c: an order amount further than this from PMS's is flagged.
 AMOUNT_FLAG_ABOVE = Decimal('1')
+
+#: FIN-P-B4 K6 / answer 5: the money columns, rounded half up to paise before the
+#: writer's check. Capacity is not here: a size with three decimals is still refused.
+ROUNDED_KEYS = frozenset({'amount', 'cost'})
+PAISE = Decimal('0.01')
+ROUNDED_TEXT = 'rounded to paise'
 
 # Plan statuses.
 CHANGE, SAME, SKIP, ERROR = 'change', 'same', 'skip', 'error'
@@ -585,6 +594,7 @@ class Line:
     version: str = ''          # the version save_figures checks (CHANGE only)
     profit: object = None      # Profit on the figures after the upload, or None
     flagged: bool = False      # 1c: order amount or size not what PMS holds
+    rounded: set = field(default_factory=set)     # B4 K6: figures rounded to paise
 
     @property
     def name(self):
@@ -639,16 +649,40 @@ def _same_name(a, b):
     return ' '.join((a or '').split()).casefold() == ' '.join((b or '').split()).casefold()
 
 
+def _to_paise(text):
+    """FIN-P-B4 K6: (text, True) with a number of more than two decimals rounded half up
+    to paise ('195990.597' -> '195990.60'); (text, False) unchanged otherwise. Text that is
+    not a number, or too large to round, is handed on as it is: the writer's check then
+    gives its own message."""
+    try:
+        number = Decimal(text)
+        if not number.is_finite():
+            return text, False
+        rounded = number.quantize(PAISE, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return text, False
+    if rounded == number:
+        return text, False
+    return str(rounded), True
+
+
 def _clean(item, key, line):
-    """The writer's check of one figure (answer 7); an error goes on the line."""
+    """The writer's check of one figure (answer 7); an error goes on the line. An amount
+    is rounded to paise first (B4 K6) and the line remembers it for the preview."""
     text = item.get(key) or ''
     if not text:
         return None
+    rounded = False
+    if key in ROUNDED_KEYS:
+        text, rounded = _to_paise(text)
     try:
-        return epc_profit.clean_figure(FIGURE_OF[key], text)
+        value = epc_profit.clean_figure(FIGURE_OF[key], text)
     except EpcProfitRefused as exc:
         line.errors.append(f'Row {line.n}, {HEADINGS[key]}: {exc}')
         return None
+    if rounded:
+        line.rounded.add(FIGURE_OF[key])
+    return value
 
 
 def plan(read, rows=None):
@@ -807,7 +841,7 @@ def _fingerprint(lines, errors):
     shown = [errors] + [[ln.n, ln.code, ln.status, ln.reason, ln.errors,
                          [[f, str(old), str(new)] for f, old, new in ln.changes],
                          ln.tick, ln.untick, ln.flagged, ln.version,
-                         {k: str(v) for k, v in ln.values.items()}]
+                         {k: str(v) for k, v in ln.values.items()}, sorted(ln.rounded)]
                         for ln in lines]
     return hashlib.sha256(json.dumps(shown, sort_keys=True, default=str)
                           .encode()).hexdigest()

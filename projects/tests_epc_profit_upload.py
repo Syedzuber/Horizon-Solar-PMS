@@ -12,6 +12,8 @@ failure on the last row writing nothing; a fixed query count for the preview and
 growth per row for Apply; no ActivityLog or StatusTransition row. Plus Zuber's approval
 rulings 1b (name mismatch), 1c (flags), 1d (the tick, on the server, including a block of
 ten customers pasted one row down), 5 (not open for filling) and the numeric row version.
+FIN-P-B4 K6: amounts with more than two decimals rounded half up to paise and shown as
+rounded; a size never rounded; the writer still strict.
 
 Every refusal test checks the database afterwards, not just the page: a message on screen
 is not evidence that nothing was written (the BOQ upload precedent).
@@ -654,6 +656,57 @@ class NumberTests(UploadBase):
         data = self.fill(self.download(), {self.a: {'cost': 195990.6}})
         self.assertEqual(self.line(self.preview(data), self.a).values['direct_cost'],
                          D('195990.60'))
+
+    # -- FIN-P-B4 K6: amounts with more than two decimals are rounded to paise ----------
+
+    def test_amounts_are_rounded_half_up_to_paise_and_shown_as_rounded(self):
+        # Finance's own 195990.597; an amount within ₹1 of PMS's so nothing is flagged.
+        data = self.fill(self.download(), {self.a: {'cost': 195990.597,
+                                                    'amount': '1,80,000.495'}})
+        response = self.preview(data)
+        self.assertEqual(self.plan(response).errors, [])
+        line = self.line(response, self.a)
+        self.assertEqual((line.values['direct_cost'], line.values['order_amount']),
+                         (D('195990.60'), D('180000.50')))
+        self.assertEqual(line.rounded, {'direct_cost', 'order_amount'})
+        self.assertFalse(line.flagged)
+        html = response.content.decode()
+        self.assertIn('Direct cost: blank → ₹1,95,990.60 (rounded to paise)', html)
+        self.assertIn('₹1,80,000.50 (rounded to paise)', html)
+        self.apply(self.token(response))
+        rec = EpcProfitRecord.objects.get(project=self.a)
+        self.assertEqual((rec.direct_cost, rec.order_amount),
+                         (D('195990.60'), D('180000.50')))
+
+    def test_two_decimals_are_not_marked_rounded(self):
+        data = self.fill(self.download(), {self.a: {'cost': '195990.60'}})
+        response = self.preview(data)
+        self.assertEqual(self.line(response, self.a).rounded, set())
+        self.assertNotIn('rounded to paise', response.content.decode())
+
+    def test_half_a_paisa_rounds_up(self):
+        data = self.fill(self.download(), {self.a: {'cost': '150000.005'}})
+        self.assertEqual(self.line(self.preview(data), self.a).values['direct_cost'],
+                         D('150000.01'))
+
+    def test_an_amount_that_rounds_to_zero_is_still_refused(self):
+        data = self.fill(self.download(), {self.a: {'cost': '0.004'}})
+        self.assertPreviewErrors(self.preview(data), 'must be more than zero')
+
+    def test_a_size_with_three_decimals_is_still_refused(self):
+        # Answer 5: money only; the capacity column is never rounded.
+        data = self.fill(self.download(), {self.a: {'size': 3.125, 'cost': 150000}})
+        self.assertPreviewErrors(self.preview(data), 'at most two decimal places')
+
+    def test_the_writer_still_refuses_three_decimals(self):
+        for figure in ('order_amount', 'direct_cost'):
+            with self.subTest(figure):
+                with self.assertRaisesMessage(EpcProfitRefused, 'two decimal places'):
+                    epc_profit.clean_figure(figure, '195990.597')
+        with self.assertRaisesMessage(EpcProfitRefused, 'two decimal places'):
+            save_figures(self.fin.user, project=self.a,
+                         values={'direct_cost': '195990.597'})
+        self.assertEqual(EpcProfitRecord.objects.count(), 0)
 
 
 # ---------------------------------------------------------------------------
