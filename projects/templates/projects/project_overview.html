@@ -172,7 +172,8 @@
       {% comment %}FIN-M-B5-1: the site's BD beside the PM, Residential only (show_site_bd),
          to everyone who sees the PM line. "(inactive)" when the BD has left or changed role
          — such a site is on the "No BD set" list. The pencil (can_set_site_bd: CEO / Admin /
-         System Admin, and only on a site in BD scope, so never on a Cancelled or test site)
+         System Admin, or the PM side on a site they manage (BD-1b), and only on a site in
+         BD scope, so never on a Cancelled or test site)
          loads the modal body; project_set_bd re-checks on the server.{% endcomment %}
       {% if show_site_bd %}
       <span class="info-pill" id="site-bd-pill">

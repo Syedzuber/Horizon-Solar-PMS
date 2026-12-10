@@ -208,8 +208,9 @@ from .decorators import (
 )
 from .permissions import (
     user_can_manage_project, user_can_view_project, manageable_projects_q,
-    # FIN-M-B5-1: who may set a site's BD (CEO / Admin / System Admin, active).
-    user_can_set_site_bd, profile_is_active_bd,
+    # FIN-M-B5-1 / BD-1b: who may set THIS site's BD (CEO / Admin / System Admin on any
+    # site, the PM side on sites they manage; active profile and login).
+    user_can_set_site_bd_on, profile_is_active_bd,
     # BD-1: the BD home's sites (Residential, site BD or task holder).
     sites_visible_on_bd_dashboard,
     # FIN-M-B3: who records an invoice on an M2/M3 milestone (Finance only, ruling (a)).
@@ -4274,18 +4275,21 @@ def project_set_bd(request, project_id):
     `bd_assigned` log line old -> new — and redirects back to the overview with a
     message, so it works the same with or without htmx.
 
-    Access: CEO, Admin and System Admin with an active profile and login
-    (user_can_set_site_bd). Only sites in site_bd.bd_scope_projects() — live, non-test,
-    non-Cancelled Residential sites, Draft included (M1 is recorded on the Draft, R5);
-    any other site is a 404 whatever the role (rulings 5 and follow-up 1).
+    Access (user_can_set_site_bd_on), with an active profile and login: CEO, Admin and
+    System Admin on any site; the assigned PM and active Coordinators on a site they
+    manage (BD-1b, ruling BD8). Everyone else gets 403. Only sites in
+    site_bd.bd_scope_projects() — live, non-test, non-Cancelled Residential sites, Draft
+    included (M1 is recorded on the Draft, R5); any other site is a 404 whatever the role
+    (rulings 5 and follow-up 1).
     """
     project = _active_project(project_id, select_related=('bd__user',))
 
-    # CEO / Admin / System Admin only — the administrators who see every site and choose
-    # who owns its client money. PM, BD and every other role are refused (ruling 5): the
-    # overview hides the pencil from them, but a hand-made POST lands here, so the check
-    # is on the server.
-    if not user_can_set_site_bd(request.user):
+    # The administrators on any site, and the PM side on sites they manage (BD8) — the
+    # people who choose who owns a site's client money. A PM or Coordinator of another
+    # site, a PM who sees this site only as its QA/QC engineer, BD, SE, Finance, SCM and
+    # anyone deactivated are refused: the overview hides the pencil from them, but a
+    # hand-made POST lands here, so the check is on the server.
+    if not user_can_set_site_bd_on(request.user, project):
         raise PermissionDenied
     # BD scope (one definition, site_bd.bd_scope_projects()): a tender, Cancelled or test
     # site has no BD to set. Asked through the queryset itself, not a copy of its terms;
@@ -16119,11 +16123,15 @@ def project_overview(request, project_id):
         'dc_condition_choices':        DCLineItem.CONDITION_CHOICES,
         'is_assigned_pm':              is_assigned_pm,
         # FIN-M-B5-1: the BD line shows on Residential sites only (ruling 5); the pencil
-        # only for CEO / Admin / System Admin. No query: the profile is already loaded.
+        # for CEO / Admin / System Admin, and since BD-1b (BD8) for the PM side on a site
+        # they manage. No query: the profile is already loaded.
         'show_site_bd':                project.project_type == 'Residential',
-        # Pencil: a setter, on a site in BD scope (not Cancelled or test). site_in_bd_scope()
-        # reads the loaded row, so the pinned query count is unchanged.
-        'can_set_site_bd':             (user_can_set_site_bd(request.user)
+        # Pencil: a setter on this site, on a site in BD scope (not Cancelled or test).
+        # is_assigned_pm is this view's user_can_manage_project() answer, passed in so the
+        # Coordinator leg is not queried a second time; site_in_bd_scope() reads the loaded
+        # row. Together they keep the pinned query count unchanged.
+        'can_set_site_bd':             (user_can_set_site_bd_on(request.user, project,
+                                                                can_manage=is_assigned_pm)
                                         and site_in_bd_scope(project)),
         # True when the site HAS a BD who is no longer an active BD; reads the profile and
         # user already loaded by select_related, so no query.

@@ -259,7 +259,7 @@ class SetBdViewTests(SiteBdBase):
         self.assertEqual(self.bd_logs(project), [])
 
     def test_non_permitted_roles_cannot_set_bd_even_by_hand_made_post(self):
-        for actor in (self.pm, self.bd1, self.pc, self.finance, self.scm):
+        for actor in (self.bd1, self.finance, self.scm):  # PM side: tests_site_bd_pm (BD8)
             with self.subTest(role=actor.role):
                 project = self.site()
                 client = _client(actor)
@@ -366,7 +366,7 @@ class OverviewTests(SiteBdBase):
                 html = self.page(profile, project)
                 self.assertIn(url, _bd_pill(html))
                 self.assertIn('id="bdEditModal"', html)
-        for profile in (self.pm, self.pc, self.finance, self.bd1):
+        for profile in (self.finance, self.bd1):  # PM side: tests_site_bd_pm (BD8)
             with self.subTest(role=profile.role):
                 html = self.page(profile, project)
                 self.assertTrue(_bd_pill(html))          # the line itself is shown

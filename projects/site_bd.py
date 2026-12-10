@@ -141,7 +141,7 @@ def set_site_bd(project, new_bd, by, *, expected_old_id, action_code=BD_ASSIGNED
     Refuses: a site outside bd_scope_projects() — deleted, Cancelled, test or
     non-Residential (follow-up ruling 1) — and a new BD who is not an active BD. Clearing (new_bd=None) is always allowed. Who may
     call this is the caller's question (views.project_set_bd asks
-    user_can_set_site_bd); `by` is only the actor the log line names.
+    user_can_set_site_bd_on); `by` is only the actor the log line names.
     """
     new_id = new_bd.pk if new_bd is not None else None
     with transaction.atomic():

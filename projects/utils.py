@@ -261,8 +261,9 @@ def _fill_site_bd_from_ocr_assignment(task, assignee, actor):
     Never overwrites: a set BD — anyone, active or not — is left alone, and
     reassigning or unassigning the OCR task later never changes or clears it.
 
-    Why set_site_bd() and not its form's permission check: user_can_set_site_bd()
-    (CEO / Admin / System Admin) guards a person CHOOSING a site's BD. Here nobody
+    Why set_site_bd() and not its form's permission check: user_can_set_site_bd_on()
+    (CEO / Admin / System Admin, or the PM side on a site they manage) guards a person
+    CHOOSING a site's BD. Here nobody
     chooses — the BD follows from the assignment the assigner was already allowed to
     make, and set_site_bd() leaves "who may call" to its caller by design.
 

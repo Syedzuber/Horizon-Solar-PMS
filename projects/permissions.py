@@ -5634,9 +5634,11 @@ SITE_BD_ROLE = 'BD'
 #: holder was not made the site's BD ("held by a PM" vs another role).
 SITE_PM_ROLE = 'PM'
 
-#: Who may set, change or clear a site's BD (FIN-M-B5-1 ruling 5): the portfolio
-#: administrators. Not the PM (the BD is the client-money owner on the sales side, not
-#: an execution seat) and not BD (a BD would be choosing who owns their own reminders).
+#: Who may set, change or clear ANY site's BD (FIN-M-B5-1 ruling 5): the portfolio
+#: administrators. Not BD (a BD would be choosing who owns their own reminders). Since
+#: BD-1b (ruling BD8) the PM side may also set the BD, but only on sites they manage —
+#: that per-site rule is user_can_set_site_bd_on(), not this set; this set stays the
+#: company-wide rule, which the backfill's --actor and the milestone import still use.
 SITE_BD_SET_ROLES = frozenset({'CEO', 'Admin', 'System Admin'})
 
 
@@ -5680,13 +5682,55 @@ def user_can_set_site_bd(user):
     """True when `user` may set, change or clear a site's BD (FIN-M-B5-1 ruling 5).
 
     Allowed: CEO, Admin and System Admin, with an active profile and login — the
-    administrators who already see every site. Blocked: everyone else, PM and BD
-    included (see SITE_BD_SET_ROLES), and anyone deactivated, whose login might still
-    work. Not project-scoped: the Residential-only rule belongs to the view, which
-    refuses a tender site whatever the role.
+    administrators who already see every site. Blocked: everyone else, BD included (see
+    SITE_BD_SET_ROLES), and anyone deactivated, whose login might still work. Not
+    project-scoped: the Residential-only rule belongs to the view, which refuses a tender
+    site whatever the role. The COMPANY-WIDE rule only: the overview's pencil and the
+    set-BD view ask user_can_set_site_bd_on(), which also admits the PM side on sites
+    they manage (BD-1b, BD8); the backfill's --actor asks this one, so it stays
+    administrators only.
     """
     profile = _user_and_profile_active(user)
     return profile is not None and profile.role in SITE_BD_SET_ROLES
+
+
+def user_can_set_site_bd_on(user, project, can_manage=None):
+    """True when `user` may set, change or clear `project`'s BD from the overview's pencil
+    (BD-1b, ruling BD8, 10 Dec 2026).
+
+    Allowed, with an active profile AND login:
+      * CEO, Admin and System Admin on any site (user_can_set_site_bd, the company-wide
+        rule the backfill's --actor still uses);
+      * the PM side on a site they manage — the assigned PM and the site's Coordinators
+        (user_can_manage_project) — with the same powers: set, change, clear. Most sites
+        never got a BD while only the administrators could choose one, and the PM side
+        knows who sold the site.
+    Blocked, and why:
+      * a PM or Coordinator of ANOTHER site — BD choice is per site, like management;
+      * a PM who sees the site only as its QA/QC engineer (CL-I) — that grant is view and
+        inspection, not management, so user_can_manage_project answers False;
+      * a deactivated profile or login — user_can_manage_project has no active check of
+        its own (logged in SECONDARY_FINDINGS, BD-1b), so the check is made here first;
+      * BD, SE, Finance, SCM, Design and everyone else.
+    Not scope: the Residential / live / non-test rule is site_bd.bd_scope_projects()'s,
+    asked by the view (404) and again by set_site_bd() under the row lock.
+
+    `can_manage` is the caller's own user_can_manage_project(user, project) answer, when
+    it already has one: the overview computes it once (is_assigned_pm), and asking again
+    would cost a Coordinator-leg query for every viewer who is not the assigned PM. None
+    means work it out here. Either way the answer is the same.
+    """
+    # Active profile and login first: an inactive Coordinator must not pass through the
+    # management arm below, which does not look at either flag.
+    if _user_and_profile_active(user) is None or project is None:
+        return False
+    # Company-wide setters: no project question to ask, and no query.
+    if user_can_set_site_bd(user):
+        return True
+    # The PM side, on sites they manage only (BD8).
+    if can_manage is None:
+        can_manage = user_can_manage_project(user, project)
+    return bool(can_manage)
 
 
 #: The statuses the BD home lists — the same pair dashboard_bd filtered on before BD-1,

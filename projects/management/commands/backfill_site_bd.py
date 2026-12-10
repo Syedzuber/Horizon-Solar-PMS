@@ -20,9 +20,11 @@ touched (ALREADY SET); a second --apply writes nothing. Each write goes through
 site_bd.set_site_bd() with expected_old_id=None, so a BD set by an Admin between the
 plan and the write is refused, not overwritten.
 
-ACTOR. --actor must be someone who may set a BD from the overview
+ACTOR. --actor must be someone who may set ANY site's BD — the company-wide rule
 (permissions.user_can_set_site_bd: CEO, Admin or System Admin, profile and login both
-active), so the command writes nothing the same person could not write by hand.
+active), so the command writes nothing the same person could not write by hand on every
+site it touches. Not the overview pencil's per-site rule: since BD-1b a PM or
+Coordinator may set the BD by hand on sites they manage, but never by this command.
 
 LOGGING. One ActivityLog line per site set, code `bd_backfilled` ("BD: blank → Name
 (from the OCR task's assignee)"), naming --actor. That code is in NON_ACTIVITY_CODES,
@@ -151,8 +153,9 @@ class Command(BaseCommand):
         if not profile.is_active:
             raise CommandError(f'--actor {username!r} has an inactive profile. '
                                f'Nothing was written.')
-        # CEO / Admin / System Admin only, the same rule as the overview's BD pencil: a
-        # PM, BD or any other role may not set BDs by hand, so not by command either.
+        # CEO / Admin / System Admin only — the company-wide rule, not the overview
+        # pencil's per-site one (BD-1b): the command sets BDs across the portfolio, so a
+        # PM, Coordinator, BD or any other role may not be its actor.
         if not user_can_set_site_bd(user):
             raise CommandError(f'--actor {username!r} ({profile.role or "no role"}) may not '
                                f'set a BD: CEO, Admin or System Admin only. '
