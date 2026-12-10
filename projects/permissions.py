@@ -312,16 +312,20 @@ def _project_visibility(user, project, view_grants):
     if role == 'System Admin':
         return True
 
-    # Sales & BD — portfolio-wide read. This is SETTLED CURRENT POLICY, decided by the
-    # product owner: BD's existing workflow (dashboard_bd renders a flat portfolio
-    # queryset with no per-user term) works and is not being changed.
+    # Sales & BD — portfolio-wide PAGE read, unchanged by BD-1 (ruling BD2, 9 Dec 2026):
+    # a BD may still open any project page, tender sites included.
+    #
+    # What BD-1 changed is the BD HOME LIST only (ruling BD1, 9 Dec 2026): dashboard_bd
+    # no longer renders the whole portfolio but sites_visible_on_bd_dashboard() — the
+    # Residential sites where the user is the site BD or holds a task. Page access and
+    # the home list are separate questions with separate answers; do not derive this
+    # branch from that helper.
     #
     # Kept as its own branch rather than folded into PORTFOLIO_VIEW_ROLES on purpose.
     # CEO/Finance/SCM/Admin are portfolio-wide because their roles are portfolio-wide
-    # by definition. BD is portfolio-wide because that is how the system works today
-    # and it is functioning well. Same outcome, different reasons — so if BD's scope is
-    # ever revisited, the branch to change is already isolated and this comment says
-    # why it is separate.
+    # by definition, and their dashboards list the whole portfolio. BD's dashboard no
+    # longer does, so if BD's page scope is ever narrowed too, the branch to change is
+    # already isolated and this comment says why it is separate.
     if role == 'BD':
         return True
 
@@ -5683,6 +5687,51 @@ def user_can_set_site_bd(user):
     """
     profile = _user_and_profile_active(user)
     return profile is not None and profile.role in SITE_BD_SET_ROLES
+
+
+#: The statuses the BD home lists — the same pair dashboard_bd filtered on before BD-1,
+#: kept as it was by ruling BD1 ("same status filter as today").
+BD_DASHBOARD_STATUSES = ('Active', 'In Progress')
+
+
+def sites_visible_on_bd_dashboard(user):
+    """The sites on `user`'s BD home (dashboard_bd): list and tiles (BD-1, ruling BD1,
+    9 Dec 2026).
+
+    Who sees what: a BD sees the non-deleted Residential sites in BD_DASHBOARD_STATUSES
+    where they are the site's BD (Project.bd) OR hold any task — any status, Not
+    Applicable included, because holding the row is the working relationship. Two BDs
+    on one site both see it. Test sites stay listed, as before BD-1 (ruling Q4).
+
+    Who is blocked, and why: tender (OPEX/RESCO) and CAPEX sites never appear, whatever
+    the BD holds there — no BD has ever worked on one, and before BD-1 they were 120 of
+    the 164 rows a BD scrolled past (BD1). Anyone without a profile gets nothing.
+    dashboard_bd is reachable by the BD role only (@role_required), so this helper is
+    never asked to widen anyone else's view.
+
+    A DASHBOARD LIST ONLY (BD2): who may open a project page is still
+    user_can_view_project(), whose BD branch stays portfolio-wide. A BD can open a
+    tender site's URL exactly as before; it is just not on their home.
+
+    One query: an Exists subquery for the held task, not a join, so a BD holding forty
+    tasks on one site still gets one row and no .distinct() is needed. The caller adds
+    prefetches, annotations and ordering.
+    """
+    # Imported at call time, not at the top: this module keeps its single `Q` import so
+    # it never imports models, which is what keeps it free of circular imports. Same
+    # precedent as _active_profiles().
+    from django.db.models import Exists, OuterRef
+    from .models import Project, Task
+
+    profile = getattr(user, 'profile', None)
+    if profile is None:
+        return Project.objects.none()
+    # The held-task leg: any Task on the outer site assigned to this profile.
+    holds_task = Task.objects.filter(phase__project=OuterRef('pk'), assigned_to=profile)
+    return (Project.objects
+            .filter(is_deleted=False, status__in=BD_DASHBOARD_STATUSES,
+                    project_type='Residential')
+            .filter(Q(bd=profile) | Q(Exists(holds_task))))
 
 
 # FIN-M-AB (ruling FR23): who the milestone amount import may name as --actor. Finance

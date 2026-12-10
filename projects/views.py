@@ -210,6 +210,8 @@ from .permissions import (
     user_can_manage_project, user_can_view_project, manageable_projects_q,
     # FIN-M-B5-1: who may set a site's BD (CEO / Admin / System Admin, active).
     user_can_set_site_bd, profile_is_active_bd,
+    # BD-1: the BD home's sites (Residential, site BD or task holder).
+    sites_visible_on_bd_dashboard,
     # FIN-M-B3: who records an invoice on an M2/M3 milestone (Finance only, ruling (a)).
     user_can_invoice_milestone,
     # FIN-M-B5-3: who may record a client receipt — the card's "Record receipt" button.
@@ -14887,11 +14889,17 @@ def milestone_create(request, project_id):
 @login_required
 @role_required(['BD'])  # UserProfile.role = 'BD'; confirmed by Trigger 2
 def dashboard_bd(request):
-    """Sales & BD dashboard. One card per project, combined urgency circle. BD role only."""
+    """Sales & BD home: one card per site, combined urgency circle, three tiles.
+
+    Who can access: the BD role only (@role_required); everyone else gets 403. Lists
+    only sites_visible_on_bd_dashboard(): Residential sites where the user is the site
+    BD or holds a task (BD-1, ruling BD1). Opening a site's page is not narrowed (BD2).
+    """
     today = date.today()
 
-    # Trigger 4: BD is department-level — no assigned_bd field on Project model confirmed.
-    # BD sees all active/in-progress projects, same as Finance and SCM dashboards.
+    # BD-1 (ruling BD1): the list AND every tile come from this one scoped queryset —
+    # the tiles are summed from project_rows below, so they cannot count a site the
+    # list does not show. Tender and CAPEX sites never appear; see the helper.
     #
     # Trigger 3: milestones on PaymentMilestone (related_name='milestones') —
     # prefetch reused exactly from Finance dashboard session; same pattern, same model.
@@ -14900,7 +14908,7 @@ def dashboard_bd(request):
     # PM dashboard's open_issue_count. "Blocked issue" is BD's term for the same thing;
     # there is no separate "blocked" status on Issue.
     projects_qs = (
-        Project.objects.filter(is_deleted=False, status__in=['Active', 'In Progress'])
+        sites_visible_on_bd_dashboard(request.user)
         .prefetch_related(
             'milestones',
             Prefetch(

@@ -493,7 +493,11 @@ class TaskAdmin(admin.ModelAdmin):
                               note='Set in Django admin')
             obj.save(update_fields=['due_date', 'due_date_source'])
         if assignee_changed:
-            assign_task_to(obj, new_assignee, notify=False)
+            # actor (BD-1): names the admin user on the BD auto-fill's log line when this
+            # gives a site's OCR task to a BD; notify stays False. A bare superuser with
+            # no profile logs with no actor rather than failing the save.
+            assign_task_to(obj, new_assignee, notify=False,
+                           actor=getattr(request.user, 'profile', None))
         # SCHED-2 triggers, one reschedule for either:
         # - is_not_applicable is editable here (task_set_not_applicable's guards do not
         #   apply; see SECONDARY_FINDINGS), and either direction can change the site's

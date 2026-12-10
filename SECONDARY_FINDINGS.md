@@ -1456,3 +1456,15 @@ Local `solarpms_local` = production copy of 7 Dec 2026 (last outside login 09:55
 - **The 1c flag compares the order amount after the upload with PMS's contract value.** A customer whose saved order amount differs from the contract value on purpose (Finance typed the real figure) is flagged on every upload that changes that row, and needs the tick each time. There are none locally today. Log only.
 - **Numbers are read at Excel's 15 significant digits.** A figure with more digits than that (not possible for rupees below 10^13 with paise) would be rounded as Excel shows it. Log only.
 - **The sheet protection blocks Excel's sort and filter.** Finance cannot re-sort the downloaded sheet; this is deliberate, because a re-sorted block is what 1a-1d guard against. Log only.
+
+## From DEV-ST-1 — Local file storage for testing (Supabase in Docker) (2026-12-09)
+
+- **The local database's 100 project documents and 452 task attachments link to production's public bucket (`wqpxtjelsfgwhhyyafus`).** They came in with the production restore. Opening one of them locally reads the file from production storage, whatever `SUPABASE_URL` says. Pre-existing and not changed by DEV-ST-1. Log only.
+- **Project documents, task attachments and checklist photos save the full link, not the storage path** (`ProjectDocument.file_url`, `TaskAttachment.file_url`, `ChecklistItemCompletion.photo_url`, written at views.py ~16558, ~16716, ~16971). Their links break on any change of storage host: local to hosted dev, hosted dev to local, and the planned move to S3. The private buckets and vendor order documents save bucket and path and build the link when the page opens, so they move cleanly. Log only.
+
+## From BD-1 — BD home scope and OCR auto-fill of the site BD (2026-12-09)
+
+- **`tests_permissions.BDPortfolioPolicyTests`' docstring still says "dashboard_bd renders a flat portfolio queryset with no per-user term".** Since BD-1 the BD home is scoped; the tests themselves (BD can open any project page) still pass, because page access is unchanged (BD2). The test file was not in BD-1's scope. Log only.
+- **`dashboard_bd`'s ORC query reads every active site's done BD tasks, deleted sites included, not only the sites on the page.** It is one query used as a lookup set, so nothing wrong is shown; it just reads more than it needs. Not changed: BD-1 was told not to touch the tiles or "ORC Overdue". Log only.
+- **`assign_task_to()` is last-writer-wins.** Two people assigning the same task at once both succeed and the later one holds it. Pre-existing; BD-1 only added a comment saying so. The BD fill itself cannot be overwritten that way: `set_site_bd()` locks the row and refuses a seat that is no longer empty. Log only.
+- **Neelam's display name is "Neelam Neelam"** (first and last name both "Neelam"), so the new log line reads "BD: blank → Neelam Neelam (OCR task assigned)". Names are Admin's to fix (BD7). Log only.

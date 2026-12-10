@@ -406,6 +406,16 @@ class DashboardReachabilityTests(ResidentialBaselineBase):
     Finance/SCM narrowing would empty (audit D.3).
     """
 
+    def setUp(self):
+        super().setUp()
+        # BD-1 (ruling BD1): the BD home lists only Residential sites where the user is
+        # the site BD or holds a task, so the BD is made the site BD of both projects.
+        # Set here, not in the shared fixture, so no other class's BD-owned behaviour
+        # (receipt alerts, milestone reminders) changes under it.
+        for project in (self.project_a, self.project_b):
+            project.bd = self.bd
+            project.save(update_fields=['bd'])
+
     def test_pm_dashboard_shows_the_pms_own_projects(self):
         response = _client_for(self.pm_a).get(reverse('dashboard_pm'))
         self.assertEqual(response.status_code, 200)

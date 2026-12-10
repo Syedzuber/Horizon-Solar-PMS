@@ -166,14 +166,28 @@ def _read_from_se_dashboard(test, project):
     return test._row_for(response.context['projects'], project)['phase']
 
 
+#: What the BD reader returns for a tender site after asserting it is NOT on the BD home
+#: (BD-1, ruling BD1): there is no BD row to compare, so AgreementTests leaves it out.
+NOT_ON_BD_HOME = object()
+
+
 def _read_from_bd_dashboard(test, project):
     """④ views.py — dashboard_bd. Context row key 'phase', a name.
 
     The inline Python loop that used to compute this — the fourth copy of the rule —
     was REMOVED by B21 rather than kept as a fast path.
+
+    BD-1 (ruling BD1): the BD home lists only Residential sites where the BD is the site
+    BD or holds a task. For a tender site this asserts the site is ABSENT and returns
+    NOT_ON_BD_HOME; for a Residential site the fixture gives the BD a task (or the seat).
     """
     response = _client_for(test.bd).get(reverse('dashboard_bd'))
     test.assertEqual(response.status_code, 200)
+    if project.project_type != 'Residential':
+        test.assertNotIn(
+            project.pk, [test._row_pk(row) for row in response.context['project_rows']],
+            f'{project.project_id} is a tender site; BD-1 keeps it off the BD home.')
+        return NOT_ON_BD_HOME
     return test._row_for(response.context['project_rows'], project)['phase']
 
 
@@ -269,6 +283,12 @@ class CurrentPhaseFixture(TestCase):
                                 assigned_role=Task.SITE_ENGINEER),
             self.se,
         )
+        # BD-1: the BD home lists a Residential site only for its BD or a task holder,
+        # so the BD holds the site's BD-role tasks, exactly as the SE holds theirs.
+        assign_tasks_to(
+            Task.objects.filter(phase__project=project, assigned_role=Task.BD),
+            self.bd,
+        )
         return project
 
     # -- reading helpers -----------------------------------------------------
@@ -340,7 +360,10 @@ class AgreementTests(CurrentPhaseFixture):
         answers = {}
         for label, reader in CALL_SITES:
             with self.subTest(call_site=label, state=note):
-                answers[label] = reader(self, project)
+                answer = reader(self, project)
+                if answer is NOT_ON_BD_HOME:
+                    continue  # the reader asserted the tender site is absent (BD-1)
+                answers[label] = answer
                 self.assertEqual(
                     answers[label], expected,
                     f'{label} says {answers[label]!r} for {project.project_id} '
@@ -613,6 +636,7 @@ class NoPhasesTests(CurrentPhaseFixture):
             dc_capacity_kw=Decimal('5.00'),
             status='Active',          # so the PM and BD dashboards list it
             assigned_pm=self.pm,
+            bd=self.bd,               # BD-1: no phases, no task to hold — the BD seat lists it
         )
         self.assertEqual(self.bare.phases.count(), 0)
 

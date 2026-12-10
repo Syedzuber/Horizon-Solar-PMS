@@ -234,13 +234,74 @@ def assign_task_to(task, user, notify=False, actor=None, request=None):
     if task.assigned_to_id == (user.pk if user is not None else None):
         return False
 
+    # Race: a plain conditional-free update, last writer wins — the same as before BD-1;
+    # two people assigning one task at once both "succeed" and the later one holds it.
     Task.objects.filter(pk=task.pk).update(assigned_to=user)
     task.assigned_to = user  # keep the caller's in-memory copy honest
+
+    # BD-1 (ruling BD4): only on a real change to a person. A no-op re-save returned
+    # above, so a site whose OCR task was already held before BD-1 is left to the
+    # backfill (BD3); unassigning never touches the BD.
+    if user is not None:
+        _fill_site_bd_from_ocr_assignment(task, user, actor)
 
     if notify and user is not None:
         _notify_assignment(task, user, actor=actor, request=request)
 
     return True
+
+
+def _fill_site_bd_from_ocr_assignment(task, assignee, actor):
+    """BD-1 (ruling BD4): the OCR task ("OCR, Documentation & Verification") was just
+    given to `assignee`; if that person is an active BD and the site's BD seat is
+    empty, make them the site's BD through set_site_bd(), the only writer of
+    Project.bd, logged "BD: blank → <name> (OCR task assigned)" with `actor` (the
+    person who assigned).
+
+    Never overwrites: a set BD — anyone, active or not — is left alone, and
+    reassigning or unassigning the OCR task later never changes or clears it.
+
+    Why set_site_bd() and not its form's permission check: user_can_set_site_bd()
+    (CEO / Admin / System Admin) guards a person CHOOSING a site's BD. Here nobody
+    chooses — the BD follows from the assignment the assigner was already allowed to
+    make, and set_site_bd() leaves "who may call" to its caller by design.
+
+    Costs no query for a non-BD assignee: the role is read off the loaded profile
+    before anything else, so every PM / SE / Design / Finance assignment pays nothing.
+
+    Never raises. The fill runs inside set_site_bd's own atomic block — a savepoint
+    when the caller holds a transaction (task_add, the Django admin), its own
+    transaction right after the assignment when it does not (task_assign) — so a
+    failure rolls back the fill only, is logged as a warning, and the assignment
+    stands.
+    """
+    # Lazy imports: site_bd imports models and permissions at module level, and models
+    # imports this module inside its methods; a top-level import here would close that
+    # circle at start-up. Same pattern as every model import in this module.
+    from .permissions import profile_is_active_bd
+    from .site_bd import OCR_TASK_CODE, SiteBdChangeRefused, set_site_bd, site_in_bd_scope
+
+    try:
+        # Cheapest test first: role and active flags on the profile the caller holds.
+        if not profile_is_active_bd(assignee):
+            return
+        # The backfill's matching rule (template code, not the renameable name).
+        if task.template_task_id is None or task.template_task.code != OCR_TASK_CODE:
+            return
+        project = task.phase.project
+        # The writer's own scope (Residential, not deleted, not test, not Cancelled;
+        # ruling Q4) read off the loaded row, so an out-of-scope site is a quiet skip
+        # rather than a refused write; the writer re-checks it on the locked row.
+        if not site_in_bd_scope(project) or project.bd_id is not None:
+            return
+        set_site_bd(project, assignee, actor, expected_old_id=None,
+                    note='OCR task assigned')
+    except SiteBdChangeRefused:
+        # Someone set the BD (or cancelled the site) between our read and the lock: the
+        # writer refused exactly as "never overwrite" requires. Nothing to report.
+        return
+    except Exception:
+        logger.warning('BD-1 auto-fill failed for task %s', task.pk, exc_info=True)
 
 
 def assign_tasks_to(queryset, user):
