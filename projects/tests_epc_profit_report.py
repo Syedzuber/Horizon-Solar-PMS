@@ -692,9 +692,11 @@ class NoWriteAndQueryTests(ReportBase):
                  ActivityLog.objects.count(), StatusTransition.objects.count())
         self.assertEqual(before, after)
 
-    def test_report_is_three_queries(self):
+    def test_report_is_four_queries(self):
+        # FIN-P-B5 (pin moved 3 -> 4, accepted 12 Dec): entry_rows()' three, plus one read
+        # of the report's sites for the project columns.
         self.kapil_and_ekansh()
-        with self.assertNumQueries(3):
+        with self.assertNumQueries(4):
             profit_report()
 
     def test_same_query_count_at_3_and_60_customers(self):

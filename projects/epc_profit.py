@@ -72,7 +72,7 @@ from dataclasses import dataclass, field
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, Min, OuterRef
+from django.db.models import Exists, Min, OuterRef, Subquery
 from django.utils import timezone
 
 from .models import (
@@ -1283,6 +1283,27 @@ REPORT_COLUMNS = (
     'Direct Cost', 'Profit/(Loss)', 'Profit %age', 'Lot of', 'Average Margin',
 )
 
+#: FIN-P-B5 P2: facts PMS already holds about each customer's site, after Finance's
+#: columns, in this order on the page and in the Excel. Read live from the site each time
+#: the report is built and never stored in the record or its history (P1): they are facts
+#: about the project, not Finance's figures. Completion Deadline is left out (Zuber,
+#: 12 Dec): target_commissioning_date holds Zoho's deal close date on most sites, not a
+#: deadline, and the column comes back when BDs can enter one.
+PROJECT_COLUMNS = ('Location', 'Status', 'Responsible BD', 'Completed On')
+
+#: S13: a fact PMS does not hold yet.
+NOT_SET = 'Not set'
+#: P7: the site has no active handover record, so no completion date.
+NOT_RECORDED = 'Not recorded'
+#: P8: every project column of a customer with no site in PMS; and P5: the Responsible BD
+#: of a completed site with no BD, where "Not set" would ask for something no longer due.
+DASH = '—'
+#: P4 (changed 12 Dec): the status a completed site shows instead of its project status.
+HANDED_OVER = 'Handed over'
+#: P7: marks a handover date submitted unchanged from the form's pre-fill, which is the
+#: day someone clicked a task Done, not a date anyone confirmed.
+NOT_CONFIRMED = '(not confirmed)'
+
 
 def fy_of(month):
     """F14: the financial year a month falls in, as its starting calendar year: March 2027
@@ -1316,6 +1337,96 @@ def whole_rupees(value):
     return value.quantize(RUPEE, rounding=ROUND_HALF_UP)
 
 
+def day_text(day):
+    """'12 Mar 2026': how the report writes a day (FIN-P-B5 P9, the Excel's d mmm yyyy)."""
+    return f'{day.day} {day:%b %Y}'
+
+
+@dataclass(frozen=True)
+class ProjectFacts:
+    """FIN-P-B5: one line's project columns (P1-P8). The texts are final, so the page and
+    the Excel show the same words; the completion date also stays a date, so the Excel can
+    write a confirmed one as a real date (P9)."""
+    location: str             # P3: the site's city as typed, NOT_SET when blank
+    status: str               # P4: HANDED_OVER when completed, else the project status label
+    bd: str                   # P5: the site BD's name; NOT_SET in progress, DASH when completed
+    completed: bool           # handover record active OR Customer Handover task Done (Zuber, 12 Dec)
+    completed_on: object      # P7: the active handover record's commissioning date, or None
+    completed_on_prefilled: bool  # P7: that date came unchanged from the form's pre-fill
+    completed_on_text: str    # '12 Mar 2026', '12 Mar 2026 (not confirmed)', NOT_RECORDED or DASH
+
+
+#: P8: a customer with no site in PMS (added by hand) has nothing to read.
+NO_PROJECT_FACTS = ProjectFacts(
+    location=DASH, status=DASH, bd=DASH, completed=False, completed_on=None,
+    completed_on_prefilled=False, completed_on_text=DASH)
+
+
+def _facts_of(site):
+    """The ProjectFacts of a site read by _project_facts(). No query: the BD and the three
+    handover annotations came with the site.
+
+    COMPLETED (Zuber, 12 Dec): an active handover record, OR the Customer Handover task
+    Done. The task leg counts sites handed over before handover records existed (OM-R-B1),
+    which are Done with no record. The rule decides only WHETHER a site is done, never a
+    date: Completed On comes from the record alone (P7), never from a task's completed_at,
+    which is the time someone clicked, so a site Done with no record shows "Not recorded".
+    """
+    has_record = site.epc_handover_on is not None
+    completed = has_record or site.epc_handover_done
+    if has_record:
+        on_text = day_text(site.epc_handover_on)
+        if site.epc_handover_prefilled:
+            on_text = f'{on_text} {NOT_CONFIRMED}'
+    else:
+        on_text = NOT_RECORDED
+    if site.bd_id is not None:
+        bd = _person(site.bd)
+    else:
+        bd = DASH if completed else NOT_SET
+    return ProjectFacts(
+        # P3: as typed; no cleaning this session (the messy values are logged in
+        # SECONDARY_FINDINGS). Only an empty or all-space city counts as blank.
+        location=site.city if (site.city or '').strip() else NOT_SET,
+        status=HANDED_OVER if completed else site.get_status_display(),
+        bd=bd,
+        completed=completed,
+        completed_on=site.epc_handover_on,
+        completed_on_prefilled=bool(has_record and site.epc_handover_prefilled),
+        completed_on_text=on_text,
+    )
+
+
+def _project_facts(project_ids):
+    """{site pk: ProjectFacts} for the report's lines (FIN-P-B5). ONE QUERY whatever the
+    number of sites, none when `project_ids` is empty.
+
+    Reads the sites by pk with NO is_deleted or scope filter, on purpose: a line whose site
+    was deleted stays on the report (H5) and its facts are still read (P8). Each site comes
+    with its BD's user (select_related) and three subquery annotations on the same row:
+    the ACTIVE handover record's commissioning date and pre-fill flag (withdrawn rows are
+    history; at most one active row per site, a database constraint), and whether the
+    Customer Handover task is Done. That task leg is entry_rows()' F13 definition: found
+    by template code, the stable identity om_residential uses, and a Not Applicable task
+    does not count."""
+    if not project_ids:
+        return {}
+    # order_by() clears the model's default ordering, which would join the project table
+    # only to sort; at most one row is active, so there is nothing to order.
+    active = ResidentialHandover.objects.filter(project=OuterRef('pk'),
+                                                withdrawn_at__isnull=True).order_by()
+    handover_done = Task.objects.filter(
+        applicable_tasks_q(), phase__project=OuterRef('pk'),
+        template_task__code=ResidentialHandover.TASK_CODE, status=Task.DONE)
+    sites = (Project.objects.filter(pk__in=project_ids)
+             .select_related('bd__user')
+             .annotate(epc_handover_on=Subquery(active.values('commissioning_date')[:1]),
+                       epc_handover_prefilled=Subquery(
+                           active.values('commissioning_date_prefilled')[:1]),
+                       epc_handover_done=Exists(handover_done)))
+    return {site.pk: _facts_of(site) for site in sites}
+
+
 @dataclass(frozen=True)
 class ReportLine:
     """One customer in the report. Every figure is the record's own, confirmed one (F5)."""
@@ -1336,6 +1447,7 @@ class ReportLine:
     lot_margin: object        # Lot margin %: lot profit ÷ lot order amount, per cent, 2 places; page only
     pms_changes: tuple        # F6 / H6: what PMS changed since confirmation, () if nothing
     project_deleted: bool     # H5: the linked site was deleted in PMS; the line stays
+    facts: ProjectFacts = NO_PROJECT_FACTS   # FIN-P-B5: Location, Status, Responsible BD, Completed On
 
     @property
     def is_loss(self):
@@ -1393,10 +1505,12 @@ def profit_report(period=None, rows=None):
     year's starting year as text ('2026'); None or anything unknown gives All (B4 K4,
     answer 1). THE ONE CALCULATION behind the page, the Excel and the tests.
 
-    THREE QUERIES whatever the number of customers: it reads entry_rows(), the EPC costs
+    FOUR QUERIES whatever the number of customers: it reads entry_rows(), the EPC costs
     screen's own list (sites, records with their sites, and the receipt aggregate behind
-    the F6 comparison), and works out everything else in Python. `rows` (an entry_rows()
-    result) may be passed to reuse one already read. Writes nothing.
+    the F6 comparison), then the report's sites once more for their project columns
+    (FIN-P-B5, _project_facts; skipped when no line has a site, so three), and works out
+    everything else in Python. `rows` (an entry_rows() result) may be passed to reuse one
+    already read. Writes nothing.
 
     Only confirmed rows are in it (F5). Order (B4 K3): size band, smallest first, then
     advance month, then customer name; the record pk breaks a tie so the order is stable.
@@ -1444,6 +1558,11 @@ def profit_report(period=None, rows=None):
         order, cost, count = lots.get(band, (Decimal(0), Decimal(0), 0))
         lots[band] = (order + r.record.order_amount, cost + r.record.direct_cost, count + 1)
 
+    # FIN-P-B5: the project columns, for the period's lines only, in one query. Read here
+    # rather than in entry_rows() so the EPC costs screen and the upload sheet, which also
+    # read entry_rows(), pay nothing for columns they do not show.
+    facts = _project_facts([r.project.pk for r in shown if r.project is not None])
+
     lines = []
     for i, r in enumerate(shown):
         rec = r.record
@@ -1462,7 +1581,8 @@ def profit_report(period=None, rows=None):
             lot_count=lot_count if last else None,
             lot_average=whole_rupees(lot_profit.amount / lot_count) if last else None,
             lot_margin=lot_profit.margin if last else None,
-            pms_changes=tuple(r.pms_changes), project_deleted=r.site_deleted))
+            pms_changes=tuple(r.pms_changes), project_deleted=r.site_deleted,
+            facts=(facts[r.project.pk] if r.project is not None else NO_PROJECT_FACTS)))
 
     order_total = sum((ln.order_amount for ln in lines), Decimal(0))
     cost_total = sum((ln.direct_cost for ln in lines), Decimal(0))

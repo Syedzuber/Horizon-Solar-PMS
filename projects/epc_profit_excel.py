@@ -7,13 +7,16 @@ condition). Every figure is a PLAIN VALUE, never a formula (B3 change to H8): fo
 written by openpyxl carry no stored result, so phone and email previews, which do not
 recalculate, would show them blank.
 
-LAYOUT (H8): the title, Finance's ten column headings, one row per customer, one total
-row and FIN-P-B4's "Avg gross margin per kW" line (K5, as Finance's sheet closes), then
-the notes (period, GST-inclusive, confirmed rows only, the date made). One
+LAYOUT (H8): the title, Finance's ten column headings and FIN-P-B5's four project
+columns after them (Location, Status, Responsible BD, Completed On), one row per customer,
+one total row and FIN-P-B4's "Avg gross margin per kW" line (K5, as Finance's sheet
+closes), then the notes (period, GST-inclusive, confirmed rows only, the date made). One
 sheet, landscape, one page wide. Months are real dates shown as May-26; amounts and sizes
 are numbers; percentages are fractions shown with two decimals (0.0296 shows 2.96%).
 Lot of is text ('3 kW (17 No.)') and Average Margin is whole rupees, both on each lot's
-last row (B4 K1, K2).
+last row (B4 K1, K2). Completed On is a real date shown as 12 Mar 2026 (FIN-P-B5 P9),
+except a date not confirmed, which is the text "12 Mar 2026 (not confirmed)" (P7), and
+"Not recorded" / "—", which are text.
 
 TEXT IS ALWAYS TEXT (H9): every string cell is written as a string, so a customer name
 that starts with = + - or @ can never become a formula.
@@ -29,7 +32,7 @@ from openpyxl.cell.cell import TYPE_STRING
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .epc_profit import PERIOD_ALL, REPORT_COLUMNS, REPORT_TITLE
+from .epc_profit import PERIOD_ALL, PROJECT_COLUMNS, REPORT_COLUMNS, REPORT_TITLE
 
 XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -41,6 +44,8 @@ MONEY_PAISE_FORMAT = '#,##0.00;(#,##0.00)'
 #: FIN-P-B2b J14: a negative one in brackets, as the amounts are.
 PERCENT_FORMAT = '0.00%;(0.00%)'
 MONTH_FORMAT = 'mmm-yy'
+#: FIN-P-B5 P9: a completion date, 12 Mar 2026.
+DAY_FORMAT = 'd mmm yyyy'
 SIZE_FORMAT = '0'
 SIZE_PART_FORMAT = '0.00'
 COUNT_FORMAT = '0'
@@ -54,7 +59,9 @@ NO_LINES_TEXT = 'No confirmed customers in this period'
 #: B4 K5: Finance's closing line, under the total row; the figure sits in Profit/(Loss).
 PER_KW_TEXT = 'Avg gross margin per kW'
 
-_WIDTHS = (7, 30, 9, 10, 16, 14, 14, 11, 14, 12)
+#: Finance's ten columns, then FIN-P-B5's four (Location, Status, Responsible BD,
+#: Completed On; the last fits "12 Mar 2026 (not confirmed)").
+_WIDTHS = (7, 30, 9, 10, 16, 14, 14, 11, 14, 12, 18, 13, 20, 25)
 _HEAD_FILL = PatternFill('solid', fgColor='E8F1EC')
 _THIN = Side(style='thin', color='B7C4BC')
 _RULE = Border(top=_THIN, bottom=_THIN)
@@ -112,6 +119,20 @@ def _number(ws, row, column, value, number_format, **style):
     return cell
 
 
+def _write_facts(ws, row, first_column, facts):
+    """FIN-P-B5: a line's four project columns from `first_column` on. Every one is text
+    (H9) except a confirmed completion date, which is a real date (P9). A date not
+    confirmed is text with its mark (P7), so it can never be read as a confirmed one."""
+    _text(ws, row, first_column, facts.location,
+          alignment=Alignment(wrap_text=True, vertical='top'))
+    _text(ws, row, first_column + 1, facts.status)
+    _text(ws, row, first_column + 2, facts.bd)
+    if facts.completed_on is not None and not facts.completed_on_prefilled:
+        _number(ws, row, first_column + 3, facts.completed_on, DAY_FORMAT)
+    else:
+        _text(ws, row, first_column + 3, facts.completed_on_text)
+
+
 def build_workbook(report):
     """The report as an openpyxl Workbook, ready to save. No query."""
     wb = Workbook()
@@ -121,7 +142,9 @@ def build_workbook(report):
     _text(ws, TITLE_ROW, 1, f'{REPORT_TITLE} · {report.period_label}',
           font=Font(bold=True, size=13))
 
-    for column, heading in enumerate(REPORT_COLUMNS, start=1):
+    # FIN-P-B5 P2: Finance's ten, then the project columns. Lot margin % is the page's alone.
+    columns = REPORT_COLUMNS + PROJECT_COLUMNS
+    for column, heading in enumerate(columns, start=1):
         _text(ws, HEADER_ROW, column, heading, font=Font(bold=True), fill=_HEAD_FILL,
               border=_RULE, alignment=Alignment(wrap_text=True, vertical='center'))
 
@@ -141,6 +164,7 @@ def build_workbook(report):
         if line.lot_label is not None:
             _text(ws, row, 9, line.lot_label)
             _number(ws, row, 10, line.lot_average, _money_format(line.lot_average))
+        _write_facts(ws, row, len(REPORT_COLUMNS) + 1, line.facts)
         row += 1
 
     if report.lines:
@@ -149,7 +173,10 @@ def build_workbook(report):
         t = report.totals
         bold = Font(bold=True)
         _text(ws, row, 2, 'Total', font=bold, border=_RULE)
-        for column in (1, 3, 9, 10):
+        # FIN-P-B5 P9: the project columns stay blank on the closing rows; only the rule
+        # runs across them.
+        for column in (1, 3, 9, 10) + tuple(range(len(REPORT_COLUMNS) + 1,
+                                                  len(columns) + 1)):
             ws.cell(row=row, column=column).border = _RULE
         _number(ws, row, 4, t.capacity, _size_format(t.capacity), font=bold, border=_RULE)
         _number(ws, row, 5, t.order_amount, _money_format(t.order_amount), font=bold,

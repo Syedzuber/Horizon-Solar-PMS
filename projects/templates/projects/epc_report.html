@@ -8,7 +8,10 @@
    sd_queue.css) and Finance's ten columns, plus FIN-P-B4's Lot margin % (page only). H10: on a phone the table scrolls inside its own
    box and the S. No. and customer columns stay fixed. H6: a loss is in brackets AND red,
    never colour alone. Every figure is views_epc_profit's text of epc_profit.profit_report(),
-   the result the Excel download writes too.{% endcomment %}
+   the result the Excel download writes too.
+   FIN-P-B5: four project columns (Location, Status, Responsible BD, Completed On) after Lot
+   margin %, under a "From PMS" label, left-aligned, set apart by a rule; Location wraps, the
+   others do not. The table still scrolls in its box with the same two fixed columns.{% endcomment %}
 <link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
 <link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
 <style>
@@ -22,11 +25,15 @@
   .sd .loss { color: var(--sd-crit); }
   .sd .meta { font-size: 12.5px; color: var(--sd-muted); margin: 6px 0 0; }
   .sd .tbox { overflow-x: auto; border: 1px solid var(--sd-line); border-radius: 10px; background: var(--sd-surface); }
-  .sd table.epc { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 1000px; font-size: 13px; }
+  .sd table.epc { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 1650px; font-size: 13px; }
   .sd table.epc th, .sd table.epc td { padding: 7px 10px; border-bottom: 1px solid var(--sd-line); vertical-align: top; background: var(--sd-surface); }
   .sd table.epc th { font-size: 11.5px; font-weight: 600; color: var(--sd-muted); text-align: left; background: var(--sd-surface-2); }
   .sd table.epc .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .sd table.epc tr.lot td { border-top: 2px solid var(--sd-line); }
+  .sd table.epc th.grp { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; padding-top: 5px; padding-bottom: 3px; border-bottom: 0; }
+  .sd table.epc .pms { text-align: left; white-space: nowrap; }
+  .sd table.epc .first { border-left: 2px solid var(--sd-line); }
+  .sd table.epc td.loc { white-space: normal; min-width: 120px; max-width: 180px; overflow-wrap: anywhere; }
   .sd table.epc .sno { position: sticky; left: 0; width: 46px; min-width: 46px; z-index: 1; }
   .sd table.epc .cust { position: sticky; left: 46px; min-width: 170px; z-index: 1; box-shadow: 1px 0 0 var(--sd-line); }
   .sd .empty { background: var(--sd-surface); border: 1px solid var(--sd-line); border-radius: 10px; padding: 18px; color: var(--sd-muted); }
@@ -65,9 +72,10 @@
 
   <div class="tbox" data-table-box>
     <table class="epc" id="epc-lines">
-      <thead><tr>
-        {% for c in columns %}<th scope="col" class="{% if forloop.counter == 1 %}sno{% elif forloop.counter == 2 %}cust{% elif forloop.counter > 3 %}r{% endif %}">{{ c }}</th>{% endfor %}
-      </tr></thead>
+      <thead>
+        <tr><th class="sno grp"></th><th class="cust grp"></th><th class="grp" colspan="{{ finance_column_count|add:'-2' }}"></th><th class="grp pms first" colspan="{{ project_column_count }}" scope="colgroup" data-from-pms>From PMS</th></tr>
+        <tr>{% for c in columns %}<th scope="col" class="{{ c.cls }}">{{ c.label }}</th>{% endfor %}</tr>
+      </thead>
       <tbody>
         {% for l in lines %}
         <tr class="{% if l.lot_first and not forloop.first %}lot{% endif %}" data-line="{{ l.serial }}">
@@ -82,12 +90,16 @@
           <td class="r" data-lot>{{ l.lot_label }}</td>
           <td class="r{% if l.lot_loss %} loss{% endif %}" data-lot-average>{{ l.lot_average }}</td>
           <td class="r{% if l.lot_loss %} loss{% endif %}" data-lot-margin>{{ l.lot_margin }}</td>
+          <td class="pms first loc" data-location>{{ l.location }}</td>
+          <td class="pms" data-status>{{ l.status }}</td>
+          <td class="pms" data-bd>{{ l.bd }}</td>
+          <td class="pms" data-completed-on>{{ l.completed_on }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  <p class="meta">Grouped into three lots by sold size: below 4 kW, 4 to 6 kW, above 6 kW. Each lot's figures are on its last row: Average Margin is the lot's profit per customer; Lot margin % is the lot's profit ÷ its order amount.</p>
+  <p class="meta">Grouped into three lots by sold size: below 4 kW, 4 to 6 kW, above 6 kW. Each lot's figures are on its last row: Average Margin is the lot's profit per customer; Lot margin % is the lot's profit ÷ its order amount. From PMS: read from each customer's site when the report opens; Handed over means the handover is recorded or the Customer Handover task is Done.</p>
   {% else %}
   <div class="empty" data-empty>No confirmed customers in this period</div>
   {% endif %}

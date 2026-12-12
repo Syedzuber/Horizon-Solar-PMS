@@ -807,6 +807,12 @@ def _report_line(line):
         'pms_changed': bool(line.pms_changes),
         'pms_change_text': _change_text(line.pms_changes),
         'project_deleted': line.project_deleted,
+        # FIN-P-B5: the project columns, as epc_profit words them (the Excel writes the
+        # same words); a confirmed completion date in the report's 12 Mar 2026.
+        'location': line.facts.location,
+        'status': line.facts.status,
+        'bd': line.facts.bd,
+        'completed_on': line.facts.completed_on_text,
     }
 
 
@@ -828,8 +834,23 @@ def _report_tiles(report):
 
 
 #: FIN-P-B4 K2: the page shows Finance's ten columns and, beside Average Margin, the lot's
-#: margin per cent. The Excel keeps Finance's ten only.
+#: margin per cent; the Excel leaves Lot margin % out. FIN-P-B5 P2 (agreed 12 Dec): the
+#: project columns come after Lot margin % on the page (after Average Margin in the
+#: Excel), under a "From PMS" label.
 REPORT_PAGE_COLUMNS = epc_profit.REPORT_COLUMNS + ('Lot margin %',)
+REPORT_PAGE_PROJECT_COLUMNS = epc_profit.PROJECT_COLUMNS
+
+
+def _report_headers():
+    """The page's column headings with their cell class: the two fixed columns (S. No.,
+    Customer), Month, the figures right-aligned, then the project columns left-aligned
+    (FIN-P-B5), the first of them carrying the rule that sets them apart."""
+    out = []
+    for i, label in enumerate(REPORT_PAGE_COLUMNS):
+        out.append({'label': label, 'cls': ('sno', 'cust', '')[i] if i < 3 else 'r'})
+    for i, label in enumerate(REPORT_PAGE_PROJECT_COLUMNS):
+        out.append({'label': label, 'cls': 'pms first' if i == 0 else 'pms'})
+    return out
 
 
 def report_query(period):
@@ -858,7 +879,9 @@ def epc_report_page(request):
     report = epc_profit.profit_report(request.GET.get('fy'))
     return render(request, 'projects/epc_report.html', {
         'report': report,
-        'columns': REPORT_PAGE_COLUMNS,
+        'columns': _report_headers(),
+        'finance_column_count': len(REPORT_PAGE_COLUMNS),
+        'project_column_count': len(REPORT_PAGE_PROJECT_COLUMNS),
         'periods': [{'value': v, 'label': label, 'active': v == report.period,
                      'href': report_query(v)} for v, label in report.periods],
         'lines': [_report_line(line) for line in report.lines],
