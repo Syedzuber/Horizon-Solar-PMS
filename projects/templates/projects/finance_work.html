@@ -62,6 +62,8 @@
            placeholder="Search site, invoice, challan, vendor, PO" aria-label="Search Finance work" maxlength="100">
     {% if params.focus %}<input type="hidden" name="focus" value="{{ params.focus }}">{% endif %}
     {% if params.ptype %}<input type="hidden" name="ptype" value="{{ params.ptype }}">{% endif %}
+    {% comment %}FIN-D-B0b (Q2): a search inside "M1 only" stays M1 only.{% endcomment %}
+    {% if params.kind %}<input type="hidden" name="kind" value="{{ params.kind }}">{% endif %}
     <button type="submit" class="btn btn-sm btn-brand">Search</button>
     {% if filtered %}<a href="{{ clear_href }}" class="btn btn-sm btn-outline-secondary">Show everything</a>{% endif %}
   </form>
@@ -71,6 +73,10 @@
     <div class="qhead">
       <h2 id="h-milestones">{{ sections.milestones }} <span class="qn num{% if not to_act %} z{% endif %}">{{ to_act|length }}</span></h2>
       <span class="meta">Residential. M1 advance: confirm the money, no invoice. M2 and M3: invoice once the task before the invoice is Done. Rows to check first, then longest wait.</span>
+      {% comment %}FIN-D-B0b (Q2): while ?kind= cuts the list (a Finance dashboard card, or a
+         milestone tile), say so, with the way back to both kinds. The heading's count above
+         is the cut list's, so it equals the card that opened it.{% endcomment %}
+      {% if kind_label %}<span class="meta" data-kind-filter="{{ params.kind }}"><span class="pill info">Showing: {{ kind_label }}</span> · <a href="{{ all_milestones_href }}" data-all-milestones>Show all milestones</a></span>{% endif %}
     </div>
     <div class="qcols" style="--cols: minmax(0,1.3fr) minmax(0,1.2fr) minmax(0,.9fr) minmax(0,1fr);" aria-hidden="true">
       <div>Site</div><div>Milestone</div><div>Waiting since</div><div>Waiting</div>
@@ -97,10 +103,12 @@
         </div>
       </div>
       {% empty %}
-      <div class="qempty">{% if params.q %}No milestone to act on matches this search.{% else %}Nothing to act on: every advance is confirmed and every due milestone is invoiced.{% endif %}</div>
+      <div class="qempty">{% if params.q %}No milestone to act on matches this search.{% elif params.kind == 'advance' %}No M1 advance to confirm.{% elif params.kind == 'invoice' %}No M2/M3 invoice due.{% else %}Nothing to act on: every advance is confirmed and every due milestone is invoiced.{% endif %}</div>
       {% endfor %}
     </div>
-    <div class="qfoot" data-not-due>{{ not_due }} more M2/M3 not yet due (the task before the invoice is not Done yet).</div>
+    {% comment %}FIN-D-B0b (Q2): the not-yet-due line is about M2/M3, so it is hidden under the
+       M1-only filter and kept under the M2/M3 one (context, not counted in the heading).{% endcomment %}
+    {% if params.kind != 'advance' %}<div class="qfoot" data-not-due>{{ not_due }} more M2/M3 not yet due (the task before the invoice is not Done yet).</div>{% endif %}
   </section>
   {% endif %}
 

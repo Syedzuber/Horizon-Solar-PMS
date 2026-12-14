@@ -70,8 +70,10 @@ receipts (FIN-M-B5-4a). The lines are fetched by the same window filter rather
 than prefetched, because Django skips a prefetch when there are no receipts and the count
 would then depend on the data.
 
-STATE LIVES IN THE URL: q (search), focus (one section) and ptype (payment type). Alpine
-holds only whether a row is open. No fetch, no XHR.
+STATE LIVES IN THE URL: q (search), focus (one section), ptype (payment type) and, with
+focus=milestones only, kind (FIN-D-B0b: 'advance' = M1 only, 'invoice' = M2/M3 due only,
+cut after the tiles are counted). Alpine holds only whether a row is open. No fetch, no
+XHR.
 
 AMOUNTS are whole rupees in Indian grouping (views._format_inr) everywhere on the page; a
 blank amount reads "amount not set", never ₹0 (76 of 78 milestones have no agreed amount).
@@ -166,6 +168,14 @@ CLIENT_RECEIPT_SECTIONS = {
 
 #: FIN-M-B5-4a: where an action on a receipt page returns to on this page (ruling 1).
 RECEIPTS_TO_CONFIRM_ANCHOR = '#sec-to-confirm'
+
+#: FIN-D-B0b (D2): the `kind` filter on "Milestones to act on" -> the pill's words. The
+#: keys are MilestoneRow.kind values of the to-act list, so the Finance dashboard's cards 1
+#: (M1 advances to confirm) and 2 (Invoices to raise) open exactly the rows they count.
+MILESTONE_KINDS = {
+    'advance': 'M1 advances only',
+    'invoice': 'M2/M3 due to invoice only',
+}
 
 
 SEARCH_MAX = 100
@@ -750,13 +760,20 @@ def _clean_params(data):
     (_payment_section). Shared by the page's own GET and the FIN-M-RT return marker, so
     the filters a save returns to are cleaned by exactly the rule the page applies."""
     focus = data.get('focus', '')
+    focus = focus if focus in SECTIONS or focus in CLIENT_RECEIPT_SECTIONS else ''
     ptype = data.get('ptype', '')
+    kind = data.get('kind', '')
     return {
         'q': data.get('q', '').strip()[:SEARCH_MAX],
         # A client-receipt focus is accepted here and dropped in the view for a viewer
         # who does not see those sections (FIN-M-B5-4a).
-        'focus': focus if focus in SECTIONS or focus in CLIENT_RECEIPT_SECTIONS else '',
+        'focus': focus,
         'ptype': ptype if ptype in TYPE_LABELS else '',
+        # FIN-D-B0b (Q1): kept only with focus=milestones. An M1-only list beside every
+        # other section would read as the whole page being cut, and no card opens that.
+        # Decided here, not in the view, so the return marker obeys the same rule. Added
+        # last so a query string without it is exactly what it was before.
+        'kind': kind if focus == 'milestones' and kind in MILESTONE_KINDS else '',
     }
 
 
@@ -793,8 +810,8 @@ def finance_work_return(data, user):
     the request is ever redirected to — and `user` may open this page
     (permissions.user_can_view_finance_work: Finance, CEO, Admin, System Admin; anyone
     else would be sent to a 403, so they keep today's behaviour). rq is re-parsed and
-    passed through _clean_params, so only q, focus and ptype survive, each checked as
-    the page checks it; any other key in rq is dropped. Costs no query.
+    passed through _clean_params, so only q, focus, ptype and kind (FIN-D-B0b) survive,
+    each checked as the page checks it; any other key in rq is dropped. Costs no query.
     """
     if data.get('return') != RETURN_FINANCE_WORK:
         return None
@@ -881,12 +898,24 @@ def finance_work(request):
     damaged = sum(1 for r in receipts if r.state == 'damaged')
     partial = sum(1 for r in receipts if r.state == 'partial')
 
-    def tile(key, label, value, detail, tone=''):
-        active = params['focus'] == key
+    # FIN-D-B0b: the kind filter cuts "Milestones to act on" only, and only here, AFTER the
+    # two milestone tiles were counted above, so a tile reads the same with or without it
+    # (the Finance dashboard's card counts equal the tiles). A list cut in Python: no query.
+    if params['kind']:
+        to_act = [r for r in to_act if r.kind == params['kind']]
+
+    def tile(key, label, value, detail, tone='', kind=''):
+        # FIN-D-B0b (Q3): a milestone tile is pressed only when its own kind is the filter;
+        # focus=milestones with no kind presses neither, and a click then narrows to the
+        # tile's kind. Every other tile passes kind='' and behaves as before (kind is
+        # always '' unless the focus is milestones).
+        active = params['focus'] == key and params['kind'] == kind
         return {'key': key, 'label': label, 'value': value, 'detail': detail,
                 'tone': tone if value else '', 'active': active,
-                # A second click on the active tile shows every section again.
-                'href': _query(params, focus='' if active else key)}
+                # A second click on the active tile shows every section again. Other tiles
+                # drop kind (it means nothing outside the milestones focus).
+                'href': _query(params, focus='' if active else key,
+                               kind='' if active else kind)}
 
     invoiced_detail = f'{rupees(due_sum)} due'
     if due_unset:
@@ -897,9 +926,10 @@ def finance_work(request):
     invoiced_detail += f' · {old_invoices} over {INVOICE_OLD_DAYS} days'
     totals = payments['totals']
     tiles = [
-        tile('milestones', 'M1 advances to confirm', advances, 'Residential, no invoice', 'warn'),
+        tile('milestones', 'M1 advances to confirm', advances, 'Residential, no invoice', 'warn',
+             kind='advance'),
         tile('milestones', 'M2/M3 due to invoice', to_invoice,
-             f'{not_due} more not yet due', 'warn'),
+             f'{not_due} more not yet due', 'warn', kind='invoice'),
         tile('invoiced', 'Invoiced, awaiting payment', len(invoiced), invoiced_detail,
              'crit' if old_invoices else ''),
     ]
@@ -932,6 +962,11 @@ def finance_work(request):
         'client_sections': CLIENT_RECEIPT_SECTIONS,
         'to_act': to_act,
         'not_due': not_due,
+        # FIN-D-B0b (Q2): the pill's words while a kind filter is on ('' otherwise), and
+        # its "Show all milestones" link: the filter off, the milestones focus and search
+        # kept.
+        'kind_label': MILESTONE_KINDS.get(params['kind'], ''),
+        'all_milestones_href': _query(params, kind=''),
         'invoiced': invoiced,
         'agreed_fallback_label': AGREED_FALLBACK_LABEL,
         'payments': payments,
@@ -945,7 +980,7 @@ def finance_work(request):
         'confirmed_recent': confirmed_recent,
         # Collapsed by default (F7); open when it is the one section asked for.
         'confirmed_open': params['focus'] == 'confirmed_recent',
-        'clear_href': _query(params, q='', focus=''),
+        'clear_href': _query(params, q='', focus='', kind=''),
         'filtered': bool(params['q'] or focus),
         'today': today,
         # FIN-P-B2 G13: the EPC costs link, only for those that screen admits (active
