@@ -27,6 +27,7 @@ from . import views_finance_work  # FIN-M-B8a Finance work page — separate mod
 from . import views_finance_head  # FIN-H-B3 Finance Head page — separate module, same pattern
 from . import views_epc_profit  # FIN-P-B2 EPC costs screen — separate module, same pattern
 from . import views_receipts  # FIN-M-B5-3 record a client receipt — separate module, same pattern
+from . import views_goods_received  # GR-B1 Goods received page — separate module, same pattern
 from . import video_proto  # GRN-V0 throwaway video prototype — delete with the prototype
 
 urlpatterns = [
@@ -71,6 +72,10 @@ urlpatterns = [
     # FIN-M-B8a Finance work page — Finance works from it; CEO, Admin and System Admin read
     # it (permissions.user_can_view_finance_work); everyone else 403. GET only.
     path('finance/work/',            views_finance_work.finance_work, name='finance_work'),
+    # GR-B1 Goods received page — every challan on a live site with its GRNs, read only.
+    # Finance, SCM, CEO, Admin and System Admin with an active login and profile
+    # (permissions.user_can_view_goods_received); everyone else 403. GET only.
+    path('deliveries/received/',     views_goods_received.goods_received, name='goods_received'),
     # FIN-H-B3 Finance Head page — the Finance Head, CEO, Admin and System Admin
     # (permissions.user_can_view_finance_head_page, H12); everyone else 403. GET only.
     path('finance/head/',            views_finance_head.finance_head, name='finance_head'),

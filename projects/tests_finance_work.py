@@ -530,9 +530,10 @@ class PageTests(FinanceWorkFixture):
         for href in set(re.findall(r'href="(/[^"?#]*)', page)):
             with self.subTest(href=href):
                 # FIN-P-B2 G13: finance_epc, the EPC costs link Finance users see.
+                # GR-B1 B14: goods_received, "See all goods received" on the receipts section.
                 self.assertIn(resolve(href).url_name,
                               {'project_overview', 'payment_queue', 'delivery_challan_detail',
-                               'site_dashboard', 'finance_epc'})
+                               'site_dashboard', 'finance_epc', 'goods_received'})
 
     def test_the_project_page_card_carries_the_anchor(self):
         response = self.get(self.finance, reverse('project_overview', args=[self.a.project_id]))

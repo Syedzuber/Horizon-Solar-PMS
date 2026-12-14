@@ -255,7 +255,7 @@
   <section class="qsec" id="sec-receipts" aria-labelledby="h-receipts">
     <div class="qhead">
       <h2 id="h-receipts">{{ sections.receipts }} <span class="qn num{% if not receipts %} z{% endif %}">{{ receipts|length }}</span></h2>
-      <span class="meta">Every project type, by receipt date. Damaged first. "Confirmed with photo" = the site engineer recorded it with a photo. Read only.</span>
+      <span class="meta">Every project type, by receipt date. Damaged first. "Confirmed with photo" = the site engineer recorded it with a photo. Read only. <a href="{% url 'goods_received' %}" data-goods-received-link>See all goods received</a></span>
     </div>
     <div class="qcols" style="--cols: minmax(0,.9fr) minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,.9fr) minmax(0,1.1fr);" aria-hidden="true">
       <div>Receipt</div><div>Challan · vendor</div><div>Site</div><div>Lines</div><div>State</div>

@@ -3775,6 +3775,37 @@ def user_can_open_damage_photo(user, project, photo):
     return user_can_manage_dc_documents(user, project)
 
 
+# GR-B1 (ruling B1, 14 Dec 2026) — who may open the Goods received page
+# (/deliveries/received/): every delivery challan on every live site with its receipts.
+# Finance reconciles vendor payments from it; SCM raises the challans; CEO, Admin and
+# System Admin read it. Every one of the five is portfolio-wide in user_can_view_project()
+# (PORTFOLIO_VIEW_ROLES, or System Admin's own branch), so a page that lists the whole
+# portfolio shows them nothing they could not already open site by site. Its own set, not
+# DASHBOARD_PORTFOLIO_ROLES aliased: that set is the Site Dashboard's, and a change to who
+# sees the dashboard must not silently change who reads every challan.
+# NOT the challan page's audience: CEO and System Admin read this page but still cannot
+# open a challan (DC_DETAIL_ROLES), which is why the page draws its receipt links only
+# for user_has_dc_read_role() (GR-B1 ruling B2(b); widening that is GR-B1b).
+GOODS_RECEIVED_ROLES = frozenset({'Finance', 'SCM', 'CEO', 'Admin', 'System Admin'})
+
+
+def user_can_view_goods_received(user):
+    """Return True if `user` may open the Goods received page (GR-B1, ruling B1).
+
+    Allowed: an authenticated user whose login (User.is_active) and profile
+    (UserProfile.is_active) are both active, with a role in GOODS_RECEIVED_ROLES —
+    Finance, SCM, CEO, Admin, System Admin.
+    Blocked: PM and Project Coordinator (they read their own sites' challans on the site
+    pages; this page is the whole portfolio), Site Engineer, Design, BD, anyone with no
+    profile, and anyone deactivated on either model — a deactivated profile keeps a
+    working login (nothing refuses it at sign-in), so the flag is asked here, as for
+    Finance on the challan page (user_has_dc_read_role).
+    Not project-scoped, so it costs no query.
+    """
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in GOODS_RECEIVED_ROLES
+
+
 def user_can_see_project_money(user, project):
     """Return True if `user` may see money on `project`'s own pages (AF-1).
 

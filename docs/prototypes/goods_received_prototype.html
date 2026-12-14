@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Goods received — Finance</title>
+<meta name="claude:search" content="Prototype of a Finance page in a solar project management system that lists goods received notes against delivery challans, grouped by tender and site. Finance expands a site and challan to see received quantities, photos and damage, then marks each receipt cleared for payment or on hold with a note. Green and white Bootstrap layout with summary tiles, filters and collapsible cards, built for phone and desktop.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+<script>
+{const r=document.documentElement;const s=()=>{const t=r.getAttribute('data-theme');r.setAttribute('data-bs-theme',t==='dark'||(!t&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light')};s();new MutationObserver(s).observe(r,{attributes:true,attributeFilter:['data-theme']});}
+</script>
+<style>
+:root{color-scheme:light dark;--g:#1a7a4a;--g2:#7cb847;--gold:#f0a829;--navy:#243a6b;--red:#c0392b;--bg:light-dark(#f4f6f4,#101512);--card:light-dark(#fff,#18201b);--line:light-dark(#e2e7e3,#2a342d);--mute:light-dark(#5d6b62,#a2b0a7)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+[x-cloak]{display:none!important}
+.mute{color:var(--mute)}.sm{font-size:13px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div x-data="page()" x-cloak>
+
+<style>
+.top{background:var(--g);color:#fff}
+.top h1{font-size:clamp(26px,4vw,36px);line-height:1.1;margin:0;font-weight:700}
+.proto{background:var(--gold);color:#1d1d1d;font-size:13px}
+.role .btn{min-height:40px}
+</style>
+<div class="proto px-3 py-2 text-center">Prototype with sample data shaped on production (14 Dec). Buttons work on this page only; nothing is saved.</div>
+<header class="top px-3 pt-3 pb-4">
+  <div class="container-xl px-0">
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+      <div>
+        <div class="sm opacity-75">Horizon Solar PMS · Finance</div>
+        <h1>Goods received</h1>
+        <div class="opacity-75 mt-1">Material confirmed at site, by delivery challan. Clear each receipt before paying the vendor.</div>
+      </div>
+      <div class="role btn-group" role="group" aria-label="View as">
+        <template x-for="r in ['Finance','SCM','CEO']" :key="r">
+          <button type="button" class="btn btn-sm" :class="role===r?'btn-light':'btn-outline-light'" @click="role=r" x-text="'View as '+r"></button>
+        </template>
+      </div>
+    </div>
+  </div>
+</header>
+
+<style>
+.tiles{margin-top:-18px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;text-align:left;width:100%;min-height:84px;color:inherit}
+.tile:focus-visible{outline:3px solid var(--g2)}
+.tile.on{border-color:var(--g);box-shadow:0 0 0 2px var(--g) inset}
+.tile b{display:block;font-size:30px;line-height:1.1}
+.tile.warn b{color:var(--gold)}.tile.bad b{color:var(--red)}.tile.ok b{color:var(--g)}
+</style>
+<section class="container-xl tiles">
+  <div class="row g-2">
+    <template x-for="t in tiles()" :key="t.k">
+      <div class="col-6 col-md-3">
+        <button type="button" class="tile" :class="[t.cls, clr===t.k?'on':'']" @click="clr = clr===t.k ? 'all' : t.k">
+          <b x-text="t.n"></b>
+          <span x-text="t.label"></span>
+          <div class="sm mute" x-text="t.sub"></div>
+        </button>
+      </div>
+    </template>
+  </div>
+</section>
+
+<style>
+.tabs .nav-link{color:var(--mute);min-height:44px}
+.tabs .nav-link.active{color:var(--g);font-weight:600;border-bottom:3px solid var(--g)}
+.filters .form-control,.filters .form-select{font-size:16px;min-height:44px}
+</style>
+<section class="container-xl mt-3">
+  <ul class="nav tabs border-bottom">
+    <template x-for="t in tabs()" :key="t.k">
+      <li class="nav-item"><button type="button" class="nav-link border-0 bg-transparent" :class="tab===t.k&&'active'" @click="tab=t.k;tender='';" x-text="t.label+' · '+t.n"></button></li>
+    </template>
+  </ul>
+  <div class="filters row g-2 mt-2">
+    <div class="col-12 col-md-4"><input type="search" class="form-control" placeholder="Site code, challan or GRN number" x-model.debounce.200ms="q" aria-label="Search"></div>
+    <div class="col-6 col-md-2" x-show="tab==='OPEX'"><select class="form-select" x-model="tender" aria-label="Tender"><option value="">All tenders</option><template x-for="t in tendersOfTab()" :key="t.id"><option :value="t.id" x-text="t.name"></option></template></select></div>
+    <div class="col-6 col-md-2"><select class="form-select" x-model="vendor" aria-label="Vendor"><option value="">All vendors</option><template x-for="v in vendors" :key="v"><option :value="v" x-text="v"></option></template></select></div>
+    <div class="col-6 col-md-2"><input type="date" class="form-control" x-model="from" aria-label="Received from"></div>
+    <div class="col-6 col-md-2"><input type="date" class="form-control" x-model="to" aria-label="Received to"></div>
+  </div>
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2 sm">
+    <span class="mute" x-text="summary()"></span>
+    <span class="d-flex gap-2">
+      <button type="button" class="btn btn-sm btn-link text-decoration-none" x-show="active()" @click="reset()">Clear filters</button>
+      <button type="button" class="btn btn-sm btn-outline-success" @click="toast('Excel export: downloads the rows shown, with clearance status. Not available in the prototype.')"><i class="bi bi-file-earmark-spreadsheet"></i> Excel</button>
+    </span>
+  </div>
+</section>
+
+<style>
+.tender{margin-top:20px}
+.tender h2{font-size:18px;font-weight:700;margin:0}
+.site{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-top:8px}
+.site>button{all:unset;display:flex;gap:10px;align-items:center;width:100%;padding:12px 14px;cursor:pointer;min-height:52px}
+.site>button:focus-visible{outline:3px solid var(--g2);border-radius:12px}
+.chev{transition:transform .15s}.open>button .chev{transform:rotate(90deg)}
+.pill{display:inline-block;font-size:12px;border-radius:99px;padding:2px 9px;font-weight:600;white-space:nowrap}
+.p-wait{background:#fff3d6;color:#7a5200}.p-held{background:#fde2df;color:#8c1d12}.p-ok{background:#dcf3e6;color:#145c38}.p-grey{background:#e9ecef;color:#495057}.p-late{background:#fde2df;color:#8c1d12}.p-navy{background:#e1e7f5;color:var(--navy)}
+[data-bs-theme=dark] .p-wait{background:#4a3a10;color:#ffd98a}[data-bs-theme=dark] .p-held,[data-bs-theme=dark] .p-late{background:#4d1d18;color:#ffb4aa}[data-bs-theme=dark] .p-ok{background:#163d28;color:#9fe0b9}[data-bs-theme=dark] .p-grey{background:#30363b;color:#cfd4d8}[data-bs-theme=dark] .p-navy{background:#1f2a45;color:#b9c7ee}
+.dc{border-top:1px solid var(--line);padding:0 14px}
+.dc>button{all:unset;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;width:100%;padding:12px 0;cursor:pointer;min-height:48px}
+.dc>button:focus-visible{outline:3px solid var(--g2)}
+.grn{border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px;background:light-dark(#fafcfa,#141b16)}
+.grn table{font-size:14px;margin:8px 0}
+.grn th{font-weight:600;color:var(--mute);font-size:12px}
+.dmg{color:var(--red);font-weight:600}
+.hist{border-left:3px solid var(--line);padding-left:10px;margin-top:8px}
+.act .btn{min-height:44px}
+.act textarea{font-size:16px}
+</style>
+<main class="container-xl pb-5">
+  <template x-for="t in shownTenders()" :key="t.id">
+    <section class="tender">
+      <div class="d-flex flex-wrap justify-content-between align-items-baseline gap-2">
+        <h2 x-text="t.name"></h2>
+        <span class="sm mute" x-text="tenderLine(t)"></span>
+      </div>
+      <template x-for="s in shownSites(t)" :key="s.code">
+        <div class="site" :class="open[s.code]&&'open'">
+          <button type="button" @click="toggle(s.code)" :aria-expanded="!!open[s.code]">
+            <i class="bi bi-chevron-right chev"></i>
+            <span class="flex-grow-1">
+              <strong x-text="s.code"></strong> <span class="mute" x-text="'· '+s.place"></span>
+              <div class="sm mute" x-text="siteLine(s)"></div>
+            </span>
+            <span class="pill p-wait" x-show="siteCount(s,'awaiting')" x-text="siteCount(s,'awaiting')+' to clear'"></span>
+            <span class="pill p-held" x-show="siteCount(s,'held')" x-text="siteCount(s,'held')+' on hold'"></span>
+          </button>
+          <div x-show="open[s.code]" x-collapse>
+            <template x-for="d in shownDcs(s)" :key="d.id">
+              <div class="dc">
+                <button type="button" @click="toggle('dc'+d.id)" :aria-expanded="!!open['dc'+d.id]">
+                  <i class="bi bi-chevron-right chev" :style="open['dc'+d.id]&&'transform:rotate(90deg)'"></i>
+                  <span class="flex-grow-1">
+                    <span class="fw-semibold" x-text="'DC '+d.no"></span>
+                    <div class="sm mute" x-text="d.vendor+' · dated '+fmt(d.date)"></div>
+                  </span>
+                  <span class="pill" :class="dcPill(d).c" x-text="dcPill(d).t"></span>
+                  <span class="pill p-navy" x-show="grnsOf(d).length" x-text="clearLine(d)"></span>
+                  <span class="pill p-late" x-show="correctedAfter(d)">Corrected after clearing</span>
+                </button>
+                <div x-show="open['dc'+d.id]" x-collapse class="pb-2">
+                  <div class="sm mute mb-2" x-show="!grnsOf(d).length" x-text="noReceiptLine(d)"></div>
+                  <template x-for="g in grnsOf(d)" :key="g.no">
+                    <article class="grn">
+                      <div class="d-flex flex-wrap justify-content-between gap-2">
+                        <div>
+                          <strong x-text="g.no"></strong>
+                          <span class="pill ms-1" :class="g.kind==='receipt'?'p-grey':(g.kind==='correction'?'p-navy':'p-grey')" x-text="kindLabel(g)"></span>
+                          <div class="sm mute" x-text="'Received '+fmt(g.date)+' · recorded by '+g.by"></div>
+                          <div class="sm mute" x-show="g.reason" x-text="'Reason: '+g.reason"></div>
+                        </div>
+                        <span class="pill align-self-start" :class="clrPill(g).c" x-text="clrPill(g).t"></span>
+                      </div>
+                      <div class="table-responsive">
+                        <table class="table table-sm align-middle mb-1">
+                          <thead><tr><th>Item</th><th class="text-end">On DC</th><th class="text-end">Received</th><th class="text-end">Damaged</th></tr></thead>
+                          <tbody>
+                            <template x-for="l in g.lines" :key="l.d">
+                              <tr>
+                                <td><span x-text="l.d"></span> <span class="mute sm" x-text="'('+l.u+')'"></span></td>
+                                <td class="text-end" x-text="l.q"></td>
+                                <td class="text-end"><span x-show="l.b!=null" class="mute sm" x-text="l.b+' → '"></span><span x-text="l.r" :class="l.r<l.q&&'text-warning-emphasis fw-semibold'"></span></td>
+                                <td class="text-end" :class="l.x>0&&'dmg'" x-text="l.x"></td>
+                              </tr>
+                            </template>
+                          </tbody>
+                        </table>
+                      </div>
+                      <div class="d-flex flex-wrap justify-content-between gap-2 sm">
+                        <span class="mute" x-text="docLine(g)"></span>
+                        <a href="#" @click.prevent="toast('Opens the challan page at '+g.no+' with its photos and documents.')" class="text-decoration-none" style="color:var(--g)">Open receipt and photos <i class="bi bi-box-arrow-up-right"></i></a>
+                      </div>
+                      <div class="sm dmg mt-1" x-show="dmg(g)" x-text="dmg(g)+' damaged · damage Issue raised to the site PM'"></div>
+
+                      <div class="act mt-2" x-show="g.kind!=='imported'">
+                        <template x-if="role==='Finance' && !g.mode">
+                          <div class="d-flex flex-wrap gap-2">
+                            <button type="button" class="btn btn-success" x-show="g.state!=='cleared'" @click="start(g,'clear')"><i class="bi bi-check2-circle"></i> Clear for payment</button>
+                            <button type="button" class="btn btn-outline-danger" x-show="g.state==='awaiting'" @click="start(g,'hold')"><i class="bi bi-pause-circle"></i> Hold</button>
+                            <button type="button" class="btn btn-outline-secondary" x-show="g.state!=='awaiting'" @click="start(g,'undo')"><i class="bi bi-arrow-counterclockwise"></i> Undo</button>
+                          </div>
+                        </template>
+                        <template x-if="role==='Finance' && g.mode">
+                          <div>
+                            <label class="form-label sm fw-semibold mb-1" :for="'n'+g.no" x-text="noteLabel(g)"></label>
+                            <textarea class="form-control" rows="2" :id="'n'+g.no" x-model="g.note" :placeholder="notePh(g)"></textarea>
+                            <div class="sm text-danger mt-1" x-show="g.err" x-text="g.err"></div>
+                            <div class="d-flex gap-2 mt-2">
+                              <button type="button" class="btn" :class="g.mode==='hold'?'btn-danger':(g.mode==='undo'?'btn-secondary':'btn-success')" @click="confirm(g)" x-text="g.mode==='clear'?'Confirm clear':(g.mode==='hold'?'Put on hold':'Confirm undo')"></button>
+                              <button type="button" class="btn btn-link text-decoration-none" @click="g.mode=null">Cancel</button>
+                            </div>
+                          </div>
+                        </template>
+                        <div x-show="role!=='Finance' && g.state==='held'" class="sm p-2 rounded" style="background:light-dark(#fde2df,#4d1d18)" x-text="'Finance hold: '+lastNote(g)"></div>
+                        <div class="hist sm" x-show="g.hist.length">
+                          <template x-for="h in g.hist.slice().reverse()" :key="h.at+h.t">
+                            <div><span class="fw-semibold" x-text="h.t"></span> <span class="mute" x-text="'by '+h.by+' · '+h.at"></span><span x-show="h.note" x-text="' — '+h.note"></span></div>
+                          </template>
+                        </div>
+                      </div>
+                      <div class="sm mute mt-2" x-show="g.kind==='imported'">Before receipt records began — not clearable here.</div>
+                    </article>
+                  </template>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </template>
+    </section>
+  </template>
+  <div class="text-center mute py-5" x-show="!shownTenders().length">No challans match these filters.</div>
+  <p class="sm mute mt-4 mb-0">No rates, amounts or order values appear on this page: vendor orders and payments are not recorded in PMS yet.</p>
+</main>
+
+<div class="position-fixed bottom-0 start-50 translate-middle-x mb-3 px-3 py-2 rounded-3 text-white sm shadow" style="background:var(--navy);max-width:92vw;z-index:9" x-show="msg" x-transition x-text="msg"></div>
+</div>
+
+<script>
+{
+const TENDERS=[
+ {id:'ipg',name:'IPGCL Green',type:'OPEX'},
+ {id:'mpu',name:'MPUVNL',type:'OPEX'},
+ {id:'ukr',name:'Rashtrapati Udyan – Dehradun',type:'OPEX'},
+ {id:'res',name:'Residential',type:'Residential'}];
+const SITES=[
+ {code:'2423',place:'Rohini, Delhi',t:'ipg'},{code:'2108',place:'Narela, Delhi',t:'ipg'},{code:'2216',place:'Bawana, Delhi',t:'ipg'},{code:'1918',place:'Dwarka, Delhi',t:'ipg'},
+ {code:'MPV-031',place:'Bhopal',t:'mpu'},{code:'MPV-047',place:'Sehore',t:'mpu'},{code:'MPV-052',place:'Vidisha',t:'mpu'},
+ {code:'UKRU001',place:'Dehradun',t:'ukr'},
+ {code:'HRP-RES-2026-012',place:'Jhansi',t:'res'},{code:'HRP-RES-2026-019',place:'Gwalior',t:'res'}];
+const SUN='Sunshell Connect Private Limited';
+const DCS=[
+ {id:1,no:'HRP-IPGCL-G-BOS/26-11-008',site:'2423',vendor:SUN,date:'2026-11-24',exp:'2026-11-27',st:'Received'},
+ {id:2,no:'HRP-IPGCL-G-BOS/26-11-007',site:'2108',vendor:SUN,date:'2026-11-24',exp:'2026-11-27',st:'Received'},
+ {id:3,no:'SOL/DL/1142',site:'2108',vendor:'SOLEONE',date:'2026-11-18',exp:'2026-11-22',st:'Partially Received'},
+ {id:4,no:'HRP-IPGCL-G-BOS/26-12-001',site:'2216',vendor:SUN,date:'2026-12-02',exp:'2026-12-05',st:'Received'},
+ {id:5,no:'HRP-IPGCL-G-BOS/26-12-002',site:'1918',vendor:SUN,date:'2026-12-04',exp:'2026-12-08',st:'Expected',lines:'Solar PV module 545 Wp × 64'},
+ {id:6,no:'HRP-MPU-BOS/26-11-014',site:'MPV-031',vendor:SUN,date:'2026-11-12',exp:'2026-11-15',st:'Received'},
+ {id:7,no:'RS/2611/066',site:'MPV-047',vendor:'ROSHI',date:'2026-11-20',exp:'2026-11-24',st:'Received'},
+ {id:8,no:'HRP-MPU-BOS/26-12-002',site:'MPV-052',vendor:SUN,date:'2026-12-05',exp:'2026-12-09',st:'Received'},
+ {id:9,no:'SUC-118',site:'MPV-052',vendor:'Sucon',date:'2026-12-06',exp:'2026-12-10',st:'Expected',lines:'Earthing kit × 4'},
+ {id:10,no:'HRP-UK-BOS/26-10-004',site:'UKRU001',vendor:SUN,date:'2026-10-28',exp:'2026-10-31',st:'Received'},
+ {id:11,no:'HRP-UK-BOS/26-11-009',site:'UKRU001',vendor:SUN,date:'2026-11-14',exp:'2026-11-17',st:'Received'},
+ {id:12,no:'SOL/RES/0877',site:'HRP-RES-2026-012',vendor:'SOLEONE',date:'2026-11-19',exp:'2026-11-21',st:'Received'},
+ {id:13,no:'RS/2612/012',site:'HRP-RES-2026-019',vendor:'ROSHI',date:'2026-12-03',exp:'2026-12-16',st:'Expected',lines:'Solar PV module 545 Wp × 6 · Inverter 3 kW × 1'}];
+const H=(t,by,at,note='')=>({t,by,at,note});
+const G=(no,dc,date,by,kind,docs,lines,state,hist=[],reason='')=>({no,dc,date,by,kind,docs,lines,state,hist,reason,mode:null,note:'',err:''});
+const L=(d,u,q,r,x=0,b=null)=>({d,u,q,r,x,b});
+const GRNS=[
+ G('GRN-000041',1,'2026-11-28','abhishek','receipt',{p:3,s:1},[L('Solar PV module 545 Wp','Nos',92,92),L('DC cable 4 sq mm','m',600,600)],'awaiting'),
+ G('GRN-000040',2,'2026-11-27','sudhanshu','receipt',{p:2},[L('String inverter 50 kW','Nos',1,1),L('ACDB','Nos',1,1)],'cleared',[H('Cleared','santosh','29 Nov 2026, 11:20')]),
+ G('GRN-000031',3,'2026-11-21','sudhanshu','receipt',{p:2},[L('MMS structure set','Set',1,1),L('Earthing kit','Set',3,2)],'held',[H('Held','shankey','24 Nov 2026, 16:05','Vendor bill shows 3 earthing kits; site received 2')]),
+ G('GRN-000044',4,'2026-12-06','abhijeet','receipt',{p:4,o:1},[L('Solar PV module 545 Wp','Nos',120,120,2),L('String inverter 60 kW','Nos',1,1)],'awaiting'),
+ G('GRN-000028',6,'2026-11-16','vikas','receipt',{p:2},[L('Solar PV module 545 Wp','Nos',72,72),L('DC cable 4 sq mm','m',450,450)],'cleared',[H('Cleared','santosh','18 Nov 2026, 10:42')]),
+ G('GRN-000029',6,'2026-11-19','subhash','correction',{p:1},[L('DC cable 4 sq mm','m',450,440,0,450)],'awaiting',[],'Site count was 440 m; SE had typed the challan quantity'),
+ G('GRN-000036',7,'2026-11-25','vikas','receipt',{p:2},[L('MMS structure set','Set',1,1)],'awaiting'),
+ G('GRN-000045',8,'2026-12-07','rohit','receipt',{p:3,s:1},[L('Solar PV module 545 Wp','Nos',80,80),L('String inverter 40 kW','Nos',1,1)],'awaiting'),
+ G('GRN-000012',10,'2026-11-02','—','imported',{},[L('Solar PV module 545 Wp','Nos',40,40),L('String inverter 20 kW','Nos',1,1)],'imported'),
+ G('GRN-000026',11,'2026-11-17','abhishek','receipt',{p:2},[L('DC cable 4 sq mm','m',300,300)],'cleared',[H('Cleared','santosh','20 Nov 2026, 12:10')]),
+ G('GRN-000033',12,'2026-11-22','ankit','receipt',{p:2,s:1},[L('Solar PV module 545 Wp','Nos',8,8),L('Inverter 5 kW','Nos',1,1),L('Mounting structure','Set',1,1)],'awaiting')];
+const TODAY='2026-12-14';
+const M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+window.page=()=>({
+ role:'Finance',tab:'OPEX',q:'',tender:'',vendor:'',from:'',to:'',clr:'all',open:{},msg:'',
+ grns:GRNS,
+ vendors:[...new Set(DCS.map(d=>d.vendor))].sort(),
+ fmt(s){const[y,m,d]=s.split('-');return +d+' '+M[m-1]},
+ typeOf(site){return TENDERS.find(t=>t.id===SITES.find(s=>s.code===site).t).type},
+ grnsOf(d){return this.grns.filter(g=>g.dc===d.id)},
+ clearable(g){return g.kind!=='imported'},
+ dmg(g){return g.lines.reduce((a,l)=>a+l.x,0)},
+ overdue(d){return !this.grnsOf(d).length&&d.exp<TODAY},
+ tabs(){return [{k:'OPEX',label:'RESCO'},{k:'Residential',label:'Residential'}].map(t=>({...t,n:DCS.filter(d=>this.typeOf(d.site)===t.k).length}))},
+ tendersOfTab(){return TENDERS.filter(t=>t.type===this.tab)},
+ tiles(){
+  const g=this.grns.filter(x=>this.clearable(x)),no=DCS.filter(d=>!this.grnsOf(d).length);
+  return [
+   {k:'awaiting',n:g.filter(x=>x.state==='awaiting').length,label:'To clear',sub:'confirmed at site, not yet checked',cls:'warn'},
+   {k:'held',n:g.filter(x=>x.state==='held').length,label:'On hold',sub:'Finance raised a question',cls:'bad'},
+   {k:'cleared',n:g.filter(x=>x.state==='cleared').length,label:'Cleared for payment',sub:'all time',cls:'ok'},
+   {k:'noreceipt',n:no.length,label:'Not yet received',sub:no.filter(d=>this.overdue(d)).length+' past expected date',cls:''}]},
+ dcMatch(d){
+  const s=SITES.find(x=>x.code===d.site);
+  if(this.typeOf(d.site)!==this.tab)return false;
+  if(this.tender&&s.t!==this.tender)return false;
+  if(this.vendor&&d.vendor!==this.vendor)return false;
+  const gs=this.grnsOf(d);
+  if(this.clr==='noreceipt'&&gs.length)return false;
+  if(['awaiting','held','cleared'].includes(this.clr)&&!gs.some(g=>g.state===this.clr))return false;
+  if(this.from||this.to){if(!gs.some(g=>(!this.from||g.date>=this.from)&&(!this.to||g.date<=this.to)))return false}
+  const q=this.q.trim().toLowerCase();
+  if(q&&![d.site,d.no,...gs.map(g=>g.no)].some(x=>x.toLowerCase().includes(q)))return false;
+  return true},
+ shownDcs(s){return DCS.filter(d=>d.site===s.code&&this.dcMatch(d)).sort((a,b)=>b.date.localeCompare(a.date))},
+ shownSites(t){return SITES.filter(s=>s.t===t.id&&this.shownDcs(s).length)},
+ shownTenders(){return TENDERS.filter(t=>t.type===this.tab&&this.shownSites(t).length)},
+ siteCount(s,st){return DCS.filter(d=>d.site===s.code).flatMap(d=>this.grnsOf(d)).filter(g=>g.state===st).length},
+ siteLine(s){const ds=DCS.filter(d=>d.site===s.code),r=ds.filter(d=>d.st==='Received').length;return ds.length+' challan'+(ds.length>1?'s':'')+' · '+r+' fully received'},
+ tenderLine(t){const ds=DCS.filter(d=>SITES.find(s=>s.code===d.site).t===t.id),gs=ds.flatMap(d=>this.grnsOf(d)).filter(g=>g.state==='awaiting');return ds.length+' challans · '+gs.length+' receipts to clear'},
+ dcPill(d){if(this.overdue(d))return{c:'p-late',t:'Not received · '+Math.round((new Date(TODAY)-new Date(d.exp))/864e5)+'d late'};if(d.st==='Expected')return{c:'p-grey',t:'Expected '+this.fmt(d.exp)};if(d.st==='Partially Received')return{c:'p-wait',t:'Partially received'};return{c:'p-ok',t:'Received'}},
+ clearLine(d){const gs=this.grnsOf(d).filter(g=>this.clearable(g));if(!gs.length)return 'Imported only';return gs.filter(g=>g.state==='cleared').length+' of '+gs.length+' cleared'},
+ correctedAfter(d){const gs=this.grnsOf(d);return gs.some(g=>g.kind==='correction'&&g.state!=='cleared')&&gs.some(g=>g.kind==='receipt'&&g.state==='cleared')},
+ noReceiptLine(d){return 'Site has not confirmed receipt. On challan: '+d.lines+'.'},
+ kindLabel(g){return {receipt:'Receipt',correction:'Correction (by SCM)',imported:'Imported'}[g.kind]},
+ clrPill(g){return {awaiting:{c:'p-wait',t:'To clear'},held:{c:'p-held',t:'On hold'},cleared:{c:'p-ok',t:'Cleared for payment'},imported:{c:'p-grey',t:'Imported'}}[g.state]},
+ docLine(g){const p=[];if(g.docs.p)p.push(g.docs.p+' delivery photo'+(g.docs.p>1?'s':''));if(g.docs.s)p.push('signed DC copy');if(g.docs.o)p.push(g.docs.o+' other');return p.length?p.join(' · '):'No documents'},
+ lastNote(g){const h=g.hist.filter(x=>x.t==='Held').pop();return h?h.note:''},
+ noteLabel(g){return g.mode==='hold'?'Why is this on hold? SCM will see this.':g.mode==='undo'?'Why undo?':this.dmg(g)?'Note (required: this receipt has damage)':'Note (optional)'},
+ notePh(g){return g.mode==='hold'?'e.g. Vendor bill shows 3 kits; site received 2':g.mode==='undo'?'e.g. Cleared the wrong receipt':'e.g. Matches vendor invoice INV-2231'},
+ start(g,m){g.mode=m;g.note='';g.err=''},
+ confirm(g){
+  const n=g.note.trim();
+  if(g.mode!=='clear'&&!n){g.err='A note is required.';return}
+  if(g.mode==='clear'&&this.dmg(g)&&!n){g.err='This receipt has damaged items. Add a note before clearing.';return}
+  const now=new Date(),at=now.getDate()+' '+M[now.getMonth()]+' '+now.getFullYear()+', '+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
+  const t={clear:'Cleared',hold:'Held',undo:'Undone'}[g.mode];
+  g.state={clear:'cleared',hold:'held',undo:'awaiting'}[g.mode];
+  g.hist.push(H(t,'santosh',at,n));g.mode=null;
+  this.toast(g.no+': '+t.toLowerCase()+'.')},
+ toggle(k){this.open[k]=!this.open[k]},
+ active(){return this.q||this.tender||this.vendor||this.from||this.to||this.clr!=='all'},
+ reset(){this.q='';this.tender='';this.vendor='';this.from='';this.to='';this.clr='all'},
+ summary(){const ds=DCS.filter(d=>this.dcMatch(d));return ds.length+' challan'+(ds.length===1?'':'s')+' shown'+(this.clr!=='all'?' · filter: '+this.tiles().find(t=>t.k===this.clr).label.toLowerCase():'')},
+ toast(m){this.msg=m;clearTimeout(this._t);this._t=setTimeout(()=>this.msg='',3200)}
+});
+}
+</script>
+<script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/collapse@3.14.8/dist/cdn.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+</body>
+</html>

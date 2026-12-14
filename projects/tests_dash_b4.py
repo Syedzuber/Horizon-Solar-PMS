@@ -249,7 +249,7 @@ class MoreRowTests(B4Fixture):
             self.pm:       {'Tasks': self.TASKS + ['New project']},
             self.coord:    {'Tasks': self.TASKS},
             self.head:     {'Tasks': self.TASKS + ['Design dashboard']},
-            self.scm:      {'Tasks': self.TASKS,
+            self.scm:      {'Tasks': self.TASKS, 'Deliveries': ['Goods received'],
                             'SCM': ['Contractors to map',
                                     'Vendor attendance · 0 sites · 0 people']},
             # FIN-M-B8b ruling (b): "Finance work" heads the Finance group for everyone the
@@ -260,15 +260,15 @@ class MoreRowTests(B4Fixture):
             # screen's 403 for CEO, Admin and System Admin keeps it off their rows).
             # FIN-P-B3 H11: "EPC report" follows them for CEO and Admin (and the Finance
             # Head); plain Finance and System Admin get the report's 403, so not the link.
-            self.finance:  {'Tasks': self.TASKS,
+            self.finance:  {'Tasks': self.TASKS, 'Deliveries': ['Goods received'],
                             'Finance': ['Finance work', 'EPC costs',
                                         'Payments queue · to pay']},
-            self.ceo:      {'Tasks': self.TASKS,
+            self.ceo:      {'Tasks': self.TASKS, 'Deliveries': ['Goods received'],
                             'Finance': ['Finance Head', 'Finance work', 'EPC report',
                                         'Payments queue · to pay'],
                             'CEO': ['Portfolio analytics (Residential)', 'Tenders overview',
                                     'Overdue tasks list', 'Reports']},
-            self.admin:    {'Tasks': self.TASKS,
+            self.admin:    {'Tasks': self.TASKS, 'Deliveries': ['Goods received'],
                             'SCM': ['Contractors to map',
                                     'Vendor attendance · 0 sites · 0 people'],
                             'Finance': ['Finance Head', 'Finance work', 'EPC report',
@@ -276,7 +276,7 @@ class MoreRowTests(B4Fixture):
                             'Admin': ['Manage users', 'Activity log', 'Admin panel'],
                             'CEO': ['Portfolio analytics (Residential)', 'Tenders overview',
                                     'Overdue tasks list', 'Reports']},
-            self.sysadmin: {'Tasks': self.TASKS,
+            self.sysadmin: {'Tasks': self.TASKS, 'Deliveries': ['Goods received'],
                             'Finance': ['Finance Head', 'Finance work', 'Payments queue · to pay'],
                             'Admin': ['Sub-admin portal'],
                             'CEO': ['Portfolio analytics (Residential)', 'Tenders overview',

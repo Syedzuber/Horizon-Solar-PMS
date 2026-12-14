@@ -72,6 +72,7 @@ from .permissions import (DASHBOARD_MANAGER_ROLES, user_can_map_attendance,
                           user_can_enter_epc_profit,  # FIN-P-B2: the More row's link
                           user_can_view_epc_profit,  # FIN-P-B3: the More row's link
                           user_can_view_finance_work,  # FIN-M-B8b: the More row's link
+                          user_can_view_goods_received,  # GR-B1: the More row's link
                           user_can_view_finance_head_page,  # FIN-H-B3: the More row's link
                           user_can_view_payment_queue, user_can_view_site_dashboard,
                           user_can_view_reports,  # RPT-B2a: the More row's CEO link
@@ -749,6 +750,8 @@ def _more_links(user, profile):
                  was; dashboard_design admits the Design role.
         SCM      user_can_map_attendance / user_can_view_vendor_attendance (SCM and Admin),
                  with the counts the SCM dashboard showed (one query each, only when shown)
+        Deliveries  Goods received (GR-B1 B14): user_can_view_goods_received — Finance,
+                 SCM, CEO, Admin and System Admin, active login and profile. No query
         Finance  Finance Head (FIN-H-B3): user_can_view_finance_head_page — the Finance
                  Head, CEO, Admin and System Admin. EPC costs (FIN-P-B2 G13):
                  user_can_enter_epc_profit — active Finance users only. EPC report
@@ -797,6 +800,14 @@ def _more_links(user, profile):
             reverse('vendor_attendance')))
     if scm:
         groups.append({'label': 'SCM', 'links': scm})
+
+    # GR-B1 (ruling B14): the Goods received page, in its own group because its audience
+    # spans SCM and Finance — Finance, SCM, CEO, Admin and System Admin with an active
+    # login and profile (user_can_view_goods_received, the page's own check). Everyone
+    # else gets its 403, so is not shown it. No query and no count.
+    if user_can_view_goods_received(user):
+        groups.append({'label': 'Deliveries',
+                       'links': [_link('Goods received', reverse('goods_received'))]})
 
     finance = []
     # FIN-H-B3: the Finance Head page, for everyone it admits (the Finance Head, CEO,

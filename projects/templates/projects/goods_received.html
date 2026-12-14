@@ -1,0 +1,205 @@
+{% extends "base.html" %}
+{% block title %}Goods received — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}GR-B1. Structure and wording follow the approved prototype
+   (docs/prototypes/goods_received_prototype.html, never served) without its sample data
+   and without its Clear / Hold / Undo, tiles or Excel (GR-B2, GR-B3). Server-rendered:
+   Bootstrap 5.3.3 and bootstrap-icons come from base.html; Alpine 3.14.8 holds only the
+   open/closed state of each site card and challan row — no fetch, no XHR, nothing
+   persisted. Every filter is the GET form or a link, so a filtered view survives reload
+   and can be shared. CSS is page-scoped under .gr. At 360 px nothing overflows: rows
+   wrap, long challan numbers break, and each receipt's line table scrolls inside its own
+   box (.table-responsive).{% endcomment %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+<style>
+  [x-cloak] { display: none !important; }
+  .gr { --gr-g: #1a7a4a; --gr-line: #e2e7e3; --gr-mute: #5d6b62; --gr-red: #c0392b;
+        max-width: 1140px; margin: 0 auto; padding: 4px 0 32px; }
+  .gr * { min-width: 0; }
+  .gr .mute { color: var(--gr-mute); }
+  .gr .sm { font-size: 13px; }
+  .gr-head h1 { font-size: clamp(24px, 4vw, 32px); font-weight: 700; margin: 0; }
+  .gr-head .eyebrow { font-size: 13px; color: var(--gr-mute); }
+  .gr-tabs { border-bottom: 1px solid var(--gr-line); margin-top: 14px; flex-wrap: wrap; }
+  .gr-tabs .nav-link { color: var(--gr-mute); min-height: 44px; display: flex; align-items: center; }
+  .gr-tabs .nav-link.active { color: var(--gr-g); font-weight: 600; border-bottom: 3px solid var(--gr-g); }
+  .gr-filters .form-control, .gr-filters .form-select { font-size: 16px; min-height: 44px; }
+  .gr-filters label { font-size: 12px; color: var(--gr-mute); margin-bottom: 2px; }
+  .gr-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 10px; font-size: 14px; }
+  .gr-chip { border: 1px solid var(--gr-line); border-radius: 99px; padding: 4px 12px; text-decoration: none;
+             color: inherit; min-height: 36px; display: inline-flex; align-items: center; background: #fff; }
+  .gr-chip.on { border-color: var(--gr-g); color: var(--gr-g); font-weight: 600; box-shadow: 0 0 0 1px var(--gr-g) inset; }
+  .gr-tender { margin-top: 20px; }
+  .gr-tender h2 { font-size: 18px; font-weight: 700; margin: 0; }
+  .gr-site { background: #fff; border: 1px solid var(--gr-line); border-radius: 12px; margin-top: 8px; }
+  .gr-toggle { all: unset; box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
+               width: 100%; cursor: pointer; }
+  .gr-toggle:focus-visible { outline: 3px solid #7cb847; border-radius: 10px; }
+  .gr-site > .gr-toggle { padding: 12px 14px; min-height: 52px; }
+  .gr-toggle .grow { flex: 1 1 200px; overflow-wrap: anywhere; }
+  .gr-toggle .chev { transition: transform .15s; }
+  .gr-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+  .gr-dc { border-top: 1px solid var(--gr-line); padding: 0 14px; }
+  .gr-dc > .gr-toggle { padding: 12px 0; min-height: 48px; }
+  .gr-pill { display: inline-block; font-size: 12px; border-radius: 99px; padding: 2px 9px; font-weight: 600; white-space: nowrap; }
+  .gr-pill.late, .gr-pill.bad { background: #fde2df; color: #8c1d12; }
+  .gr-pill.wait { background: #fff3d6; color: #7a5200; }
+  .gr-pill.ok { background: #dcf3e6; color: #145c38; }
+  .gr-pill.grey { background: #e9ecef; color: #495057; }
+  .gr-pill.navy { background: #e1e7f5; color: #243a6b; }
+  .gr-grn { border: 1px solid var(--gr-line); border-radius: 10px; padding: 12px; margin-bottom: 12px; background: #fafcfa; }
+  .gr-grn table { font-size: 14px; margin: 8px 0; }
+  .gr-grn th { font-weight: 600; color: var(--gr-mute); font-size: 12px; }
+  .gr-grn td:first-child { overflow-wrap: anywhere; }
+  .gr .dmg { color: var(--gr-red); font-weight: 600; }
+  .gr .short { font-weight: 600; color: #7a5200; }
+  .gr-foot { font-size: 13px; color: var(--gr-mute); margin: 24px 0 0; }
+  .gr-empty { text-align: center; color: var(--gr-mute); padding: 40px 0; }
+  .gr a.gr-link { color: var(--gr-g); text-decoration: none; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="gr" id="goods-received">
+  <header class="gr-head">
+    <div class="eyebrow">Deliveries · all live sites</div>
+    <h1>Goods received</h1>
+    <p class="mute mb-0 mt-1">Material confirmed at site, by delivery challan. Read only.</p>
+  </header>
+
+  <ul class="nav gr-tabs">
+    {% for t in tabs %}
+    <li class="nav-item"><a class="nav-link{% if t.active %} active{% endif %}" href="{{ t.url }}"{% if t.active %} aria-current="page"{% endif %} data-tab="{{ t.value }}">{{ t.label }} · {{ t.count }}</a></li>
+    {% endfor %}
+  </ul>
+
+  <form method="get" class="gr-filters row g-2 mt-2 align-items-end" aria-label="Filter challans">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    {% if params.missing %}<input type="hidden" name="missing" value="1">{% endif %}
+    <div class="col-12 col-md-4">
+      <label for="gr-q">Search</label>
+      <input type="search" id="gr-q" name="q" value="{{ params.q }}" maxlength="100" class="form-control" placeholder="Site code, challan or GRN number">
+    </div>
+    {% if tender_tab %}
+    <div class="col-6 col-md-2">
+      <label for="gr-tender">Tender</label>
+      <select id="gr-tender" name="tender" class="form-select">
+        <option value="">All tenders</option>
+        {% for pk, name in tender_choices %}<option value="{{ pk }}"{% if params.tender == pk|stringformat:"d" %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </div>
+    {% endif %}
+    <div class="col-6 col-md-2">
+      <label for="gr-vendor">Vendor</label>
+      <select id="gr-vendor" name="vendor" class="form-select">
+        <option value="">All vendors</option>
+        {% for pk, name in vendor_choices %}<option value="{{ pk }}"{% if params.vendor == pk|stringformat:"d" %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md-2">
+      <label for="gr-from">Received from</label>
+      <input type="date" id="gr-from" name="from" value="{{ params.from }}" class="form-control">
+    </div>
+    <div class="col-6 col-md-2">
+      <label for="gr-to">Received to</label>
+      <input type="date" id="gr-to" name="to" value="{{ params.to }}" class="form-control">
+    </div>
+    <div class="col-12 col-md-auto"><button type="submit" class="btn btn-brand w-100" style="min-height:44px">Apply</button></div>
+  </form>
+
+  <div class="gr-bar">
+    <span class="mute" data-shown>{{ shown }} challan{{ shown|pluralize }} shown</span>
+    <a class="gr-chip{% if params.missing %} on{% endif %}" href="{{ missing_url }}" aria-pressed="{% if params.missing %}true{% else %}false{% endif %}" data-chip="missing">Not yet received</a>
+    {% if filtering %}<a href="{{ clear_url }}" class="gr-link" data-clear>Clear filters</a>{% endif %}
+  </div>
+
+  {% for t in groups %}
+  <section class="gr-tender" data-tender="{{ t.name }}">
+    <div class="d-flex flex-wrap justify-content-between align-items-baseline gap-2">
+      <h2>{{ t.name }}</h2>
+      <span class="sm mute">{{ t.total }} challan{{ t.total|pluralize }}</span>
+    </div>
+    {% for s in t.sites %}
+    <div class="gr-site" x-data="{ open: false }" data-site="{{ s.code }}">
+      <button type="button" class="gr-toggle" @click="open = !open" :aria-expanded="open ? 'true' : 'false'" aria-expanded="false" aria-controls="gr-site-{{ s.project.pk }}">
+        <i class="bi bi-chevron-right chev" aria-hidden="true"></i>
+        <span class="grow">
+          <strong>{{ s.code }}</strong>{% if s.place %} <span class="mute">· {{ s.place }}</span>{% endif %}
+          <span class="d-block sm mute">{{ s.total }} challan{{ s.total|pluralize }} · {{ s.received }} fully received</span>
+        </span>
+      </button>
+      <div id="gr-site-{{ s.project.pk }}" x-show="open" x-cloak>
+        {% for c in s.challans %}
+        <div class="gr-dc" x-data="{ open: false }" data-challan="{{ c.challan.pk }}">
+          <button type="button" class="gr-toggle" @click="open = !open" :aria-expanded="open ? 'true' : 'false'" aria-expanded="false" aria-controls="gr-dc-{{ c.challan.pk }}">
+            <i class="bi bi-chevron-right chev" aria-hidden="true"></i>
+            <span class="grow">
+              <span class="fw-semibold">DC {{ c.challan.dc_number }}</span>
+              <span class="d-block sm mute">{{ c.challan.vendor.name|default:"No vendor" }} · dated {{ c.challan.dc_date|date:"j M" }}</span>
+            </span>
+            <span class="gr-pill {{ c.tone }}" data-pill>{{ c.pill }}</span>
+          </button>
+          <div id="gr-dc-{{ c.challan.pk }}" class="pb-2" x-show="open" x-cloak>
+            {% if not c.receipts %}
+            <p class="sm mute mb-2" data-no-receipt>Site has not confirmed receipt. On challan: {{ c.on_challan }}.</p>
+            {% endif %}
+            {% for r in c.receipts %}
+            <article class="gr-grn" data-receipt="{{ r.receipt.number }}">
+              <div>
+                <strong>{{ r.receipt.number }}</strong>
+                <span class="gr-pill {% if r.receipt.kind == 'correction' %}navy{% else %}grey{% endif %} ms-1" data-kind>{{ r.kind_label }}</span>
+                <div class="sm mute">Received {{ r.receipt.receipt_date|date:"j M" }} · recorded by {{ r.recorder }}</div>
+                {% if r.receipt.on_behalf_reason %}<div class="sm mute" data-reason>Reason: {{ r.receipt.on_behalf_reason }}</div>{% endif %}
+              </div>
+              <div class="table-responsive">
+                <table class="table table-sm align-middle mb-1">
+                  <thead><tr><th scope="col">Item</th><th scope="col" class="text-end">On DC</th><th scope="col" class="text-end">Received</th><th scope="col" class="text-end">Damaged</th></tr></thead>
+                  <tbody>
+                    {% for l in r.lines %}
+                    <tr>
+                      <td>{{ l.item }} <span class="mute sm">({{ l.unit }})</span></td>
+                      <td class="text-end">{{ l.ordered }}</td>
+                      <td class="text-end" data-received>{% if l.before %}<span class="mute sm">{{ l.before }} → </span>{% endif %}<span{% if l.short %} class="short"{% endif %}>{{ l.received }}</span></td>
+                      <td class="text-end{% if l.damaged %} dmg{% endif %}" data-damaged>{{ l.damaged }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4" class="mute">No lines recorded on this receipt.</td></tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+              <div class="d-flex flex-wrap justify-content-between gap-2 sm">
+                <span class="mute" data-documents>{{ r.documents }}{% if r.withdrawn %} · {{ r.withdrawn }} withdrawn file{{ r.withdrawn|pluralize }}{% endif %}</span>
+                {% if r.href %}<a class="gr-link" href="{{ r.href }}" data-receipt-link>Open receipt and photos <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>{% endif %}
+              </div>
+              {% if r.damaged_added or r.issue %}
+              <div class="sm dmg mt-1" data-damage>{% if r.damaged_added %}{{ r.damaged_added }} damaged{% endif %}{% if r.damaged_added and r.issue %} · {% endif %}{% if r.issue %}<a class="dmg" href="{% url 'issue_detail' r.issue.pk %}" data-issue>Issue: {{ r.issue.title }} · {{ r.issue.get_status_display }}</a>{% endif %}</div>
+              {% endif %}
+              {% if r.is_imported %}<div class="sm mute mt-2" data-imported>Before receipt records began</div>{% endif %}
+            </article>
+            {% endfor %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+  {% empty %}
+  <div class="gr-empty" data-empty>{% if filtering %}No challans match these filters.{% else %}No challans on live sites in this tab.{% endif %}</div>
+  {% endfor %}
+
+  {% if page.paginator.num_pages > 1 %}
+  <nav aria-label="Pages" class="mt-3">
+    <ul class="pagination pagination-sm flex-wrap">
+      {% if page.has_previous %}<li class="page-item"><a class="page-link" href="?{{ page_query }}&page={{ page.previous_page_number }}" data-page-link>Previous</a></li>{% endif %}
+      <li class="page-item disabled"><span class="page-link">Page {{ page.number }} of {{ page.paginator.num_pages }}</span></li>
+      {% if page.has_next %}<li class="page-item"><a class="page-link" href="?{{ page_query }}&page={{ page.next_page_number }}" data-page-link>Next</a></li>{% endif %}
+    </ul>
+  </nav>
+  {% endif %}
+
+  <p class="gr-foot">No rates, amounts or order values appear on this page.</p>
+</div>
+{% endblock %}
