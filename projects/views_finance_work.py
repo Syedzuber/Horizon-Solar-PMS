@@ -16,26 +16,40 @@ that already exists and keeps its own gate:
         -> the delivery challan page, at that receipt's own anchor (#grn-000123)
 
 SECTIONS, IN THE RULED ORDER (dashboard thread, 11-12 Nov)
-    1. Milestones to act on    Residential, project not deleted, status not Draft or
-                               Cancelled (ruling 3). M1 Pending = "confirm advance" (R4: no
-                               invoice). M2/M3 Pending and due per R8; not-yet-due ones are a
-                               number only.
-    2. Invoiced, awaiting      Residential, not deleted, ANY status (ruling 3: money is
-       payment                 owed whatever the site's state). Oldest invoice first.
+    1. Milestones to act on    Residential, project not deleted and not a test site, status
+                               not Draft or Cancelled (ruling 3). M1 Pending = "confirm
+                               advance" (R4: no invoice). M2/M3 Pending and due per R8;
+                               not-yet-due ones are a number only.
+    2. Invoiced, awaiting      Residential, not deleted, not a test site, ANY status (ruling
+       payment                 3: money is owed whatever the site's state). Due = invoice
+                               amount, else the agreed amount, marked (D12). Aged from the
+                               invoice date, else the trigger's Done date (D12). Oldest first.
     3. Payment requests        One button per project type (Residential / RESCO / CAPEX;
                                CAPEX only when the queue would show it). Counts, plus the 5
                                oldest awaiting approval or approved, each linking into the
                                queue. Not a second copy of the queue.
     4. Goods received,         By receipt date, imported receipts left out, every project
-       last 7 days             type with a type tag (ruling 7). Damaged first.
+       last 7 days             type with a type tag (ruling 7). Damaged first. Test and
+                               deleted sites out; Cancelled kept (a vendor may be owed).
+
+FIN-D-B0a — ONE SCOPE WITH THE FINANCE HEAD PAGE (Zuber, 14 Dec 2026). D11: every figure
+here uses finance_head's scope — milestones and client receipts through
+live_residential_milestones(), payment requests through scoped_payments() — so a count
+here equals the Finance Head page's, and a dashboard card built from these helpers equals
+the list it opens. D12: an invoice with no invoice amount is due at the agreed amount,
+marked "agreed amount, no invoice amount"; "over 30 days" counts from the invoice date,
+else the trigger task's Done date (finance_head._incoming's receivables ageing). The
+payments queue still counts test-site payments, so its tab counts can be higher than the
+buttons here (a recorded follow-up, not changed here).
 
 FIN-M-B5-4a — two CLIENT-receipt sections (PaymentReceipt, money a client paid us; not the
 goods receipts of section 4), drawn only while CLIENT_RECEIPTS_LIVE is on AND only for
 active Finance users (ruling 4: CEO, Admin and System Admin read this page but never open
 a receipt). They sit after "Invoiced, awaiting payment", money in beside money owed:
-    Receipts to confirm        every `recorded` and `queried` receipt on a site that is
-                               not deleted (Cancelled and test sites stay listed, ruling 7),
-                               oldest recorded first; a tile counts them.
+    Receipts to confirm        every `recorded` and `queried` receipt on a live Residential
+                               site (Cancelled stays; test and deleted sites out, FIN-D D11,
+                               which supersedes ruling 7), oldest recorded first; a tile
+                               counts them.
     Confirmed receipts,        confirmed in the last 14 days (IST), newest first, collapsed
     last 14 days               — so a mistaken confirmation can be found and undone (FR35).
 Both come from ONE query whatever the number of receipts (_client_receipt_rows), and the
@@ -48,8 +62,9 @@ with it marked Not Applicable, counts as due and says so (ruling 4). Read with t
 milestones in the same query, as correlated subqueries, so it is never a query per site.
 
 QUERIES. A fixed number whatever the number of sites, milestones, payment requests or
-receipts (tests_finance_work pins it): one for the milestones, four for the payment counts
-(three per-type payment_counts() and the queue's CAPEX test), one for the payment rows, two
+receipts (tests_finance_work and tests_fin_d_b0a pin it): one for the milestones, four for
+the payment counts (three per-type counts over scoped_payments() and the queue's CAPEX
+test), one for the payment rows, two
 for the receipts and their lines, and — for Finance with the switch on — one for the client
 receipts (FIN-M-B5-4a). The lines are fetched by the same window filter rather
 than prefetched, because Django skips a prefetch when there are no receipts and the count
@@ -66,7 +81,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 from urllib.parse import urlencode
 
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef, Q, Sum
 from django.http import QueryDict
 from django.shortcuts import render
 from django.urls import reverse
@@ -75,14 +90,18 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
 from .decorators import _forbidden, login_required
+# FIN-D-B0a (D11): the Finance Head page's own scope helpers, imported as they are, so the
+# two pages count the same rows. Not circular: finance_head imports models, payments,
+# milestone_queries and client_money only, never views or this module.
+from .finance_head import live_residential_milestones, scoped_payments
 from .models import (DCLineDamagePhoto, DeliveryChallanAttachment, GoodsReceipt,
                      GoodsReceiptLine, PaymentMilestone, PaymentReceipt, PaymentRequest, Task,
-                     VendorOrder, GOODS_RECEIPT_CORRECTION, GOODS_RECEIPT_IMPORTED,
-                     GOODS_RECEIPT_RECEIPT)
+                     VendorOrder, effective_amount_sum, GOODS_RECEIPT_CORRECTION,
+                     GOODS_RECEIPT_IMPORTED, GOODS_RECEIPT_RECEIPT)
 from .milestone_queries import annotate_trigger_done
 from .client_money import owed, unreceived_money  # FIN-M-B5-6 (J2), switch on only
 from .money_format import format_rupees
-from .payments import payment_counts, payment_type_q
+from .payments import PaymentTotals, payment_type_q
 from .permissions import (milestone_card_mode, user_can_enter_epc_profit,
                           user_can_invoice_milestone,
                           user_can_see_contract_value, user_can_view_finance_work,
@@ -120,6 +139,10 @@ RECEIPT_DAYS = 7
 
 #: An invoice older than this many days counts in the tile's "30+ days" figure.
 INVOICE_OLD_DAYS = 30
+
+#: FIN-D D12 (Q4): the mark on an invoiced row due at the agreed amount because no invoice
+#: amount was recorded, and the tile's count of them. One string, so the two never differ.
+AGREED_FALLBACK_LABEL = 'agreed amount, no invoice amount'
 
 #: FIN-M-B5-4a: how many days of confirmed client receipts the page lists, today included.
 CONFIRMED_RECEIPT_DAYS = 14
@@ -213,6 +236,8 @@ class MilestoneRow:
     received: object = None   # amount received so far, formatted; None = nothing
     due: object = None        # invoiced - received, formatted; None = amount not set
     due_value: object = None  # the same as a Decimal, for the tile's sum
+    agreed_fallback: bool = False  # Invoiced, no invoice amount: due is the agreed amount (D12)
+    age_basis: str = ''       # Invoiced: 'invoice_date', 'trigger_date' or 'unknown' (D12)
     contract: object = None   # contract value, formatted, R12 viewers only
     contract_shown: bool = False
     action: str = ''          # the link's words for this viewer
@@ -232,8 +257,9 @@ def _milestone_queryset():
 
     Two halves, as ruling 3 puts them: Pending on a site that is not Draft or Cancelled
     (to act on), and Invoiced on any site (money owed whatever the site's state). Both
-    leave soft-deleted sites out (R3) and anything not Residential (R2). Received
-    milestones are done and are not fetched.
+    start from finance_head.live_residential_milestones() (FIN-D D11), the Finance Head
+    page's own scope: Residential (R2), not soft-deleted (R3), not a test site (H14).
+    Received milestones are done and are not fetched.
 
     The trigger state (trigger_name, trigger_status, trigger_na, trigger_done_at) comes
     from milestone_queries.annotate_trigger_done, which documents how it is matched.
@@ -242,8 +268,7 @@ def _milestone_queryset():
     # (shared with the Finance Head data layer); the filters, select_related and ordering
     # below are this page's own and stay here.
     return annotate_trigger_done(
-        PaymentMilestone.objects
-        .filter(project__project_type='Residential', project__is_deleted=False)
+        live_residential_milestones()
         .filter((Q(status=PaymentMilestone.PENDING)
                  & ~Q(project__status__in=NOT_ACTIONABLE_STATUSES))
                 | Q(status=PaymentMilestone.INVOICED))
@@ -260,7 +285,8 @@ def _milestone_rows(user, today, params, receipts_on=False):
 
     to_act    M1 Pending (kind 'advance', waiting since the site's activation) and M2/M3
               Pending that are due (kind 'invoice', waiting since the trigger was Done)
-    invoiced  Invoiced milestones (kind 'invoiced'), waiting since the invoice date
+    invoiced  Invoiced milestones (kind 'invoiced'), waiting since the invoice date, else
+              the trigger task's Done date (FIN-D D12); neither is age_basis 'unknown'
     not_due   how many M2/M3 Pending are not yet due — a number only
 
     `params` are this page's filters; every row's link carries them in the FIN-M-RT
@@ -303,24 +329,41 @@ def _milestone_rows(user, today, params, receipts_on=False):
 
         if m.status == PaymentMilestone.INVOICED:
             row.kind = 'invoiced'
-            row.since = m.invoice_date
             row.invoiced = rupees(m.invoice_amount)
+            # FIN-D D12 (supersedes ruling 5): the invoice amount, else the agreed amount —
+            # finance_head._incoming's rule, so the tile's sum equals the Head page's. A
+            # row due at the agreed amount is marked (AGREED_FALLBACK_LABEL), never shown
+            # as a bare figure; one with neither amount still reads "amount not set".
+            base = m.invoice_amount if m.invoice_amount is not None else m.amount
+            row.agreed_fallback = m.invoice_amount is None and m.amount is not None
             if item is not None:
                 # Switch on: what has been received is the confirmed money (FR2), and what
                 # is due never goes below ₹0 (J2), with the excess said separately.
                 row.received = rupees(item.confirmed) if item.confirmed else None
-                if m.invoice_amount is not None:
-                    row.due_value, over = owed(m.invoice_amount, item.confirmed)
+                if base is not None:
+                    row.due_value, over = owed(base, item.confirmed)
                     row.due = rupees(row.due_value)
                     if over is not None:
                         row.over_invoice = rupees(over)
             else:
                 row.received = rupees(m.amount_received)
-            # Ruling 5: no invoice amount (an invoice recorded before B3) reads "amount
-            # not set"; the agreed amount is never used in its place.
-            if item is None and m.invoice_amount is not None:
-                row.due_value = m.invoice_amount - (m.amount_received or Decimal('0'))
-                row.due = rupees(row.due_value)
+                # Switch off: base less what has been received, as before (pre-flight Q3).
+                # The Head page sums the gross amount here; that difference is a recorded
+                # follow-up, and only matters when part of an invoice was received.
+                if base is not None:
+                    row.due_value = base - (m.amount_received or Decimal('0'))
+                    row.due = rupees(row.due_value)
+            # FIN-D D12: aged as the Head page's receivables ageing — from the invoice
+            # date; an invoice saved without one (before B3) from the trigger task's Done
+            # date; neither is "age unknown" and never counted over 30 days.
+            if m.invoice_date is not None:
+                row.since, row.age_basis = m.invoice_date, 'invoice_date'
+            elif m.trigger_status == Task.DONE and m.trigger_done_at is not None:
+                row.since = timezone.localdate(m.trigger_done_at)
+                row.age_basis = 'trigger_date'
+                row.trigger = m.trigger_name
+            else:
+                row.age_basis = 'unknown'
             row.waiting = _days(today, row.since)
             # The prototype's ageing: red past INVOICE_OLD_DAYS (the tile's figure), amber
             # past half of it.
@@ -381,7 +424,8 @@ def _milestone_rows(user, today, params, receipts_on=False):
     # they have waited, so Finance looks at them before the dated ones. Then longest wait.
     to_act.sort(key=lambda r: (r.since is not None, r.since or today, r.code,
                                r.milestone.milestone_name))
-    # Oldest invoice first (prototype); an invoice with no date last.
+    # Oldest first (prototype) by the ageing date (FIN-D D12: invoice date, else the
+    # trigger's Done date); a row with neither last.
     invoiced.sort(key=lambda r: (r.since is None, r.since or today, r.code, r.milestone.milestone_name))
     return to_act, invoiced, not_due
 
@@ -418,14 +462,43 @@ class PaymentRow:
     href: str
 
 
+def _scoped_counts(project_type):
+    """{status: PaymentTotals} for one project type, zero-filled for every status, over
+    finance_head.scoped_payments() (FIN-D D11): the Finance Head page's payments, without
+    those whose order covers only test or deleted sites, or whose bill's site is one. ONE
+    query.
+
+    The same shape and sums as payments.payment_counts() (effective amount, and what was
+    asked for), which is left unscoped because the payments queue and the Site Dashboard
+    still count every row with it. The aggregation is repeated here rather than adding a
+    scope argument there, which would change payments.py (out of B0a's scope).
+    """
+    rows = (scoped_payments()
+            .filter(payment_type_q([project_type]))
+            # order_by() clears Meta.ordering so it cannot join the GROUP BY.
+            .order_by()
+            .values('status')
+            .annotate(n=Count('pk'), effective_sum=effective_amount_sum(),
+                      requested_sum=Sum('amount')))
+    zero = Decimal('0')
+    counts = {status: PaymentTotals(0, zero, zero)
+              for status, _ in PaymentRequest.STATUS_CHOICES}
+    for row in rows:
+        counts[row['status']] = PaymentTotals(
+            row['n'], row['effective_sum'] or zero, row['requested_sum'] or zero)
+    return counts
+
+
 def _payment_section(params, today):
-    """The payment section: counts per type (one payment_counts() each, the function the
-    queue's own tabs count with, so the two cannot disagree), the type buttons, and the
-    PAYMENT_ROWS oldest requests of the chosen type awaiting approval or approved to pay.
+    """The payment section: counts per type (one _scoped_counts() each: the Finance Head
+    page's scope, FIN-D D11), the type buttons, and the PAYMENT_ROWS oldest requests of
+    the chosen type awaiting approval or approved to pay, from the same scope (pre-flight
+    Q1), so a request is listed only where it is counted. The queue the buttons open
+    still counts test-site payments, so its tab can show more (a recorded follow-up).
 
     Five queries whatever the number of requests: three counts (all three types always,
     so the count does not move with the data), the CAPEX test and the rows."""
-    counts = {value: payment_counts([value]) for value, _ in PAYMENT_TYPES}
+    counts = {value: _scoped_counts(value) for value, _ in PAYMENT_TYPES}
     shown = [(value, label) for value, label in PAYMENT_TYPES
              if value != 'CAPEX' or _capex_shown()]
     shown_values = [value for value, _ in shown]
@@ -440,10 +513,11 @@ def _payment_section(params, today):
     } for value, label in shown]
 
     # The oldest open requests of this type: awaiting approval and approved-to-pay, by
-    # raise date. The type is the order's or the bill's site's (payment_type_q), never the
-    # nullable PaymentRequest.project anchor. Joins carry everything the row prints.
+    # raise date, within scoped_payments() (FIN-D D11, Q1). The type is the order's or the
+    # bill's site's (payment_type_q), never the nullable PaymentRequest.project anchor.
+    # Joins carry everything the row prints.
     rows = []
-    for p in (PaymentRequest.objects
+    for p in (scoped_payments()
               .filter(payment_type_q([ptype]), status__in=[awaiting, to_pay])
               .select_related('vendor', 'vendor_order', 'contractor_bill', 'requested_by')
               .order_by('requested_date', 'pk')[:PAYMENT_ROWS]):
@@ -510,11 +584,13 @@ class ReceiptRow:
 def _receipt_window(today, prefix=''):
     """The receipts the section lists, as a filter both of its queries share: receipt date
     within the last RECEIPT_DAYS days (today included), not imported (ruling 7: the backfill
-    stamps history in bulk), on a site that is not soft-deleted (R3). Every project type.
-    `prefix` is 'receipt__' when filtering the receipts' lines."""
+    stamps history in bulk), on a site that is not soft-deleted (R3) and not a test site
+    (FIN-D D11). Cancelled sites stay: a vendor may still be owed for goods delivered.
+    Every project type. `prefix` is 'receipt__' when filtering the receipts' lines."""
     start = today - timedelta(days=RECEIPT_DAYS - 1)
     return (Q(**{f'{prefix}receipt_date__gte': start, f'{prefix}receipt_date__lte': today,
-                 f'{prefix}challan__project__is_deleted': False})
+                 f'{prefix}challan__project__is_deleted': False,
+                 f'{prefix}challan__project__is_test': False})
             & ~Q(**{f'{prefix}kind': GOODS_RECEIPT_IMPORTED}))
 
 
@@ -613,14 +689,18 @@ def _client_receipt_rows(today, params):
 
     The query fetches both sections at once: every `recorded` or `queried` receipt, plus
     every `confirmed` one confirmed since 00:00 IST on the first day of the window, on a
-    site that is not deleted (R3; Cancelled and test sites stay, ruling 7 — FR28 lets
-    Finance act on them). Milestone, site, recorder and confirmer are joined for the row.
+    milestone in finance_head.live_residential_milestones() (FIN-D D11: not deleted, not
+    a test site; Cancelled stays — FR28 lets Finance act on it). The scope is a subquery
+    inside the same statement, so it adds no query. Milestone, site, recorder and
+    confirmer are joined for the row.
     amount_needed rows (FR34: never created) and rejected ones are not fetched.
     """
     start = timezone.make_aware(datetime.combine(
         today - timedelta(days=CONFIRMED_RECEIPT_DAYS - 1), time.min))
     receipts = (PaymentReceipt.objects
-                .filter(milestone__project__is_deleted=False)
+                # FIN-D D11 (14 Dec 2026), supersedes FIN-M-B5-4a ruling 7: the Finance Head
+                # page's milestone scope, so test and deleted sites leave both sections.
+                .filter(milestone__in=live_residential_milestones().order_by().values('pk'))
                 .filter(Q(status__in=(PaymentReceipt.RECORDED, PaymentReceipt.QUERIED))
                         | Q(status=PaymentReceipt.CONFIRMED, confirmed_at__gte=start))
                 .select_related('milestone__project', 'recorded_by__user',
@@ -795,6 +875,8 @@ def finance_work(request):
     to_invoice = sum(1 for r in to_act if r.kind == 'invoice')
     due_sum = sum((r.due_value for r in invoiced if r.due_value is not None), Decimal('0'))
     due_unset = sum(1 for r in invoiced if r.due_value is None)
+    due_agreed = sum(1 for r in invoiced if r.agreed_fallback)
+    # "Age unknown" rows have no waiting and are never counted here (FIN-D D12).
     old_invoices = sum(1 for r in invoiced if (r.waiting or 0) > INVOICE_OLD_DAYS)
     damaged = sum(1 for r in receipts if r.state == 'damaged')
     partial = sum(1 for r in receipts if r.state == 'partial')
@@ -809,6 +891,9 @@ def finance_work(request):
     invoiced_detail = f'{rupees(due_sum)} due'
     if due_unset:
         invoiced_detail += f' · {due_unset} amount not set'
+    if due_agreed:
+        # FIN-D D12 (Q4): the sum holds agreed amounts; the tile says how many.
+        invoiced_detail += f' · {due_agreed} {AGREED_FALLBACK_LABEL}'
     invoiced_detail += f' · {old_invoices} over {INVOICE_OLD_DAYS} days'
     totals = payments['totals']
     tiles = [
@@ -848,6 +933,7 @@ def finance_work(request):
         'to_act': to_act,
         'not_due': not_due,
         'invoiced': invoiced,
+        'agreed_fallback_label': AGREED_FALLBACK_LABEL,
         'payments': payments,
         'payment_search_href': (f'{reverse("payment_queue")}?'
                                 f'{urlencode({"tab": payments["ptype"], "q": params["q"]})}'

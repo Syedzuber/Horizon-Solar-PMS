@@ -108,7 +108,7 @@
   <section class="qsec" id="sec-invoiced" aria-labelledby="h-invoiced">
     <div class="qhead">
       <h2 id="h-invoiced">{{ sections.invoiced }} <span class="qn num{% if not invoiced %} z{% endif %}">{{ invoiced|length }}</span></h2>
-      <span class="meta">Oldest invoice first. Due = invoice amount less what has been received.</span>
+      <span class="meta">Oldest invoice first. Due = invoice amount (else the agreed amount) less what has been received.</span>
     </div>
     <div class="qcols" style="--cols: minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);" aria-hidden="true">
       <div>Invoice</div><div>Site · milestone</div><div>Due</div><div>Age</div>
@@ -118,10 +118,10 @@
       <div class="qitem{% if r.tone == 'crit' %} crit{% endif %}" x-data="{ open: false }" data-milestone="{{ r.milestone.pk }}">
         <button type="button" class="qrow" style="--cols: minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);"
                 @click="open = !open" :aria-expanded="open ? 'true' : 'false'" aria-expanded="false" aria-controls="inv-{{ r.milestone.pk }}">
-          <span><span class="code">{{ r.milestone.invoice_number|default:"No number" }}</span><span class="meta">{{ r.since|date:"j M Y"|default:"no date" }}</span></span>
+          <span><span class="code">{{ r.milestone.invoice_number|default:"No number" }}</span><span class="meta">{{ r.since|date:"j M Y"|default:"no date" }}{% if r.age_basis == 'trigger_date' %} · <span data-age-basis>trigger Done, no invoice date</span>{% endif %}</span></span>
           <span><b>{{ r.code }}</b> · {{ r.milestone.milestone_name }}<span class="meta">{{ r.project.customer_name }}{% if r.confirmed_so_far %} · <span class="amt" data-confirmed>{{ r.confirmed_so_far }}</span> confirmed so far{% endif %}</span></span>
-          <span>{% if r.due %}<span class="amt" data-due>{{ r.due }}</span><span class="meta">due</span>{% else %}<span class="na" data-due>amount not set</span>{% endif %}{% if r.over_invoice %}<span class="meta" data-over>{{ r.over_invoice }} over invoice</span>{% endif %}</span>
-          <span>{% if r.waiting is not None %}<span class="pill {{ r.tone }}">{{ r.waiting }}d since invoice</span>{% endif %}</span>
+          <span>{% if r.due %}<span class="amt" data-due>{{ r.due }}</span><span class="meta">due</span>{% if r.agreed_fallback %}<span class="meta" data-agreed-fallback>{{ agreed_fallback_label }}</span>{% endif %}{% else %}<span class="na" data-due>amount not set</span>{% endif %}{% if r.over_invoice %}<span class="meta" data-over>{{ r.over_invoice }} over invoice</span>{% endif %}</span>
+          <span>{% if r.waiting is not None %}<span class="pill {{ r.tone }}">{{ r.waiting }}d since {% if r.age_basis == 'trigger_date' %}{{ r.trigger }} Done{% else %}invoice{% endif %}</span>{% else %}<span class="pill mut" data-age-unknown>age unknown</span>{% endif %}</span>
           <i data-lucide="chevron-down" class="chev" aria-hidden="true"></i>
         </button>
         <div class="qdet" id="inv-{{ r.milestone.pk }}" x-show="open" x-cloak>

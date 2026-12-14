@@ -636,8 +636,10 @@ class FinanceWorkTests(FinanceReceiptBase):
 
         response = self.page()
         rows = response.context['to_confirm']
-        self.assertEqual(self.ids(rows), [older.pk, queried.pk, on_cancelled.pk, on_test.pk])
-        self.assertEqual([r.queried for r in rows], [False, True, False, False])
+        # [changed FIN-D D11] test sites leave the list (supersedes FIN-M-B5-4a ruling 7).
+        self.assertEqual(self.ids(rows), [older.pk, queried.pk, on_cancelled.pk])
+        self.assertNotIn(on_test.pk, self.ids(rows))
+        self.assertEqual([r.queried for r in rows], [False, True, False])
         self.assertEqual(rows[0].waiting, 3)
         html = response.content.decode()
         self.assertIn('Queried — waiting for the recorder', html)
@@ -645,7 +647,7 @@ class FinanceWorkTests(FinanceReceiptBase):
         self.assertNotIn(f'data-client-receipt="{on_deleted.pk}"', html)
         self.assertNotIn(f'data-client-receipt="{rejected.pk}"', html)
         tile = [t for t in response.context['tiles'] if t['key'] == 'to_confirm'][0]
-        self.assertEqual(tile['value'], 4)
+        self.assertEqual(tile['value'], 3)  # [changed FIN-D D11] was 4, with the test site
         self.assertIn('1 queried', tile['detail'])
 
     def test_row_links_carry_the_return_marker(self):

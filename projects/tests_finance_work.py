@@ -9,7 +9,7 @@ WHAT THIS PINS
                  (ruling 4); not-yet-due counted, not listed; Draft and Cancelled sites out
                  of "to act on", every status in "invoiced" (ruling 3)
     Invoiced     oldest invoice first; due = invoice amount - received; no invoice amount
-                 reads "amount not set", no fallback (ruling 5)
+                 falls back to the agreed amount (FIN-D D12, superseding ruling 5)
     Money        contract value only where user_can_see_contract_value says so (R12);
                  Indian grouping; a blank agreed amount reads "amount not set", never ₹0
     Actions      links to the project page's #payment-milestones card (Finance verbs for
@@ -326,19 +326,21 @@ class InvoicedTests(FinanceWorkFixture):
         self.assertEqual(rows[0].waiting, 40)
         self.assertEqual(rows[1].due, '₹2,50,000')
 
-    def test_no_invoice_amount_reads_amount_not_set_with_no_fallback(self):
+    def test_no_invoice_amount_falls_back_to_the_agreed_amount(self):  # [changed FIN-D D12]
         row = next(r for r in self.ctx()['invoiced'] if r.milestone.pk == self.blank.pk)
-        self.assertIsNone(row.due)
+        self.assertEqual(row.due, '₹99,000')
         self.assertIsNone(row.invoiced)
         html = self.get(self.finance).content.decode()
         block = html.split(f'data-milestone="{self.blank.pk}"')[1].split('data-due')[1][:40]
-        self.assertIn('amount not set', block)
+        self.assertIn('₹99,000', block)
 
     def test_tile_counts_the_section_and_sums_in_indian_grouping(self):
         ctx = self.ctx()
         tile = self.tile(ctx, 'Invoiced, awaiting payment')
         self.assertEqual(tile['value'], len(ctx['invoiced']))
-        self.assertEqual(tile['detail'], '₹12,50,000 due · 1 amount not set · 1 over 30 days')
+        # [changed FIN-D D12] the blank invoice is due at its agreed amount, marked.
+        self.assertEqual(tile['detail'], '₹13,49,000 due · 1 agreed amount, no invoice amount'
+                                         ' · 1 over 30 days')
         self.assertEqual(tile['tone'], 'crit')
 
     def test_deleted_site_invoice_is_absent(self):
