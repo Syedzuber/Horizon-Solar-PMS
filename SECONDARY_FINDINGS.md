@@ -1488,6 +1488,32 @@ Local `solarpms_local` = production copy of 7 Dec 2026 (last outside login 09:55
 - **9 of the 33 report lines are Done at Customer Handover with no handover record**, so they show "Handed over" with Completed On "Not recorded". They are the O&M list's "Done, handover not recorded" queue. The one record on `solarpms_local` (HRP-RES-2026-043) has a pre-filled date, so it shows "(not confirmed)". Completed On fills only as handovers are recorded. Log only.
 - **Only 1 of the 33 report lines has a site BD.** Responsible BD reads "Not set" on 22 lines and "—" on the 10 completed ones until the BD backfill runs (see BD-A). Log only.
 
+## From ZD-1 — The Zoho close date is not a completion deadline (2026-12-12)
+
+- **Closed: the FIN-P-B5 finding on the webhook.** The webhook no longer reads `Closing_Date`. `clear_zoho_target_dates` clears the values it copied before (release step, not yet run on production).
+- **The Admin All Projects page shows a blank target date as the word "None"** (`templates/projects/admin/projects_list.html`, `{{ project.target_commissioning_date }}` with no default). The 351 live OPEX sites on `solarpms_local` already show it, and after the clear 32 Residential sites will too. Left as it is (Zuber, 12 Dec). Log only.
+- **The Draft edit (`project_edit`, ProjectEditForm) changes the target date and writes no log.** Only the post-activation edit (ProjectFieldEditLog) and Django admin (LogEntry) leave a trace. This is why ZD-1 could not tell a date a PM typed while the site was Draft from a Zoho one. Zuber accepted the gap (option b), and the archive holds the old values. The BD-workstream session that moves the deadline to the BD should log every write of the field. Log only.
+- **`ProjectFieldEditLog`'s docstring says only PM/Coordinator post-activation edits write it.** Since ZD-1 the command writes it too (edited_by the Admin who ran it, reason "Zoho close date, not a deadline (ZD-1)"). models.py was not in ZD-1's files. Log only.
+- **`projects/project_list.html` and `projects/project_detail.html` are rendered by no view.** `project_list` and `project_detail` both redirect. Both print the target date with no default. They are dead and harmless. Log only.
+- **The CEO list sorts by target date, and blanks sort differently on the two databases.** Postgres (production) puts a blank date last and SQLite (the test suite) puts it first, so no test pins the order of blank-date cards (ZD-1 go-ahead). After the clear, the 32 cleared live Residential sites move from the top of the CEO list to the bottom. Log only.
+
+## From GR-A — Challan & GRN register audit (2026-12-14)
+
+Local `solarpms_local` = production copy of 7 Dec 2026 (latest receipt GRN-000045, 07 Dec 15:33 IST). Evidence from `manage.py challan_register_check`.
+
+- **F6 (line 722 above) is partly out of date.** Since FIN-M-B8a, `/finance/work/` (Finance's landing since FIN-M-B8b) has a "Goods received, last 7 days" section (`views_finance_work._receipt_rows`, `RECEIPT_DAYS = 7`). It lists every non-imported receipt on a non-deleted site and links each one to `delivery_challan_detail` at `#grn-000123`. A receipt older than 7 days, or a challan with no receipt, still has no menu path. Log only.
+- **Ten of the 52 local challans name Horizon itself as the vendor, through two Vendor rows:** #1 "horizon renewable power" (4 DCs) and #2 "horizon" (6 DCs). Neither the strict nor the loose name key groups them. Probably internal dispatches, which no vendor payment will ever match. A vendor filter would show them as two vendors. Log only.
+- **`payment_views.payment_queue` and `purchases_views.purchases_workspace` have no `never_cache`.** `finance_work` and the Reports pages do. After an action, Back can show the queue as it was. Log only.
+- **Every "PO on the challan" line reads "none".** `DeliveryChallan.po_number` is blank on all 52 local challans, so Finance work's expanded receipt row shows "none" and the GRN email's PO/PI line shows "not linked". Local `VendorOrder` count is 0, so there is nothing to match against locally either. Log only.
+
+## From DCO-A — Delivery challan to vendor order link audit (2026-12-14)
+
+Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py dc_order_link_check`.
+
+- **The comment on `DeliveryChallan.po_number` is out of date.** It says "PO creation inside SolarPMS is Phase 2 scope — do NOT add PO model today". Since O1, `VendorOrder` records POs issued outside PMS. That is not PO creation, so the comment now contradicts the code beside it. Log only; reword it with whichever session links challans to orders.
+- **A refused DC create form comes back empty.** `create_delivery_challan` re-renders `delivery_challan_create.html` with `_form_context()`, which carries no posted values, and the template's inputs have no `value` or `selected`. A bad date or quantity, or a document refusal, means re-typing vendor, PO reference, DC number, dates and every line. The edit page keeps what was typed (`stash_edit_draft`, ruling E11). Any picker added to the create form would be lost the same way. Log only.
+- **The local copy has no payment or order data at all:** 0 VendorOrders, 0 PaymentRequests (orders or bills), 0 lines. Nothing about orders, payments or mark-paid can be checked against local data until a production copy that has them is restored. Log only.
+
 ## From GR-B1 — Goods received page (2026-12-14)
 
 - **CEO and System Admin read the Goods received page but cannot open a challan.** Ruling B2(b): `DC_DETAIL_ROLES` / `READ_ONLY_DC_ROLES` were left alone, so the page draws "Open receipt and photos" only for Finance, SCM and Admin. Widening the challan page, its documents and Finance work's receipt link to CEO and System Admin is GR-B1b. That session must update five pinned tests: `tests_finance_dc_access` (3), `tests_dc_attachments` (1) and `tests_finance_work` (1, `test_dc_link_only_for_roles_that_read_challans`). Not changed.

@@ -16254,13 +16254,11 @@ def zoho_deal_closed_webhook(request):
     digits_only = re.sub(r'\D', '', raw_phone)
     customer_phone = digits_only[-10:] if len(digits_only) >= 10 else digits_only
 
-    raw_date = (deal.get('Closing_Date', '') or '').strip()
-    target_commissioning_date = None
-    if raw_date:
-        try:
-            target_commissioning_date = datetime.strptime(raw_date, '%Y-%m-%d').date()
-        except ValueError:
-            pass
+    # ZD-1 (Zuber, 12 Dec 2026, ruling Z1): Zoho's Closing_Date is NOT read. It is the
+    # day the deal closed, not a completion deadline, yet copied into
+    # target_commissioning_date it drove every "Delayed" badge. A new project from Zoho
+    # therefore has no target date; the site's BD enters the real deadline (ruling Z3).
+    # The values copied before this change are cleared by `clear_zoho_target_dates`.
 
     pm_email = (deal.get('Assign_PM', '') or '').strip()
     assigned_pm = None
@@ -16292,7 +16290,7 @@ def zoho_deal_closed_webhook(request):
                 dc_capacity_kw=_safe_decimal(deal.get('Capacity_kW') or deal.get('Capacity')),
                 contract_value=_safe_decimal(deal.get('Amount')),
                 # assigned_pm is NOT set here — see change_site_pm() below (C1).
-                target_commissioning_date=target_commissioning_date,
+                # target_commissioning_date is NOT set here either (ZD-1, see above).
                 status='Draft',
                 zoho_deal_id=record_id,
                 created_by=None,

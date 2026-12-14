@@ -6187,3 +6187,23 @@ def user_can_enter_epc_order_amount(user, project):
     if user_can_enter_epc_profit(user):
         return True
     return user_is_site_bd(user, project)
+
+
+# ZD-1 (Zuber, 12 Dec 2026): who may be named as --actor of clear_zoho_target_dates.
+# Admin and System Admin, the two administrator roles. No other helper says exactly
+# this: active_admins() leaves System Admin out (ruling T-1) and returns recipients, and
+# SITE_BD_SET_ROLES admits the CEO, whom this ruling excludes.
+ADMIN_DATA_CORRECTION_ROLES = frozenset({'Admin', 'System Admin'})
+
+
+def user_is_active_admin_or_system_admin(user):
+    """True when `user` is an Admin or System Admin whose login and profile are both
+    active (ZD-1 ruling on the command's actor).
+
+    Allowed: role Admin or System Admin, with User.is_active and UserProfile.is_active.
+    Blocked: the CEO (ZD-1: a data correction is an administrator's act, not the CEO's),
+    every other role, anyone without a profile, and anyone deactivated on either model,
+    because an audit row must never name someone who has left.
+    """
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in ADMIN_DATA_CORRECTION_ROLES
