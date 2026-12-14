@@ -7,7 +7,8 @@ WHAT THIS PINS
                403 and a deactivated login is sent to sign in; anonymous goes to login;
                POST is 405; the page has no POST form
     Links      "Open receipt and photos" only for roles that may read the challan
-               (ruling B2(b)): Finance, SCM, Admin yes; CEO, System Admin no. The role
+               (ruling B2(b)): since GR-B1b all five page roles (Finance, SCM, CEO,
+               Admin, System Admin). The role
                test used equals user_can_view_delivery_challan() site by site. The link
                equals Finance work's link for the same receipt (P2)
     Scope      test, deleted and Cancelled sites never appear; Draft sites do (B3)
@@ -254,15 +255,12 @@ class ReceiptLinkTests(GoodsReceivedFixture):
         href = (reverse('delivery_challan_detail',
                         args=[self.dc_.project.project_id, self.dc_.pk])
                 + '#' + self.receipt.number.lower())
-        for profile in (self.finance, self.scm, self.admin):
+        # GR-B1b: CEO and System Admin read challans, read only.
+        for profile in (self.finance, self.scm, self.ceo, self.admin, self.sysadmin):
             with self.subTest(role=profile.role):
                 row = self.receipt_row(self.ctx(profile), self.receipt)
                 self.assertEqual(row.href, href)
                 self.assertContains(self.get(profile), 'Open receipt and photos')
-        for profile in (self.ceo, self.sysadmin):
-            with self.subTest(role=profile.role):
-                self.assertIsNone(self.receipt_row(self.ctx(profile), self.receipt).href)
-                self.assertNotContains(self.get(profile), 'Open receipt and photos')
 
     def test_role_test_equals_the_challan_read_rule_on_every_site(self):
         # The page asks only the role half; for the five roles it admits the project half

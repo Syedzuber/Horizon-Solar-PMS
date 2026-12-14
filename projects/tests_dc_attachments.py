@@ -357,14 +357,16 @@ class OpenTests(DcAttachmentBase):
                 self.assertRedirects(response, SIGNED, fetch_redirect_response=False)
         self.assertEqual(self.opened_rows().count(), 2)
 
-    def test_ceo_and_system_admin_are_outside_the_detail_audience(self):
-        # Ruling Q1: the detail page's role list is not widened for CEO or System Admin,
-        # so neither opens even a live file, nor a withdrawn one. Finance was admitted
-        # read-only by NTF-DCG 5a; its access is covered in tests_finance_dc_access.
+    def test_ceo_and_system_admin_open_live_files_not_withdrawn(self):
+        # GR-B1b: CEO and System Admin read challans, read only.
+        # They open a live file; a withdrawn one stays SCM and Admin only (ruling Q1,
+        # GR-B1b C3). Finance's access is covered in tests_finance_dc_access.
         for profile in (self.ceo, self.sysadmin):
-            for doc in (self.live, self.gone):
-                with self.subTest(role=profile.role, doc=doc.original_name):
-                    self.assertEqual(self.open(profile, doc).status_code, 404)
+            with self.subTest(role=profile.role, doc=self.live.original_name):
+                self.assertRedirects(self.open(profile, self.live), SIGNED,
+                                     fetch_redirect_response=False)
+            with self.subTest(role=profile.role, doc=self.gone.original_name):
+                self.assertEqual(self.open(profile, self.gone).status_code, 404)
 
     def test_another_projects_file_is_a_404(self):
         # The other site's document, asked for under this site's URL.

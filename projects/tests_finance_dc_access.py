@@ -8,7 +8,8 @@ WHAT IS PINNED
   * F1: user_can_view_delivery_challan() = a role in DC_DETAIL_ROLES (Finance now in it)
     + user_can_view_project(); a READ_ONLY_DC_ROLES role (Finance) only while both the
     login and the profile are active. user_can_open_dc_document() is that audience.
-    CEO, System Admin, Design and BD are still outside it.
+    GR-B1b: CEO and System Admin joined it, read-only on the same active check
+    (tests_ceo_sysadmin_dc_read). Design and BD are still outside it.
   * F1 (Q1): no write gate reads DC_DETAIL_ROLES or the read helpers — by source and by
     a Finance POST to each write view being refused with nothing written.
   * F2: Finance opens the page (200), sees the receipts, the challan and receipt
@@ -110,13 +111,17 @@ class FinanceDcBase(ReceiptDocumentBase):
 class ReadAudienceTests(FinanceDcBase):
 
     def test_finance_is_a_read_only_dc_role(self):
-        self.assertIn('Finance', DC_DETAIL_ROLES)
-        self.assertEqual(READ_ONLY_DC_ROLES, ('Finance',))
+        # GR-B1b: CEO and System Admin read challans, read only.
+        for role in ('Finance', 'CEO', 'System Admin'):
+            self.assertIn(role, DC_DETAIL_ROLES)
+        self.assertEqual(READ_ONLY_DC_ROLES, ('Finance', 'CEO', 'System Admin'))
 
     def test_who_reads_the_challan(self):
         # Finance holds no task and no assignment here: portfolio-wide, as on every site.
-        readers = (self.scm, self.admin, self.pm, self.coord, self.se, self.finance)
-        outsiders = (self.ceo, self.sysadmin, self.design, self.bd, self.se_elsewhere)
+        # GR-B1b: CEO and System Admin read challans, read only.
+        readers = (self.scm, self.admin, self.pm, self.coord, self.se, self.finance,
+                   self.ceo, self.sysadmin)
+        outsiders = (self.design, self.bd, self.se_elsewhere)
         for profile in readers + outsiders:
             with self.subTest(role=profile.role, user=profile.user.username):
                 expected = profile in readers
@@ -145,9 +150,10 @@ class ReadAudienceTests(FinanceDcBase):
                 self.assertFalse(user_can_view_delivery_challan(profile.user, self.site))
                 self.assertFalse(user_can_open_dc_document(profile.user, self.site))
 
-    def test_the_active_check_is_finance_only(self):
-        # Every pre-5a reader is admitted as before, active flags unasked — 5a widens
-        # for Finance and narrows nobody.
+    def test_the_active_check_covers_every_read_only_role(self):
+        # The active check is asked only of READ_ONLY_DC_ROLES (Finance since 5a, CEO
+        # and System Admin since GR-B1b). Every pre-5a reader is admitted as before,
+        # active flags unasked — the read-only roles widen and narrow nobody.
         UserProfile.objects.filter(pk=self.scm.pk).update(is_active=False)
         self.scm.refresh_from_db()
         self.assertTrue(user_has_dc_read_role(self.scm.user))
@@ -226,8 +232,9 @@ class FinancePageTests(FinanceDcBase):
         self.assertEqual(response.status_code, 302)
         self.assertIn('login', response['Location'])
 
-    def test_ceo_and_design_are_still_refused_the_page(self):
-        for profile in (self.ceo, self.sysadmin, self.design, self.bd):
+    def test_design_and_bd_are_still_refused_the_page(self):
+        # GR-B1b: CEO and System Admin read challans, read only.
+        for profile in (self.design, self.bd):
             with self.subTest(role=profile.role):
                 self.assertEqual(self.page_for(profile).status_code, 403)
 

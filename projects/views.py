@@ -18518,17 +18518,19 @@ def delivery_challan_detail(request, project_id, dc_id):
     Cross-project guard: DC must belong to the project in the URL — returns 404 on mismatch
     to prevent cross-project data leakage via URL manipulation.
     Access: user_can_view_delivery_challan — SCM, PM, Project Coordinator, SE and Admin
-    who can see the site, and (NTF-DCG 5a) active Finance users READ-ONLY: every write
-    control below is gated on its own role or helper, none of which admits Finance.
+    who can see the site, and READ-ONLY the active Finance (NTF-DCG 5a), CEO and System
+    Admin (GR-B1b) users: every write control below is gated on its own role or helper,
+    none of which admits a read-only role.
     """
     project = _active_project(project_id)
     profile = request.user.profile
 
     # NTF-DCG 5a (F1): the role half of user_can_view_delivery_challan. SCM, PM,
-    # Coordinator, SE and Admin read and act here; Finance reads only, and only while
-    # active, to reconcile vendor payments against the receipts. CEO, System Admin,
-    # Design and BD are refused — the page is the receiving desk, not a report. Asked
-    # before the project term (below) so a wrong role stays a 403, as it always was.
+    # Coordinator, SE and Admin read and act here. Finance (5a), CEO and System Admin
+    # (GR-B1b) read only, and only while active: Finance to reconcile vendor payments,
+    # CEO and System Admin to follow the receipt links on Goods received and Finance
+    # work. Design and BD are refused — the page is the receiving desk, not a report.
+    # Asked before the project term (below) so a wrong role stays a 403, as it always was.
     if not user_has_dc_read_role(request.user):
         return HttpResponseForbidden()
 

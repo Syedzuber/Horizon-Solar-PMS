@@ -578,8 +578,9 @@ def _receipt_rows(today, dc_readable):
         # an image. An SCM correction is shown, but never as that match.
         row.with_photo = (receipt.kind == GOODS_RECEIPT_RECEIPT
                           and (receipt.has_image or receipt.has_damage_photo))
-        # The DC page admits Finance (read only) and Admin, not CEO or System Admin
-        # (DC_DETAIL_ROLES): the link is drawn only where it would open.
+        # Drawn only where it would open (user_has_dc_read_role). Since GR-B1b every role
+        # this page admits (Finance, CEO, Admin, System Admin) reads the DC page, so every
+        # reader gets it.
         if dc_readable:
             row.href = (reverse('delivery_challan_detail', args=[project.project_id, challan.pk])
                         + '#' + (receipt.number or '').lower())

@@ -467,14 +467,11 @@ class ReceiptTests(FinanceWorkFixture):
         href = (reverse('delivery_challan_detail',
                         args=[self.res.project_id, self.complete.challan_id])
                 + '#' + self.complete.number.lower())
-        for profile in (self.finance, self.admin):
+        # GR-B1b: CEO and System Admin read challans, read only.
+        for profile in (self.finance, self.admin, self.ceo, self.sysadmin):
             with self.subTest(role=profile.role):
                 row = next(r for r in self.ctx(profile)['receipts'] if r.receipt.pk == self.complete.pk)
                 self.assertEqual(row.href, href)
-        for profile in (self.ceo, self.sysadmin):
-            with self.subTest(role=profile.role):
-                row = next(r for r in self.ctx(profile)['receipts'] if r.receipt.pk == self.complete.pk)
-                self.assertIsNone(row.href)
 
     def test_tile_counts_damaged_and_partial(self):
         tile = self.tile(self.ctx(), 'Receipts with damage')

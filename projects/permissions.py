@@ -3643,14 +3643,20 @@ VENDOR_ORDER_PORTFOLIO_ROLES = MONEY_PORTFOLIO_ROLES
 #: for them and they can reconcile vendor payments against the receipt documents. Their
 #: extra active-user condition is READ_ONLY_DC_ROLES below. tests_dc_attachments pins the
 #: page's role refusal to this tuple role by role, so the two cannot drift apart.
-DC_DETAIL_ROLES = ('SCM', 'PM', 'Project Coordinator', 'Site Engineer', 'Admin', 'Finance')
+#: GR-B1b (14 Dec 2026, ruling C1): CEO and System Admin added, read-only, so the
+#: "Open receipt and photos" links on Goods received and Finance work open for them.
+#: Design and BD are still not here: the page is the receiving desk, not a report.
+DC_DETAIL_ROLES = ('SCM', 'PM', 'Project Coordinator', 'Site Engineer', 'Admin', 'Finance',
+                   'CEO', 'System Admin')
 
 #: Roles in DC_DETAIL_ROLES that READ the challan page and act on nothing on it
-#: (NTF-DCG 5a). They are admitted only while both the login (User.is_active) and the
-#: profile (UserProfile.is_active, the soft deactivation) are active: no middleware
-#: refuses a deactivated profile whose login still works, and a role added for reading
-#: money-adjacent documents must not outlive the person's employment.
-READ_ONLY_DC_ROLES = ('Finance',)
+#: (NTF-DCG 5a: Finance; GR-B1b: CEO and System Admin). They are admitted only while both
+#: the login (User.is_active) and the profile (UserProfile.is_active, the soft
+#: deactivation) are active: no middleware refuses a deactivated profile whose login
+#: still works, and a role added for reading money-adjacent documents must not outlive
+#: the person's employment. Being here grants no write: every write gate on the challan
+#: names its own roles (ruling C2), and none of them names a role in this tuple.
+READ_ONLY_DC_ROLES = ('Finance', 'CEO', 'System Admin')
 
 #: Who sees a challan's WITHDRAWN documents and may withdraw one (DC-B2, ruling Q1).
 DC_DOCUMENT_ADMIN_ROLES = ('SCM', 'Admin')
@@ -3660,9 +3666,9 @@ def user_has_dc_read_role(user):
     """Return True if `user`'s role may read a delivery challan page — the ROLE half of
     user_can_view_delivery_challan(), with no project term (NTF-DCG 5a).
 
-    A role in DC_DETAIL_ROLES; for a READ_ONLY_DC_ROLES role (Finance), only while both
-    the login and the profile are active. Every other role is admitted as it was before
-    5a, active flags unasked, so no existing reader changes.
+    A role in DC_DETAIL_ROLES; for a READ_ONLY_DC_ROLES role (Finance, CEO, System Admin),
+    only while both the login and the profile are active. Every other role is admitted as
+    it was before 5a, active flags unasked, so no existing reader changes.
 
     Kept separate from the project term only so delivery_challan_detail can answer the
     two questions in their historical order — a wrong role is a 403, a site you cannot
@@ -3674,8 +3680,9 @@ def user_has_dc_read_role(user):
     if profile.role not in DC_DETAIL_ROLES:
         return False
     if profile.role in READ_ONLY_DC_ROLES:
-        # Finance reads only while employed: a deactivated profile keeps its login
-        # (nothing refuses it at sign-in), so the flag must be asked here.
+        # The read-only roles (Finance, CEO, System Admin) read only while employed: a
+        # deactivated profile keeps its login (nothing refuses it at sign-in), so the
+        # flag must be asked here.
         return bool(user.is_active and profile.is_active)
     return True
 
@@ -3685,13 +3692,14 @@ def user_can_view_delivery_challan(user, project):
     receipts (GRNs), and its live challan and receipt documents (NTF-DCG 5a, ruling F1).
 
     The audience is user_has_dc_read_role() AND user_can_view_project(): SCM, PM, Project
-    Coordinator, Site Engineer and Admin as before, plus active Finance users. Finance is
-    portfolio-wide in user_can_view_project(), so they read every project's challans.
+    Coordinator, Site Engineer and Admin as before, plus active Finance (NTF-DCG 5a), CEO
+    and System Admin (GR-B1b) users. All three are portfolio-wide in
+    user_can_view_project(), so they read every project's challans.
 
     READ ONLY. This answers nothing about acting on a challan: confirm_grn (Site
     Engineer), override_grn (SCM), delivery_challan_edit and both withdraw views (SCM and
-    Admin) keep their own gates, and must never be widened by calling this. CEO, System
-    Admin, Design and BD are still not in the audience.
+    Admin) keep their own gates, and must never be widened by calling this. Design and BD
+    are still not in the audience.
     """
     if project is None:
         return False
@@ -3707,9 +3715,9 @@ def user_can_open_dc_document(user, project):
     Exactly the delivery challan read audience, user_can_view_delivery_challan(): anyone
     who can read the challan page can read the vendor's document behind it — which is why
     every document is uploaded with the confirmation that it shows no prices, and why a
-    Site Engineer and (NTF-DCG 5a) Finance are in this audience. CEO, System Admin,
-    Design and BD cannot open the detail page and are not given a second door to its
-    documents here. A WITHDRAWN document is a separate question
+    Site Engineer, Finance (NTF-DCG 5a), the CEO and System Admin (GR-B1b) are in this
+    audience. Design and BD cannot open the detail page and are not given a second door
+    to its documents here. A WITHDRAWN document is a separate question
     (user_can_manage_dc_documents), asked by the open view.
     """
     return user_can_view_delivery_challan(user, project)
@@ -3739,8 +3747,8 @@ def user_can_edit_dc(user, project):
     the header, lines without a receipt, and new documents (DC-B3, ruling E1).
 
     SCM and Admin, the roles that raise challans and correct GRNs. A PM, Coordinator or
-    Site Engineer reads the challan but never rewrites what was dispatched; the CEO
-    cannot open the challan page at all.
+    Site Engineer reads the challan but never rewrites what was dispatched; Finance, the
+    CEO and System Admin read it only (READ_ONLY_DC_ROLES, GR-B1b ruling C2).
 
     The audience is these roles PLUS user_can_view_project(), and visibility is NOT
     asked here, as in user_can_manage_dc_documents(): both callers
@@ -3761,7 +3769,8 @@ def user_can_open_damage_photo(user, project, photo):
     material, never a price, so it needs no narrower audience than the Issue it is
     listed on — the issue page admits every project viewer, and the DC page lists the
     same photos to its own audience. NOT user_can_open_dc_document(): that one is the DC
-    page's role list, which would refuse Finance or the CEO a link the issue page shows.
+    page's role list, which would refuse Design or BD a link the issue page shows (since
+    GR-B1b it admits Finance, the CEO and System Admin, but not those two).
 
     A WITHDRAWN photo: SCM and Admin only (user_can_manage_dc_documents), the roles that
     withdraw one; everyone else is blocked from it and is not told it exists.
@@ -3783,9 +3792,9 @@ def user_can_open_damage_photo(user, project, photo):
 # portfolio shows them nothing they could not already open site by site. Its own set, not
 # DASHBOARD_PORTFOLIO_ROLES aliased: that set is the Site Dashboard's, and a change to who
 # sees the dashboard must not silently change who reads every challan.
-# NOT the challan page's audience: CEO and System Admin read this page but still cannot
-# open a challan (DC_DETAIL_ROLES), which is why the page draws its receipt links only
-# for user_has_dc_read_role() (GR-B1 ruling B2(b); widening that is GR-B1b).
+# NOT the challan page's audience by definition: the page draws its receipt links only
+# for user_has_dc_read_role() (GR-B1 ruling B2(b)). Since GR-B1b every role here is in
+# DC_DETAIL_ROLES too, so all five see the links; a role added here alone would not.
 GOODS_RECEIVED_ROLES = frozenset({'Finance', 'SCM', 'CEO', 'Admin', 'System Admin'})
 
 
