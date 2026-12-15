@@ -25,8 +25,16 @@
    No proof links on this page; each listed receipt links to its own page (FIN-M-B5-4a),
    where the proof, queries and Finance's actions are.{% endcomment %}
 <div class="rr-page">
+  {% comment %}FIN-D-B3b: opened from Finance work or the Residential page, the back link goes there
+     (its filters kept, cleaned in the view) and the project stays a plain link beside it,
+     as on the receipt page. Without a marker the line is exactly as before.{% endcomment %}
   <div class="mb-3">
+    {% if finance_work_href %}
+      <a href="{{ finance_work_href }}" class="text-decoration-none text-muted" data-finance-back>&larr; Back to {% if marker.return == 'finance_residential' %}Residential sites{% else %}Finance work{% endif %}</a>
+      <a href="{% url 'project_overview' project.project_id %}#payment-milestones" class="text-decoration-none text-muted ms-3">{{ project.project_id }}</a>
+    {% else %}
     <a href="{% url 'project_overview' project.project_id %}#payment-milestones" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
+    {% endif %}
   </div>
 
   {# Header (E3): the site, the milestone, its agreed amount and what is on record. #}
@@ -64,6 +72,8 @@
             x-on:submit="submitting = true"
             x-on:pageshow.window="if ($event.persisted) submitting = false">
         {% csrf_token %}
+        {# FIN-D-B3b: the Finance page's return marker, kept on every redraw; the view re-cleans it. #}
+        {% if marker %}<input type="hidden" name="return" value="{{ marker.return }}">{% if marker.rq %}<input type="hidden" name="rq" value="{{ marker.rq }}">{% endif %}{% endif %}
 
         <div class="mb-3">
           <label class="form-label fw-semibold" for="rr-amount">Amount received (₹)</label>

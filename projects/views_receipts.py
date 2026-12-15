@@ -56,6 +56,9 @@ RETURN (F8, ruling 1): an action goes back to the receipt page with a one-line m
 unless the request carries Finance work's own FIN-M-RT marker (return=finance_work&rq=…,
 views_finance_work.finance_work_return — a fixed name, never a URL), in which case it
 goes back to that page's "Receipts to confirm" section with the same filters.
+FIN-D-B3b: receipt_record's save honours the same marker (Finance work's or the
+Residential page's, as finance_work_return reads it) and lands at the same section;
+without one it still lands on the project card (E6).
 
 WHAT THIS MODULE NEVER DOES (E8, F10): notify anyone (B5-4b), or touch the milestone,
 its tasks or the old money paths (the overview pencil, milestone_receive, the task
@@ -227,10 +230,14 @@ def _receipt_rows(milestone, user):
 
 
 def _render(request, project, milestone, form, *, duplicates=(), over=(), warning_key='',
-            reattach=False):
+            reattach=False, marker=None):
     """The page, with `form` bound after a refusal or a warning so the typed values and
     errors show. Fixed query count whatever the number of receipts: one totals aggregate
-    and one list query."""
+    and one list query.
+
+    FIN-D-B3b: `marker` is the cleaned Finance return marker (or None). The form carries
+    it as hidden fields on every draw, a redraw after an error included, so the next valid
+    save still returns to the Finance page; the back link follows it."""
     totals = receipt_totals([milestone])[milestone.pk]
     mode_value = form['mode'].value() if form.is_bound else ''
     return render(request, TEMPLATE, {
@@ -255,6 +262,9 @@ def _render(request, project, milestone, form, *, duplicates=(), over=(), warnin
         # E4: browsers clear a chosen file when a page is drawn again; say so.
         'reattach': reattach,
         'rows': _receipt_rows(milestone, request.user),
+        'marker': marker,
+        # Back without saving: the Finance page as it was left, so no anchor.
+        'finance_work_href': finance_work_url(marker) if marker else None,
     })
 
 
@@ -271,19 +281,30 @@ def receipt_record(request, project_id, milestone_pk):
     see it. Checked again on POST, and again by the writer under its lock.
 
     Runs outside any transaction (FR31): see the module docstring.
+
+    FIN-D-B3b: opened from Finance work or the Residential page, the request carries that
+    page's return marker (query string on GET, hidden fields on POST), and a save returns
+    there with the same filters, at "Receipts to confirm". Without a valid marker, or for
+    a user that page refuses, the save lands on the project card as before. The marker
+    changes nothing else: same gate, form, writer, warnings and messages.
     """
     project, milestone, refusal = _receipt_milestone(request, project_id, milestone_pk)
     if refusal is not None:
         return refusal
+    # Read only after the gate, so a refused request costs nothing extra. Cleaned by the
+    # Finance pages' own reader: a fixed name, never a URL, and None for anyone that page
+    # would refuse (BD, the PM side, Coordinators). Costs no query.
+    marker = finance_work_return(request.GET if request.method == 'GET' else request.POST,
+                                 request.user)
 
     if request.method == 'GET':
-        return _render(request, project, milestone, ReceiptRecordForm())
+        return _render(request, project, milestone, ReceiptRecordForm(), marker=marker)
 
     form = ReceiptRecordForm(request.POST, request.FILES)
     # A file was chosen on this POST; if the page is drawn again it will be gone.
     reattach = bool(request.FILES.get('proof'))
     if not form.is_valid():
-        return _render(request, project, milestone, form, reattach=reattach)
+        return _render(request, project, milestone, form, reattach=reattach, marker=marker)
     data = form.cleaned_data
 
     # E4: recomputed on every POST. The tick counts only when this request's warnings are
@@ -292,7 +313,7 @@ def receipt_record(request, project_id, milestone_pk):
     duplicates, over, key = _warnings(milestone, data)
     if key and not (data['record_anyway'] and data['warning_key'] == key):
         return _render(request, project, milestone, form, duplicates=duplicates,
-                       over=over, warning_key=key, reattach=reattach)
+                       over=over, warning_key=key, reattach=reattach, marker=marker)
 
     try:
         result = record_receipt(request.user, milestone, data['amount'],
@@ -305,7 +326,7 @@ def receipt_record(request, project_id, milestone_pk):
         # to no one field, so it goes at the top. The writer has already removed any file
         # it stored.
         form.add_error(None, str(exc))
-        return _render(request, project, milestone, form, reattach=reattach)
+        return _render(request, project, milestone, form, reattach=reattach, marker=marker)
 
     messages.success(request, SAVED)
     # A warning the person already saw and ticked is not repeated; one that appeared only
@@ -313,6 +334,12 @@ def receipt_record(request, project_id, milestone_pk):
     for warning in result.warnings:
         if warning not in over:
             messages.warning(request, warning)
+    if marker:
+        # FIN-D-B3b (answer Q2): the Finance page at "Receipts to confirm", where the new
+        # receipt now waits for another Finance user (FR11) — the same landing as the
+        # receipt actions in _act. With a section focus set there, the anchor is absent
+        # and the page opens at the top (accepted).
+        return redirect(finance_work_url(marker) + RECEIPTS_TO_CONFIRM_ANCHOR)
     return redirect(reverse('project_overview', args=[project.project_id]) + CARD_ANCHOR)
 
 

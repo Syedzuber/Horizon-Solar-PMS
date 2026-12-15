@@ -19,8 +19,9 @@ WHAT THIS PINS
                 "amount not set" text and no button.
     Buttons     each opens the right URL (and that URL opens for the viewer); CEO, Admin
                 and System Admin get no action button and no receipt link.
-    Return      every P5 save path except receipt_record (FIN-D-B3b) returns here with the
-                same chip, search and page; a refusal keeps the marker; the receipt page's
+    Return      every P5 save path returns here with the same chip, search and page
+                (receipt_record's save is pinned in tests_fin_d_b3b); a refusal keeps the
+                marker; the receipt page's
                 back link follows the marker; a tampered marker or a role the page refuses
                 is ignored; Finance work's own marker still works.
     P4          the three public names in finance_head_items return what the private
@@ -532,12 +533,15 @@ class ButtonTests(B3aFixture):
         with ON:
             row = self.row(site)
             m1_card, _, m3_card = row.cards
+            # FIN-D-B3b: the form reads this page's marker, so its link carries it.
             self.assertEqual((m1_card.button, m1_card.href),
                              ('Record advance', reverse('receipt_record',
-                                                        args=[site.project_id, m1.pk])))
+                                                        args=[site.project_id, m1.pk])
+                              + '?' + self.marker_qs('chip=all')))
             self.assertEqual((m3_card.button, m3_card.href),
                              ('Record payment', reverse('receipt_record',
-                                                        args=[site.project_id, m3.pk])))
+                                                        args=[site.project_id, m3.pk])
+                              + '?' + self.marker_qs('chip=all')))
             self.assertEqual(self.client_for(self.finance).get(m1_card.href).status_code, 200)
 
     def test_switch_on_no_record_button_on_a_cancelled_site(self):
@@ -625,7 +629,7 @@ class ButtonTests(B3aFixture):
 
 
 # ---------------------------------------------------------------------------
-# Return (P5): every save path except receipt_record (FIN-D-B3b)
+# Return (P5): every save path (receipt_record's in tests_fin_d_b3b)
 # ---------------------------------------------------------------------------
 
 RQ = 'chip=awaiting&q=RN2&page=2'

@@ -530,7 +530,8 @@ def _receipt_url(receipt, marker_query):
 def _set_links(row, marker_query):
     """Every link of a SHOWN row, carrying this page's return marker (`marker_query`), so
     a save started from it comes back here with the same chip, search and page. The
-    record-receipt form does not read the marker yet (FIN-D-B3b), so its link has none."""
+    record-receipt form reads it too (FIN-D-B3b): its save lands on this page's receipts
+    tile (#sec-to-confirm)."""
     project = row.project
     site_page = reverse('project_overview', args=[project.project_id])
     row.open_href = f'{site_page}?{marker_query}'
@@ -541,7 +542,8 @@ def _set_links(row, marker_query):
         if card.target == 'card':
             card.href = f'{site_page}?{marker_query}{CARD_ANCHOR}'
         elif card.target == 'record':
-            card.href = reverse('receipt_record', args=[project.project_id, card.pk])
+            card.href = (reverse('receipt_record', args=[project.project_id, card.pk])
+                         + f'?{marker_query}')
         elif card.target == 'receipt':
             card.href = _receipt_url(card.receipt, marker_query)
         if card.link:
