@@ -400,7 +400,8 @@ class TypeCardTests(DashboardFixture):
         self.assertEqual(dict(resco['figures']), {'Approved, to pay': '1 · ₹1,00,000',
                                                   'Awaiting approval': '1 · ₹40,000'})
         self.assertEqual(resco['note'], 'Client billing for tenders is not in PMS yet.')
-        self.assertEqual(resco['href'], reverse('payment_queue') + '?tab=OPEX')
+        # FIN-D-B4a: the card opens the RESCO page (was the queue's RESCO tab).
+        self.assertEqual(resco['href'], reverse('finance_resco'))
 
     def test_capex_button_only_when_the_queue_shows_its_tab(self):
         self.assertEqual(self.type_cards()['capex']['button'], '')
@@ -451,8 +452,10 @@ class LinkTests(DashboardFixture):
             links = self.links(self.finance)
         self.assertEqual(list(links), [
             'Finance work', 'Residential sites', 'Receipts to confirm', 'EPC entry',
-            'Payments queue · Residential', 'Payments queue · RESCO', 'Purchases (PO/PI)',
-            'Goods received', 'Site Dashboard', 'Tenders Gantt'])
+            # FIN-D-B4a: 'RESCO tenders' under Money out, after the queue tabs.
+            'Payments queue · Residential', 'Payments queue · RESCO', 'RESCO tenders',
+            'Purchases (PO/PI)', 'Goods received', 'Site Dashboard', 'Tenders Gantt'])
+        self.assertEqual(links['RESCO tenders'], reverse('finance_resco'))
         self.assertEqual(links['Receipts to confirm'], f'{FINANCE_WORK}?focus=to_confirm')
 
     def test_the_finance_head_also_gets_the_epc_report_and_the_head_page(self):

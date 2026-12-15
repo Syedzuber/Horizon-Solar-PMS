@@ -82,6 +82,10 @@ NOTHING_TO_CONFIRM_TEXT = 'Nothing to confirm'
 #: requests are in scope but none (of that type) is approved — never "₹0" / "0 · ₹0".
 #: With no request in scope at all, H21's NO_PAYMENTS_TEXT still applies.
 NOTHING_APPROVED_TEXT = 'Nothing approved to pay'
+#: FIN-D-B4a (D24, 15 Dec): the RESCO card's "Awaiting approval" when payment requests are
+#: in scope but none of RESCO awaits approval — never "0 · ₹0". The RESCO page's tile
+#: reads the same constant.
+NOTHING_AWAITING_TEXT = 'Nothing awaiting approval'
 
 #: Card 6's context line when nothing received in the window was damaged.
 RECEIPTS_PLAIN_TEXT = 'for vendor payment matching'
@@ -187,6 +191,10 @@ def _other_links(user, figures, client_receipts_shown):
                 continue
             money_out.append(_link(f'Payments queue · {label}', _queue(tab=value),
                                    'approve and pay'))
+    # FIN-D-B4a: the RESCO page, for whoever it admits (its own helper).
+    if user_can_view_finance_type_pages(user):
+        money_out.append(_link('RESCO tenders', reverse('finance_resco'),
+                               'money out per tender'))
     if user_can_view_purchases_workspace(user):
         money_out.append(_link('Purchases (PO/PI)', reverse('purchases_workspace'),
                                'orders and their money'))
@@ -347,12 +355,14 @@ def finance_dashboard(request):
                        f'{opex_to_pay.count} · {rupees(opex_to_pay.amount)}'
                        if opex_to_pay.count else NOTHING_APPROVED_TEXT),
                       ('Awaiting approval',
-                       f'{opex_awaiting.count} · {rupees(opex_awaiting.requested)}')]
+                       f'{opex_awaiting.count} · {rupees(opex_awaiting.requested)}'
+                       if opex_awaiting.count else NOTHING_AWAITING_TEXT)]
                      if has_payment_data else []),
          'money_note': '' if has_payment_data else NO_PAYMENTS_TEXT,
          'note': RESCO_BILLING_TEXT,
-         # FIN-D-B3/B4 replaces this target
-         'button': 'Open RESCO payments', 'href': _queue(tab='OPEX')},
+         # FIN-D-B4a: the RESCO page. Everyone this page admits (active Finance) is
+         # admitted there too (user_can_view_finance_type_pages), so no 403 behind it.
+         'button': 'Open RESCO', 'href': reverse('finance_resco')},
         {'key': 'capex', 'name': 'CAPEX', 'big': sites['capex'],
          'big_label': 'sites in execution', 'aside': '', 'figures': [],
          'money_note': '', 'note': CAPEX_MONEY_TEXT,

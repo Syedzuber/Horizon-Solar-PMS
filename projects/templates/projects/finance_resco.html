@@ -1,0 +1,192 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}RESCO tenders — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}FIN-D-B4a. The Residential page's stack: Bootstrap 5.3.3 from base.html, page-scoped
+   CSS under .sd, Alpine 3.14.8 for a site row's open/closed state only, Lucide pinned to
+   0.460.0. No fetch, no XHR, no hover-only content: tiles, chips and buttons are links,
+   the search is a GET form, every action a link to an existing screen. Nothing here posts.
+   CSS load order as the Residential page: sd_base, this page's inline rules, sd_queue (the
+   760 px rules in sd_queue must win over the inline ones). Phone first: tender rows and
+   site rows stack under 760 px (sd_queue's .qrow rule).{% endcomment %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+<link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
+<style>
+  .sd .head { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+  .sd .meta { font-size: 12px; color: var(--sd-muted); display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sd .ctrl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-width: 0; margin-bottom: 18px; }
+  .sd .ctrl input[type=search] { width: 260px; }
+  .sd .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--sd-line); border-radius: 8px; overflow: hidden; background: var(--sd-surface); }
+  .sd .seg a { padding: 6px 11px; color: var(--sd-muted); text-decoration: none; font-size: .875rem; white-space: nowrap; }
+  .sd .pill { font-size: 11.5px; padding: 2px 7px; border-radius: 99px; white-space: nowrap; font-weight: 500; display: inline-block; }
+  .sd .crumb a { color: inherit; }
+  .sd .rs-tabs { margin-bottom: 14px; }
+  .sd .rs-tabs .seg a, .sd .rs-chips .seg a { min-height: 40px; display: inline-flex; align-items: center; gap: 5px; }
+  .sd .rs-chips { margin-bottom: 10px; }
+  .sd .rs-chips .seg .n { font-size: 11.5px; color: var(--sd-faint); }
+  .sd .kpi .v.txt { font-size: 1rem; font-weight: 600; }
+  .sd .tr-row { cursor: default; }
+  .sd .tr-row:hover { background: none; }
+  .sd .tr-row .wbtn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  .sd .tr-row .lbl { display: none; }
+  .sd .rc-note { font-size: 12.5px; color: var(--sd-muted); margin: 8px 2px 0; }
+  .sd .rc-group { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--sd-faint); font-weight: 600; margin: 12px 2px 2px; }
+  .sd .rc-det h3 { font-size: 12px; font-weight: 600; margin: 0 0 6px; color: var(--sd-muted); }
+  .sd .rc-det ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+  .sd .rc-det li { border-bottom: 1px solid var(--sd-line); padding-bottom: 5px; overflow-wrap: anywhere; }
+  .sd .rs-pager { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 12px; flex-wrap: wrap; }
+  @media (max-width: 760px) {
+    .sd .tr-row .lbl { display: inline; color: var(--sd-faint); }
+  }
+</style>
+<link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
+{% endblock %}
+
+{% block content %}
+<div class="sd" id="finance-resco">
+  <div class="head">
+    <div>
+      <div class="eyebrow crumb">{% if dashboard_href %}<a href="{{ dashboard_href }}">Finance dashboard</a>{% else %}Finance{% endif %} › RESCO</div>
+      <h1>RESCO tenders</h1>
+      <p class="sub" data-header-line>{{ sites_in_execution }} site{{ sites_in_execution|pluralize }} in execution across {{ live_tenders }} tender{{ live_tenders|pluralize }} · money out only (vendor orders, contractor bills). Client billing for tenders is not in PMS yet.</p>
+    </div>
+    <div class="wbtns"><a class="wbtn" href="{{ back_href }}" data-back>{{ back_label }}</a></div>
+  </div>{% if tabs %}
+  <nav class="rs-tabs" aria-label="RESCO views"><div class="seg">{% for t in tabs %}<a href="{{ t.href }}" aria-current="{% if t.active %}true{% else %}false{% endif %}" data-tab="{{ t.key }}">{{ t.label }}</a>{% endfor %}</div></nav>{% endif %}
+
+  {% comment %}Tiles: money out over every RESCO payment in scope (the dashboard's RESCO card's
+     figures), goods received in Finance work's 7-day window, and approved bills not yet
+     forwarded (the Finance Head page's rule). D24 / H21 wording instead of 0 · ₹0.{% endcomment %}
+  <div class="kpis" id="kpis">
+    {% for t in tiles %}
+      {% if t.href %}
+      <a class="kpi {{ t.tone }}" href="{{ t.href }}" data-tile="{{ t.key }}">
+      {% else %}
+      <div class="kpi {{ t.tone }}" data-tile="{{ t.key }}">
+      {% endif %}
+        {% if t.value != '' %}<span class="v num" data-value>{{ t.value }}</span>{% endif %}<span class="l">{{ t.label }}</span><span class="d" data-detail>{{ t.detail }}</span>
+      {% if t.href %}</a>{% else %}</div>{% endif %}
+    {% endfor %}
+  </div>
+
+  {% comment %}One row per RESCO tender (D6). An order counts under every tender it was sized
+     against (D18), so the rows are never added up: no total row, and the note says why.{% endcomment %}
+  <section class="qsec" id="tenders" aria-labelledby="h-tenders">
+    <div class="qhead"><h2 id="h-tenders">Tenders</h2>{% if not any_in_scope %}<span class="meta" data-no-payments>{{ no_payments_text }}</span>{% endif %}</div>
+    <div class="qcols" style="--cols: minmax(0,1.2fr) minmax(0,.9fr) minmax(0,.7fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,.7fr) minmax(0,.7fr);" aria-hidden="true">
+      <div>Tender</div><div>Sites in execution</div><div>DC kWp</div><div>Orders with open payments</div><div>Contractor bills open</div><div>Goods received 7 days</div><div></div>
+    </div>
+    <div class="qlist" id="tender-rows">
+      {% for t in tenders %}
+      <div class="qitem" data-tender="{{ t.program.pk }}">
+        <div class="qrow tr-row" style="--cols: minmax(0,1.2fr) minmax(0,.9fr) minmax(0,.7fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,.7fr) minmax(0,.7fr);">
+          <span><span class="code">{{ t.program.short_tender_code|default:t.program.name }}</span>{% if t.program.short_tender_code %}<span class="meta">{{ t.program.name }}</span>{% endif %}</span>
+          {% if t.draft_only %}
+          <span data-draft-only><span class="lbl">Sites: </span>{{ t.drafts }} Draft, none in execution</span>
+          <span><span class="lbl">DC kWp: </span>—</span>
+          <span><span class="lbl">Orders: </span>—</span>
+          <span><span class="lbl">Bills open: </span>—</span>
+          <span><span class="lbl">Goods 7 days: </span>—</span>
+          {% else %}
+          <span data-sites><span class="lbl">Sites: </span>{{ t.in_execution }}{% if t.drafts %} <span class="meta" style="display:inline">+ {{ t.drafts }} Draft</span>{% endif %}</span>
+          <span class="num" data-kwp><span class="lbl">DC kWp: </span>{{ t.dc_kwp|floatformat:"-1" }}</span>
+          <span data-orders><span class="lbl">Orders with open payments: </span>{% if any_in_scope %}{{ t.orders_text }}{% else %}—{% endif %}</span>
+          <span data-bills-open><span class="lbl">Contractor bills open: </span>{{ t.bills_text }}</span>
+          <span class="num" data-goods><span class="lbl">Goods received 7 days: </span>{{ t.goods }}</span>
+          {% endif %}
+          <span><a class="wbtn{% if t.button == 'Pay' %} pri{% endif %}" href="{{ t.href }}" data-tender-button>{{ t.button }}</a></span>
+        </div>
+      </div>
+      {% empty %}
+      <div class="qempty" data-empty-tenders>No RESCO tender has a live site.</div>
+      {% endfor %}
+    </div>
+    <p class="rc-note" data-shared-order-note>{{ shared_order_note }}</p>
+  </section>
+
+  <nav class="rs-chips" aria-label="Filter sites">
+    <div class="seg">
+      {% for c in chips %}<a href="{{ c.href }}" aria-current="{% if c.active %}true{% else %}false{% endif %}" data-chip="{{ c.key }}">{{ c.label }} <span class="n num">{{ c.count }}</span></a>{% endfor %}
+    </div>
+  </nav>
+
+  <form method="get" class="ctrl" role="search" aria-label="Search RESCO sites">
+    <input type="search" name="q" value="{{ params.q }}" class="form-control form-control-sm"
+           placeholder="Search site code, tender, vendor, PO/PI" aria-label="Search RESCO sites" maxlength="100">
+    {% if params.chip != 'money' %}<input type="hidden" name="chip" value="{{ params.chip }}">{% endif %}
+    {% if params.tender %}<input type="hidden" name="tender" value="{{ params.tender }}">{% endif %}
+    <button type="submit" class="btn btn-sm btn-brand">Search</button>
+    {% if clear_search_href %}<a href="{{ clear_search_href }}" class="btn btn-sm btn-outline-secondary" data-clear-search>Clear search</a>{% endif %}
+  </form>
+
+  {% comment %}Sites in execution, grouped by tender; sites with no tender or a deleted one in a
+     last "No tender" group. ?tender= (a tender's "Open") shows one tender's sites. A site never shows an amount from an order
+     (D19): only the pill, and in its expanded row the orders naming it with their open
+     payment status. The one per-site figure is its approved contractor bills (a bill has
+     one site, answer 3).{% endcomment %}
+  <section class="qsec" id="sites" aria-labelledby="h-sites">
+    <div class="qhead">
+      <h2 id="h-sites">Sites <span class="qn num{% if not count %} z{% endif %}" data-count>{{ count }}</span></h2>
+      <span class="meta">Grouped by tender. Tap a site for its bills and the orders naming it.</span>
+      {% if tender_filter %}<span class="meta" data-tender-filter>Tender {{ tender_filter }} only · <a href="{{ clear_tender_href }}" data-clear-tender>Show every tender</a></span>{% endif %}
+    </div>
+    <div class="qcols" style="--cols: minmax(0,1.1fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);" aria-hidden="true">
+      <div>Site</div><div>To act on</div><div>Approved contractor bills ₹</div><div>Last goods receipt</div>
+    </div>
+    <div class="qlist" id="site-rows">
+      {% for g in groups %}
+      <div class="rc-group" data-group="{{ g.tender }}">{{ g.tender }}</div>
+      {% for r in g.rows %}
+      <div class="qitem{% if r.tone == 'crit' %} crit{% elif r.tone == 'warn' %} warn{% endif %}" x-data="{ open: false }" data-site="{{ r.project.project_id }}" data-state="{{ r.state }}">
+        <button type="button" class="qrow" style="--cols: minmax(0,1.1fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);"
+                @click="open = !open" :aria-expanded="open ? 'true' : 'false'" aria-expanded="false" aria-controls="site-{{ r.project.pk }}">
+          <span><span class="code">{{ r.code }}</span><span class="meta" data-stage>{% if r.project.dc_capacity_kw %}{{ r.project.dc_capacity_kw|floatformat:"-2" }} kWp DC{% else %}DC not set{% endif %} · {{ r.stage }}</span></span>
+          <span><span class="pill {{ r.tone }}" data-pill>{{ r.state_label }}</span></span>
+          <span><span class="meta" data-approved-bills>{% if r.approved_bills_text %}Approved contractor bills ₹ <span class="amt">{{ r.approved_bills_text }}</span>{% else %}Approved contractor bills: none{% endif %}</span></span>
+          <span><span class="meta" data-grn>{{ r.grn_text }}</span></span>
+          <i data-lucide="chevron-down" class="chev" aria-hidden="true"></i>
+        </button>
+        <div class="qdet rc-det" id="site-{{ r.project.pk }}" x-show="open" x-cloak>
+          <div data-bills>
+            <h3>Contractor bills</h3>
+            <ul>
+              {% for b in r.bills %}
+              <li data-bill>{% if b.href %}<a href="{{ b.href }}">Bill {{ b.number }}</a>{% else %}Bill {{ b.number }}{% endif %} · {{ b.date }} · <span class="amt">{{ b.amount }}</span> · {{ b.vendor }} · {{ b.status }}{% if b.payment %} · <b>{{ b.payment }}</b>{% endif %}</li>
+              {% empty %}
+              <li class="meta">No contractor bill on this site.</li>
+              {% endfor %}
+            </ul>
+          </div>
+          <div data-orders>
+            <h3>Orders naming this site</h3>
+            <ul>
+              {% for o in r.orders %}
+              <li data-order><a href="{{ o.href }}">{{ o.ref }}</a> · {{ o.vendor }} · {% if o.open %}<b>{{ o.status }}</b>{% else %}{{ o.status }}{% endif %}</li>
+              {% empty %}
+              <li class="meta">No order names this site.</li>
+              {% endfor %}
+            </ul>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+      {% empty %}
+      <div class="qempty" data-empty>{% if params.q %}No site matches this search.{% elif params.chip == 'money' %}No RESCO site has money to act on.{% else %}No RESCO site in execution.{% endif %}</div>
+      {% endfor %}
+    </div>
+    {% if pages > 1 %}
+    <nav class="rs-pager" aria-label="Site pages">
+      {% if prev_href %}<a class="wbtn" href="{{ prev_href }}" rel="prev" data-prev>← Previous</a>{% else %}<span></span>{% endif %}
+      <span class="meta" data-page>Page {{ page }} of {{ pages }}</span>
+      {% if next_href %}<a class="wbtn" href="{{ next_href }}" rel="next" data-next>Next →</a>{% else %}<span></span>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+</div>
+<script>
+  // Draw the Lucide icons once; Alpine only toggles visibility, so nothing is re-rendered.
+  if (window.lucide && typeof window.lucide.createIcons === 'function') { window.lucide.createIcons(); }
+</script>
+{% endblock %}

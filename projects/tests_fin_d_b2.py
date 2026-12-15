@@ -346,7 +346,8 @@ class WordingTests(B2Fixture):
         self.order_payment([self.site()])
         resco = dict(self.type_cards()['resco']['figures'])
         self.assertEqual(resco['Approved, to pay'], NOTHING_APPROVED)
-        self.assertEqual(resco['Awaiting approval'], '0 · ₹0')  # not part of answer 9
+        # FIN-D-B4a (D24 follow-up, Zuber 15 Dec): the same rule as "Approved, to pay".
+        self.assertEqual(resco['Awaiting approval'], 'Nothing awaiting approval')
         self.assertEqual(self.cards()['to_pay']['context'], '₹1,00,000 · Residential 1')
 
     def test_no_requests_at_all_is_still_h21(self):

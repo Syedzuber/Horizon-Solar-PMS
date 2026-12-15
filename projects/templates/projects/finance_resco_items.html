@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}RESCO money items — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}FIN-D-B4a. The RESCO page's "Money items" view: the Finance Head page's item list
+   (includes/fhi.html) fixed to RESCO (stored type OPEX), exactly as the Residential page's
+   (finance_residential_items.html, B3c). Stack and CSS order as there: sd_base.css, the
+   fh_styles include, this page's few rules, then sd_queue.css so the 760 px phone rules
+   win. Alpine 3.14.8 for which rows are open only; Lucide 0.460.0 for the chevrons. Read
+   only: the filters are a GET form, paging is plain links, nothing posts.{% endcomment %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+<link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
+{% include "projects/includes/fh_styles.html" %}
+<style>
+  .sd .crumb a { color: inherit; }
+  /* The header and the list are two .sd wrappers (the list's rules need its own id);
+     sd_base's 48 px foot on the first would open a gap above the list. */
+  #finance-resco-items { padding-bottom: 0; }
+  .sd .rs-tabs { margin-bottom: 14px; }
+  .sd .rs-tabs .seg a { min-height: 40px; display: inline-flex; align-items: center; }
+</style>
+<link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
+{% endblock %}
+
+{% block content %}
+<div class="sd" id="finance-resco-items">
+  <div class="head">
+    <div>
+      <div class="eyebrow crumb">{% if dashboard_href %}<a href="{{ dashboard_href }}">Finance dashboard</a>{% else %}Finance{% endif %} › <a href="{% url 'finance_resco' %}" data-crumb-sites>RESCO</a> › Money items</div>
+      <h1>RESCO money items</h1>
+      <p class="sub">Money out (payment requests and contractor bills) on RESCO. Client billing for tenders is not in PMS yet. Read only; each row links to where the work is done.</p>
+    </div>
+    <div class="wbtns"><a class="wbtn" href="{{ back_href }}" data-back>{{ back_label }}</a></div>
+  </div>
+  <nav class="rs-tabs" aria-label="RESCO views"><div class="seg">{% for t in tabs %}<a href="{{ t.href }}" aria-current="{% if t.active %}true{% else %}false{% endif %}" data-tab="{{ t.key }}">{{ t.label }}</a>{% endfor %}</div></nav>
+</div>
+
+{% comment %}The list, in the wrapper its id-scoped rules need (#finance-head-items) and between
+   the same fhi markers as on the Head page. fixed_type hides the Type control; the view
+   forces ?type= to OPEX and drops ?check= and ?period=. Its links are relative (?…#items),
+   so filters, sort and paging stay on this page.{% endcomment %}
+<!-- fhi:start -->
+<div class="sd" id="finance-head-items">
+{% include "projects/includes/fhi.html" with fixed_type="OPEX" %}
+</div>
+<!-- fhi:end -->
+<script>
+  // Draw the Lucide icons once; Alpine only toggles visibility, so nothing is re-rendered.
+  if (window.lucide && typeof window.lucide.createIcons === 'function') { window.lucide.createIcons(); }
+</script>
+{% endblock %}
