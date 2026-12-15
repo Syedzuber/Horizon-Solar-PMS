@@ -25,6 +25,7 @@ from . import views_site_dashboard  # DASH-B2 Site Dashboard page — separate m
 from . import views_tenders_gantt  # DASH-B3 Tenders Gantt page — separate module, same pattern
 from . import views_finance_work  # FIN-M-B8a Finance work page — separate module, same pattern
 from . import views_finance_head  # FIN-H-B3 Finance Head page — separate module, same pattern
+from . import views_finance_dashboard  # FIN-D-B1 Finance dashboard — separate module, same pattern
 from . import views_epc_profit  # FIN-P-B2 EPC costs screen — separate module, same pattern
 from . import views_receipts  # FIN-M-B5-3 record a client receipt — separate module, same pattern
 from . import views_goods_received  # GR-B1 Goods received page — separate module, same pattern
@@ -69,6 +70,12 @@ urlpatterns = [
     # DASH-B3 Tenders Gantt — the Site Dashboard's audience and site scope, OPEX sites with
     # a Program only (permissions.user_can_view_site_dashboard); everyone else 403.
     path('dashboard/tenders/gantt/', views_tenders_gantt.tenders_gantt, name='tenders_gantt'),
+    # FIN-D-B1 Finance dashboard — the landing page of every Finance user, the Finance Head
+    # included (FIN-D D1). Active Finance only (permissions.user_can_view_finance_dashboard);
+    # everyone else 403. GET only. NOT the retired views.dashboard_finance above
+    # (/dashboard/finance/, name 'dashboard_finance'), which only redirects here.
+    path('finance/',                 views_finance_dashboard.finance_dashboard,
+         name='finance_dashboard'),
     # FIN-M-B8a Finance work page — Finance works from it; CEO, Admin and System Admin read
     # it (permissions.user_can_view_finance_work); everyone else 403. GET only.
     path('finance/work/',            views_finance_work.finance_work, name='finance_work'),

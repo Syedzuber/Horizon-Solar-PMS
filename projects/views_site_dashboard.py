@@ -74,6 +74,7 @@ from .permissions import (DASHBOARD_MANAGER_ROLES, user_can_map_attendance,
                           user_can_view_finance_work,  # FIN-M-B8b: the More row's link
                           user_can_view_goods_received,  # GR-B1: the More row's link
                           user_can_view_finance_head_page,  # FIN-H-B3: the More row's link
+                          user_can_view_finance_dashboard,  # FIN-D-B1: the More row's link
                           user_can_view_payment_queue, user_can_view_site_dashboard,
                           user_can_view_reports,  # RPT-B2a: the More row's CEO link
                           user_can_view_vendor_attendance, user_sees_payment_totals)
@@ -752,7 +753,9 @@ def _more_links(user, profile):
                  with the counts the SCM dashboard showed (one query each, only when shown)
         Deliveries  Goods received (GR-B1 B14): user_can_view_goods_received — Finance,
                  SCM, CEO, Admin and System Admin, active login and profile. No query
-        Finance  Finance Head (FIN-H-B3): user_can_view_finance_head_page — the Finance
+        Finance  Finance dashboard (FIN-D-B1, first, answer 8):
+                 user_can_view_finance_dashboard — active Finance users, the Head included.
+                 Finance Head (FIN-H-B3): user_can_view_finance_head_page — the Finance
                  Head, CEO, Admin and System Admin. EPC costs (FIN-P-B2 G13):
                  user_can_enter_epc_profit — active Finance users only. EPC report
                  (FIN-P-B3 H11): user_can_view_epc_profit — the Finance Head, CEO, Admin.
@@ -810,6 +813,12 @@ def _more_links(user, profile):
                        'links': [_link('Goods received', reverse('goods_received'))]})
 
     finance = []
+    # FIN-D-B1 (answer 8): the Finance dashboard, FIRST in the group, for everyone it admits
+    # — active Finance users, the Finance Head included (user_can_view_finance_dashboard,
+    # O3). CEO, Admin, System Admin and every other role get its 403, so are not shown it.
+    # No query and no count: the dashboard's own cards carry the numbers.
+    if user_can_view_finance_dashboard(user):
+        finance.append(_link('Finance dashboard', reverse('finance_dashboard')))
     # FIN-H-B3: the Finance Head page, for everyone it admits (the Finance Head, CEO,
     # Admin, System Admin; user_can_view_finance_head_page, H12). Plain Finance and every
     # other role get its 403, so are not shown it. No query, no count.

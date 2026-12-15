@@ -83,7 +83,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 from urllib.parse import urlencode
 
-from django.db.models import Count, Exists, OuterRef, Q, Sum
+from django.db.models import Count, Exists, Min, OuterRef, Q, Sum
 from django.http import QueryDict
 from django.shortcuts import render
 from django.urls import reverse
@@ -473,15 +473,21 @@ class PaymentRow:
 
 
 def _scoped_counts(project_type):
-    """{status: PaymentTotals} for one project type, zero-filled for every status, over
-    finance_head.scoped_payments() (FIN-D D11): the Finance Head page's payments, without
-    those whose order covers only test or deleted sites, or whose bill's site is one. ONE
-    query.
+    """({status: PaymentTotals}, oldest approved_at) for one project type, the counts
+    zero-filled for every status, over finance_head.scoped_payments() (FIN-D D11): the
+    Finance Head page's payments, without those whose order covers only test or deleted
+    sites, or whose bill's site is one. ONE query.
 
     The same shape and sums as payments.payment_counts() (effective amount, and what was
     asked for), which is left unscoped because the payments queue and the Site Dashboard
     still count every row with it. The aggregation is repeated here rather than adding a
     scope argument there, which would change payments.py (out of B0a's scope).
+
+    FIN-D-B1 (answer 4): the earliest approved_at of this type's APPROVED requests rides
+    on the same grouped query (a Min per status group), so the Finance dashboard's card 4
+    can open the type of the oldest approval for no extra query. None when no approved
+    request of this type has an approval date (approvals before O4 have none). Finance
+    work does not show it.
     """
     rows = (scoped_payments()
             .filter(payment_type_q([project_type]))
@@ -489,28 +495,33 @@ def _scoped_counts(project_type):
             .order_by()
             .values('status')
             .annotate(n=Count('pk'), effective_sum=effective_amount_sum(),
-                      requested_sum=Sum('amount')))
+                      requested_sum=Sum('amount'), oldest_approved=Min('approved_at')))
     zero = Decimal('0')
     counts = {status: PaymentTotals(0, zero, zero)
               for status, _ in PaymentRequest.STATUS_CHOICES}
+    oldest_approved = None
     for row in rows:
         counts[row['status']] = PaymentTotals(
             row['n'], row['effective_sum'] or zero, row['requested_sum'] or zero)
-    return counts
+        if row['status'] == PaymentRequest.APPROVED:
+            oldest_approved = row['oldest_approved']
+    return counts, oldest_approved
 
 
-def _payment_section(params, today):
-    """The payment section: counts per type (one _scoped_counts() each: the Finance Head
-    page's scope, FIN-D D11), the type buttons, and the PAYMENT_ROWS oldest requests of
-    the chosen type awaiting approval or approved to pay, from the same scope (pre-flight
-    Q1), so a request is listed only where it is counted. The queue the buttons open
-    still counts test-site payments, so its tab can show more (a recorded follow-up).
+def _payment_section(params, today, counts, capex_shown):
+    """The payment section: `counts` per type (one _scoped_counts() each, read by
+    finance_work_figures: the Finance Head page's scope, FIN-D D11), the type buttons,
+    and the PAYMENT_ROWS oldest requests of the chosen type awaiting approval or approved
+    to pay, from the same scope (pre-flight Q1), so a request is listed only where it is
+    counted. The queue the buttons open still counts test-site payments, so its tab can
+    show more (a recorded follow-up). `capex_shown` is _capex_shown(), read once by
+    finance_work_figures.
 
-    Five queries whatever the number of requests: three counts (all three types always,
-    so the count does not move with the data), the CAPEX test and the rows."""
-    counts = {value: _scoped_counts(value) for value, _ in PAYMENT_TYPES}
+    ONE query whatever the number of requests: the rows. (The three counts and the CAPEX
+    test are finance_work_figures' since FIN-D-B1, so the Finance dashboard reads them
+    without the rows; the page's total is unchanged.)"""
     shown = [(value, label) for value, label in PAYMENT_TYPES
-             if value != 'CAPEX' or _capex_shown()]
+             if value != 'CAPEX' or capex_shown]
     shown_values = [value for value, _ in shown]
     ptype = params['ptype'] if params['ptype'] in shown_values else shown_values[0]
 
@@ -751,6 +762,58 @@ def _qty(value):
 
 
 # ---------------------------------------------------------------------------
+# FIN-D-B1 — the figures this page and the Finance dashboard share
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FinanceWorkFigures:
+    """Everything finance_work_figures() reads. Lists are uncut: no search, no kind."""
+    to_act: list            # MilestoneRow, kind 'advance' (M1) or 'invoice' (M2/M3 due)
+    invoiced: list          # MilestoneRow, kind 'invoiced'
+    not_due: int            # M2/M3 Pending not yet due — a number only
+    payment_counts: dict    # {project_type: {status: PaymentTotals}}, scoped_payments()
+    oldest_approved: dict   # {project_type: earliest approved_at of APPROVED, or None}
+    capex_shown: bool       # whether the payments queue draws its CAPEX tab
+    receipts: list          # ReceiptRow, goods received in the last RECEIPT_DAYS days
+    to_confirm: list = field(default_factory=list)        # ClientReceiptRow, switch on + Finance
+    confirmed_recent: list = field(default_factory=list)  # ClientReceiptRow, same
+
+
+def finance_work_figures(user, today, params=None, *, receipts_on, client_receipts_shown,
+                         dc_readable):
+    """The rows and counts behind this page's tiles, read ONCE, for this page and the
+    Finance dashboard (FIN-D-B1, D8/D11: a card's count is computed by the very code that
+    builds the list its button opens, so the two can never diverge).
+
+    `params` are this page's cleaned filters (only the return marker on each row reads
+    them; nothing here cuts by them); None means no filter, the Finance dashboard's case,
+    so its cards equal this page opened with no search. `receipts_on` is CLIENT_RECEIPTS_LIVE, read once by
+    the caller; `client_receipts_shown` is that AND user_is_receipt_finance (FIN-M-B5-4a
+    ruling 4); `dc_readable` is user_has_dc_read_role.
+
+    QUERIES, fixed whatever the data: one for the milestones, three per-type payment
+    counts (scoped_payments()), the queue's CAPEX test, two for the goods receipts and
+    their lines, and — client_receipts_shown only — one for the client receipts. The
+    payment ROWS are not read here (the dashboard does not draw them); _payment_section
+    reads them, so this page's total is what it was before FIN-D-B1 (13 off / 14 on).
+    """
+    if params is None:
+        params = _clean_params(QueryDict())
+    to_act, invoiced, not_due = _milestone_rows(user, today, params, receipts_on=receipts_on)
+    payment_counts, oldest_approved = {}, {}
+    for value, _ in PAYMENT_TYPES:
+        payment_counts[value], oldest_approved[value] = _scoped_counts(value)
+    figures = FinanceWorkFigures(
+        to_act=to_act, invoiced=invoiced, not_due=not_due,
+        payment_counts=payment_counts, oldest_approved=oldest_approved,
+        capex_shown=_capex_shown(),
+        receipts=_receipt_rows(today, dc_readable))
+    if client_receipts_shown:
+        figures.to_confirm, figures.confirmed_recent = _client_receipt_rows(today, params)
+    return figures
+
+
+# ---------------------------------------------------------------------------
 # The request
 # ---------------------------------------------------------------------------
 
@@ -869,24 +932,25 @@ def finance_work(request):
     if not client_receipts_shown and params['focus'] in CLIENT_RECEIPT_SECTIONS:
         params = {**params, 'focus': ''}
 
+    # FIN-D-B1: every row and count comes from finance_work_figures, the function the
+    # Finance dashboard's cards also read, so a card and this page cannot disagree.
     # FIN-M-B5-6 (Q9): the switch read once here, for the milestone rows' receipt figures.
-    to_act, invoiced, not_due = _milestone_rows(request.user, today, params,
-                                                receipts_on=receipts_live())
-    payments = _payment_section(params, today)
     # Who may follow a receipt to its challan page: the DC page's own role rule. No query.
-    receipts = _receipt_rows(today, user_has_dc_read_role(request.user))
+    figures = finance_work_figures(
+        request.user, today, params, receipts_on=receipts_live(),
+        client_receipts_shown=client_receipts_shown,
+        dc_readable=user_has_dc_read_role(request.user))
+    payments = _payment_section(params, today, figures.payment_counts, figures.capex_shown)
 
     # Search cuts the milestone, invoice and receipt lists; the tiles are counted after the
     # cut, so a tile always equals the section it names. Payment rows are the queue's, so
     # the search is handed to the queue instead (its own search).
-    to_act = [r for r in to_act if _milestone_hit(r, q)]
-    invoiced = [r for r in invoiced if _milestone_hit(r, q)]
-    receipts = [r for r in receipts if _receipt_hit(r, q)]
-    to_confirm, confirmed_recent = [], []
-    if client_receipts_shown:
-        to_confirm, confirmed_recent = _client_receipt_rows(today, params)
-        to_confirm = [r for r in to_confirm if _client_receipt_hit(r, q)]
-        confirmed_recent = [r for r in confirmed_recent if _client_receipt_hit(r, q)]
+    to_act = [r for r in figures.to_act if _milestone_hit(r, q)]
+    invoiced = [r for r in figures.invoiced if _milestone_hit(r, q)]
+    not_due = figures.not_due
+    receipts = [r for r in figures.receipts if _receipt_hit(r, q)]
+    to_confirm = [r for r in figures.to_confirm if _client_receipt_hit(r, q)]
+    confirmed_recent = [r for r in figures.confirmed_recent if _client_receipt_hit(r, q)]
 
     advances = sum(1 for r in to_act if r.kind == 'advance')
     to_invoice = sum(1 for r in to_act if r.kind == 'invoice')

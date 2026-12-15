@@ -1,11 +1,13 @@
 """
 FIN-M-B8b — Finance lands on the Finance work page (dashboard thread, 11-12 Nov; rulings
 of 13 Nov: More-row option (b), retired redirect option A, Finance branch by role).
+FIN-D-B1 (D1, 14 Dec 2026) moved the landing to the Finance dashboard (/finance/); the
+landing assertions below say so, and the Finance work page stays one click away.
 
 WHAT THIS PINS
     Landing      Finance's login POST, an authenticated /login/, `/`, Home and the 403
-                 page's return link all go to /finance/work/
-    Old URLs     every retired dashboard URL (and /landing/) 302s Finance to /finance/work/
+                 page's return link all go to /finance/ (FIN-D-B1; /finance/work/ before)
+    Old URLs     every retired dashboard URL (and /landing/) 302s Finance to /finance/
                  (option A: the decorator sends each user to their own landing)
     One click    Finance still opens /dashboard/sites/; the Finance work page links to it;
                  the Site Dashboard's More row links back for everyone the Finance work page
@@ -15,8 +17,8 @@ WHAT THIS PINS
     Switch off   RETIRED_DASHBOARDS_REDIRECT=False changes nothing about Finance's login
                  (no production env change needed) and serves the old Finance page again
 
-The Finance work URL is written out here, not imported from decorators, so this module
-loads against the code before B8b and its tests fail there rather than erroring.
+The Finance work and landing URLs are written out here, not imported from decorators,
+so this module loads against older code and its tests fail there rather than erroring.
 
 Today is frozen at 9 Nov 2026 by SchedFixture (through DashFixture).
 
@@ -32,6 +34,8 @@ from .tests_dash_b4 import OLD_URLS, B4Fixture, _client
 from .tests_site_dashboard import _fresh
 
 FINANCE_WORK = '/finance/work/'
+#: FIN-D-B1 (D1): Finance's landing since 14 Dec 2026, the Finance dashboard.
+LANDING = '/finance/'
 
 
 class FinanceLandingFixture(B4Fixture):
@@ -48,56 +52,58 @@ class FinanceLandingFixture(B4Fixture):
 # 1. Finance lands on Finance work
 # ---------------------------------------------------------------------------
 
-class FinanceLandsOnFinanceWorkTests(FinanceLandingFixture):
+class FinanceLandsOnFinanceDashboardTests(FinanceLandingFixture):
 
-    def test_the_constant_is_the_finance_work_url(self):
+    def test_the_constant_is_the_finance_dashboard_url(self):
+        # FIN-D-B1: FINANCE_WORK_URL was removed with its branch (nothing else read it).
         from . import decorators
         self.assertEqual(reverse('finance_work'), FINANCE_WORK)
-        self.assertEqual(getattr(decorators, 'FINANCE_WORK_URL', None), FINANCE_WORK)
-        self.assertEqual(decorators.ROLE_DASHBOARD['Finance'], FINANCE_WORK)
+        self.assertEqual(reverse('finance_dashboard'), LANDING)
+        self.assertEqual(getattr(decorators, 'FINANCE_DASHBOARD_URL', None), LANDING)
+        self.assertEqual(decorators.ROLE_DASHBOARD['Finance'], LANDING)
 
-    def test_login_post_goes_to_finance_work(self):
+    def test_login_post_goes_to_the_finance_dashboard(self):
         response = self._login(self.finance)
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response['Location'], FINANCE_WORK)
-        self.assertEqual(get_post_login_url(_fresh(self.finance.user)), FINANCE_WORK)
+        self.assertEqual(response['Location'], LANDING)
+        self.assertEqual(get_post_login_url(_fresh(self.finance.user)), LANDING)
 
-    def test_authenticated_login_page_and_root_go_to_finance_work(self):
+    def test_authenticated_login_page_and_root_go_to_the_finance_dashboard(self):
         client = _client(self.finance)
-        self.assertEqual(client.get('/login/')['Location'], FINANCE_WORK)
+        self.assertEqual(client.get('/login/')['Location'], LANDING)
         response = client.get('/', follow=True)
-        self.assertEqual(response.redirect_chain[-1][0], FINANCE_WORK)
+        self.assertEqual(response.redirect_chain[-1][0], LANDING)
         self.assertEqual(response.status_code, 200)
 
-    def test_home_link_is_finance_work(self):
+    def test_home_link_is_the_finance_dashboard(self):
         request = RequestFactory().get('/')
         request.user = _fresh(self.finance.user)
-        self.assertEqual(home_url(request), {'home_url': FINANCE_WORK})
+        self.assertEqual(home_url(request), {'home_url': LANDING})
         # A context argument (LANDING_ROLES) does not send Finance anywhere else.
         self.assertEqual(get_user_dashboard(_fresh(self.finance.user), context='residential'),
-                         FINANCE_WORK)
+                         LANDING)
         # And the rendered nav's Home control points there, on any page Finance opens.
         self.assertContains(self._get(self.finance),
-                            f'<a href="{FINANCE_WORK}" class="nav-link text-white small" title="Home">')
+                            f'<a href="{LANDING}" class="nav-link text-white small" title="Home">')
 
-    def test_the_403_page_returns_finance_to_finance_work(self):
+    def test_the_403_page_returns_finance_to_the_finance_dashboard(self):
         response = _client(self.finance).get('/dashboard/bd/')
         self.assertEqual(response.status_code, 403)
-        self.assertContains(response, f'href="{FINANCE_WORK}"', status_code=403)
+        self.assertContains(response, f'href="{LANDING}"', status_code=403)
         self.assertNotContains(response, f'href="{SITE_DASHBOARD_URL}"', status_code=403)
 
-    def test_every_old_url_sends_finance_to_finance_work(self):
+    def test_every_old_url_sends_finance_to_the_finance_dashboard(self):
         client = _client(self.finance)
         for url in OLD_URLS:
             with self.subTest(url=url):
                 response = client.get(url)
                 self.assertEqual(response.status_code, 302)
-                self.assertEqual(response['Location'], FINANCE_WORK)
+                self.assertEqual(response['Location'], LANDING)
 
-    def test_the_old_finance_url_with_a_context_also_goes_to_finance_work(self):
+    def test_the_old_finance_url_with_a_context_also_goes_to_the_finance_dashboard(self):
         response = _client(self.finance).get('/dashboard/finance/?context=residential')
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response['Location'], FINANCE_WORK)
+        self.assertEqual(response['Location'], LANDING)
 
 
 # ---------------------------------------------------------------------------
@@ -176,8 +182,8 @@ class OtherRolesUnchangedTests(FinanceLandingFixture):
 @override_settings(RETIRED_DASHBOARDS_REDIRECT=False)
 class SwitchOffTests(FinanceLandingFixture):
 
-    def test_switch_off_finance_still_logs_in_to_finance_work(self):
-        self.assertEqual(self._login(self.finance)['Location'], FINANCE_WORK)
+    def test_switch_off_finance_still_logs_in_to_the_finance_dashboard(self):
+        self.assertEqual(self._login(self.finance)['Location'], LANDING)
 
     def test_switch_off_serves_the_old_finance_page(self):
         self.assertEqual(self._get(self.finance, '/dashboard/finance/').status_code, 200)

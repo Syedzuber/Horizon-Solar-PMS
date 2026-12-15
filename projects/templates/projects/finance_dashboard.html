@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Finance dashboard — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}FIN-D-B1. The Finance work page's stack: Bootstrap 5.3.3 from base.html, page-scoped
+   CSS under .sd. No Alpine and no Lucide: nothing here opens or closes and no icon is
+   drawn; a later change that needs either loads the pinned versions finance_work.html
+   loads (Alpine 3.14.8, Lucide 0.460.0). No fetch, no XHR, no hover-only content: every
+   card and link is a plain link.
+   CSS load order as finance_work.html (pre-flight P8): sd_base, this page's inline rules,
+   sd_queue. Everything new (the card grids, the card tones, the 44 px rows) stays inline
+   here; nothing is added to the shared files. Phone first: 2 Do now cards per row and 1
+   type card per row under 760 px, 3 across above it.{% endcomment %}
+<link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
+<style>
+  .sd .head { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+  .sd h2.fd { font-size: 1.05rem; font-weight: 600; margin: 22px 0 10px; }
+  .sd .fd-grid { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .sd .fd-card { background: var(--sd-surface); border: 1px solid var(--sd-line); border-left-width: 4px; border-radius: 10px;
+    padding: 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .sd .fd-card.crit { border-color: var(--sd-crit); }
+  .sd .fd-card.warn { border-color: var(--sd-warn); }
+  .sd .fd-card.ok { border-color: var(--sd-ok); }
+  .sd .fd-card.zero { border-color: var(--sd-line); }
+  .sd .fd-card .v { font-size: 2rem; font-weight: 600; line-height: 1.05; }
+  .sd .fd-card.crit .v { color: var(--sd-crit); }
+  .sd .fd-card.warn .v { color: var(--sd-warn); }
+  .sd .fd-card.ok .v { color: var(--sd-ok); }
+  .sd .fd-card.zero .v { color: var(--sd-faint); }
+  .sd .fd-card .t { font-weight: 700; font-size: .95rem; overflow-wrap: anywhere; }
+  .sd .fd-card .c { font-size: 12.5px; color: var(--sd-muted); min-height: 1.2em; overflow-wrap: anywhere; }
+  .sd .fd-card .aside { font-size: 12.5px; color: var(--sd-muted); font-weight: 400; margin-left: 4px; }
+  .sd .fd-btn { margin-top: auto; display: flex; align-items: center; justify-content: center; min-height: 44px; width: 100%;
+    border-radius: 8px; font-weight: 700; font-size: .9rem; text-decoration: none; text-align: center; padding: 6px 10px;
+    background: var(--sd-brand); color: #fff; border: 1px solid var(--sd-brand); }
+  .sd .fd-btn:hover { filter: brightness(1.08); color: #fff; }
+  .sd .fd-card.zero .fd-btn { background: var(--sd-surface-2); color: var(--sd-ink); border-color: var(--sd-line); }
+  .sd .fd-card.fd-type { border-left-width: 1px; }
+  /* The key figures: label left, value right, one row each. finance_work.html keeps its
+     own .kv grid inline (it is not in the shared CSS), so this page states its own. */
+  .sd .fd-type .kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px;
+    font-size: 13px; margin: 6px 0; }
+  .sd .fd-type .n { font-size: 12.5px; color: var(--sd-muted); }
+  .sd .fd-group { background: var(--sd-surface); border: 1px solid var(--sd-line); border-radius: 10px; overflow: hidden; }
+  .sd .fd-group h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--sd-faint); font-weight: 600;
+    margin: 0; padding: 10px 12px 4px; }
+  .sd .fd-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px;
+    padding: 8px 12px; border-top: 1px solid var(--sd-line); color: var(--sd-ink); text-decoration: none; min-width: 0; }
+  .sd .fd-row:first-of-type { border-top: 0; }
+  .sd .fd-row .lbl { font-weight: 500; overflow-wrap: anywhere; }
+  .sd .fd-row .hint { font-size: 12px; color: var(--sd-faint); text-align: right; flex-shrink: 0; max-width: 45%; }
+  .sd .fd-row:hover { background: var(--sd-surface-2); }
+  .sd .fd-groups { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 760px) {
+    .sd .fd-grid.do { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sd .fd-grid.types, .sd .fd-groups { grid-template-columns: minmax(0, 1fr); }
+    .sd .fd-card { padding: 10px; }
+    .sd .fd-card .v { font-size: 1.7rem; }
+  }
+</style>
+<link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
+{% endblock %}
+
+{% block content %}
+<div class="sd" id="finance-dashboard">
+  <div class="head">
+    <div>
+      <div class="eyebrow">Finance · all sites</div>
+      <h1>Finance dashboard</h1>
+      <p class="sub">{{ today|date:"l, j F Y" }} · what Finance acts on today</p>
+    </div>
+    {% if site_dashboard_shown %}
+    <div class="wbtns"><a class="wbtn" href="{% url 'site_dashboard' %}" data-all-sites>All sites (Site Dashboard)</a></div>
+    {% endif %}
+  </div>
+
+  {% comment %}Do now (D2): each count is the length of the list its button opens
+     (views_finance_dashboard), so the card and the list always agree.{% endcomment %}
+  <section aria-labelledby="h-do-now">
+    <h2 class="fd" id="h-do-now">Do now</h2>
+    <div class="fd-grid do">
+      {% for c in cards %}
+      <div class="fd-card {{ c.tone }}" data-card="{{ c.key }}">
+        <span class="v num" data-count>{{ c.count }}</span>
+        <span class="t">{{ c.title }}</span>
+        <span class="c" data-context>{{ c.context }}</span>
+        <a class="fd-btn" href="{{ c.href }}" data-button>{{ c.button }}</a>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section aria-labelledby="h-types">
+    <h2 class="fd" id="h-types">Projects by type</h2>
+    <div class="fd-grid types">
+      {% for t in type_cards %}
+      <div class="fd-card fd-type" data-type-card="{{ t.key }}">
+        <span class="t">{{ t.name }}</span>
+        <span><span class="v num" data-big>{{ t.big }}</span><span class="aside">{{ t.big_label }}{% if t.aside %} · <span data-aside>{{ t.aside }}</span>{% endif %}</span></span>
+        {% if t.figures %}
+        <dl class="kv">
+          {% for label, value in t.figures %}<dt>{{ label }}</dt><dd class="num">{{ value }}</dd>{% endfor %}
+        </dl>
+        {% endif %}
+        {% if t.money_note %}<span class="n" data-money-note>{{ t.money_note }}</span>{% endif %}
+        {% if t.note %}<span class="n" data-note>{{ t.note }}</span>{% endif %}
+        {% if t.button %}<a class="fd-btn" href="{{ t.href }}" data-button>{{ t.button }}</a>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section aria-labelledby="h-else">
+    <h2 class="fd" id="h-else">Everything else</h2>
+    <div class="fd-groups">
+      {% for g in groups %}
+      <nav class="fd-group" aria-label="{{ g.label }}" data-group="{{ g.label }}">
+        <h3>{{ g.label }}</h3>
+        {% for l in g.links %}
+        <a class="fd-row" href="{{ l.href }}" data-link="{{ l.label }}"><span class="lbl">{{ l.label }}</span><span class="hint">{{ l.hint }}</span></a>
+        {% endfor %}
+      </nav>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endblock %}

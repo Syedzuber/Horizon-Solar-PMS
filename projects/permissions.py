@@ -4487,6 +4487,29 @@ def user_can_view_finance_work(user):
     return profile.role in FINANCE_WORK_ROLES
 
 
+# FIN-D-B1 — who may open the Finance dashboard (/finance/), the landing page of every
+# Finance user, the Finance Head included (FIN-D D1, O3). Its own set, not
+# FINANCE_WORK_ROLES: CEO, Admin and System Admin read Finance work but keep the Site
+# Dashboard as their landing and are not Finance's dashboard audience.
+FINANCE_DASHBOARD_ROLES = frozenset({'Finance'})
+
+
+def user_can_view_finance_dashboard(user):
+    """Return True if `user` may open the Finance dashboard (FIN-D-B1).
+
+    Allowed: an authenticated user whose login (User.is_active) and profile
+    (UserProfile.is_active) are both active, with role 'Finance' — the Finance Head
+    included, whose flag sits on a Finance profile (O3: active Finance users only).
+    Blocked: CEO, Admin and System Admin (they read Finance work and the Finance Head page
+    but land on the Site Dashboard), every other role, anyone without a profile, and
+    anyone deactivated on either model — a deactivated profile keeps a working login, so
+    the flag is asked here. get_user_dashboard asks this too, so Finance is never sent to
+    a landing that refuses them (FIN-D answer 7). Not project-scoped, so it costs no query.
+    """
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in FINANCE_DASHBOARD_ROLES
+
+
 def user_can_mark_paid(user, payment_request):
     """Return True if `user` may record `payment_request` as PAID.
 

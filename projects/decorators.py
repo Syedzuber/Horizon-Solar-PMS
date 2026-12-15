@@ -8,11 +8,9 @@ from django.http import HttpResponseForbidden
 # permissions.py imports nothing from this module (its only top-level import is Q), so
 # this is not circular. user_can_view_site_dashboard is THE answer to "does this user
 # land on the Site Dashboard" (DASH-B4 R1), the same helper that page itself calls;
-# user_can_view_finance_work is the Finance work page's own check (FIN-M-B8b), asked
+# user_can_view_finance_dashboard is the Finance dashboard's own check (FIN-D-B1), asked
 # before Finance is sent there so the landing can never be a page that refuses them.
-# user_is_finance_head (FIN-H-B3, H13) sends the Finance Head to their own page instead.
-from .permissions import (user_can_view_finance_work, user_can_view_site_dashboard,
-                          user_is_finance_head)
+from .permissions import user_can_view_finance_dashboard, user_can_view_site_dashboard
 
 logger = logging.getLogger(__name__)
 
@@ -28,20 +26,16 @@ logger = logging.getLogger(__name__)
 NO_PROFILE_URL = '/login/'
 
 #: The common Site Dashboard (DASH-B2). Since DASH-B4 it is the landing page and the
-#: Home link of everyone user_can_view_site_dashboard() admits, except Finance (FIN-M-B8b).
+#: Home link of everyone user_can_view_site_dashboard() admits, except Finance (FIN-D-B1).
 SITE_DASHBOARD_URL = '/dashboard/sites/'
 
-#: The Finance work page (FIN-M-B8a, views_finance_work.finance_work). Since FIN-M-B8b it
-#: is Finance's landing page and Home link; the Site Dashboard stays one click away from
-#: it ("Site list"). Written out like SITE_DASHBOARD_URL rather than reversed, because
-#: urls.py imports views, which import this module; tests_finance_landing pins it equal
-#: to reverse('finance_work').
-FINANCE_WORK_URL = '/finance/work/'
-
-#: The Finance Head page (FIN-H-B3, views_finance_head.finance_head): the Finance Head's
-#: landing page and Home link (H13). Written out for the same reason as FINANCE_WORK_URL;
-#: tests_finance_head_page pins it equal to reverse('finance_head').
-FINANCE_HEAD_URL = '/finance/head/'
+#: The Finance dashboard (FIN-D-B1, views_finance_dashboard.finance_dashboard): since
+#: FIN-D D1 (14 Dec 2026) the landing page and Home link of every Finance user, the
+#: Finance Head included. Written out like SITE_DASHBOARD_URL rather than reversed,
+#: because urls.py imports views, which import this module; tests_finance_dashboard pins
+#: it equal to reverse('finance_dashboard'). (FINANCE_WORK_URL and FINANCE_HEAD_URL, the
+#: R16 and H13 landings, were removed with their branches: nothing else read them.)
+FINANCE_DASHBOARD_URL = '/finance/'
 
 # Maps every role to its landing dashboard URL.
 # Used by login_view and role_required to redirect users after auth.
@@ -50,8 +44,9 @@ FINANCE_HEAD_URL = '/finance/head/'
 # asks user_can_view_site_dashboard() first, so for them this table is never read; it is
 # kept true so a reader of the table is not misled. The Design Head is a flag on a 'Design'
 # profile, not a role, so only the helper can send them there.
-# FIN-M-B8b: Finance maps to FINANCE_WORK_URL; get_user_dashboard() answers it in its own
-# branch, before the Site Dashboard check, so this entry is likewise never read.
+# FIN-D-B1: Finance maps to FINANCE_DASHBOARD_URL; get_user_dashboard() answers an active
+# Finance user in its own branch, before the Site Dashboard check, so this entry is
+# likewise never read for them.
 ROLE_DASHBOARD = {
     'Admin':         SITE_DASHBOARD_URL,
     'System Admin':  SITE_DASHBOARD_URL,
@@ -62,7 +57,7 @@ ROLE_DASHBOARD = {
     'Project Coordinator': SITE_DASHBOARD_URL,
     'Site Engineer': '/dashboard/site-engineer/',
     'Design':        '/dashboard/design/',
-    'Finance':       FINANCE_WORK_URL,  # FIN-M-B8b: Finance lands on its own queue
+    'Finance':       FINANCE_DASHBOARD_URL,  # FIN-D D1: Finance lands on its dashboard
     'SCM':           SITE_DASHBOARD_URL,
     'CEO':           SITE_DASHBOARD_URL,
     'BD':            '/dashboard/bd/',
@@ -74,7 +69,7 @@ ROLE_DASHBOARD = {
 # no access.
 #
 # DASH-B4: no longer a post-login destination. CEO and SCM land on the Site Dashboard like
-# every other R1 role, Finance on the Finance work page (FIN-M-B8b), and /landing/ itself
+# every other R1 role, Finance on the Finance dashboard (FIN-D-B1), and /landing/ itself
 # redirects each of them to that landing. The tuple
 # stays because the CEO page's Residential and Tenders views are kept (ruling 5) and
 # still draw the switcher, and because landing's @role_required reads it.
@@ -105,25 +100,17 @@ def get_user_dashboard(user, context=None):
         logger.warning("No UserProfile for user %s — no dashboard to resolve", user.username)
         return NO_PROFILE_URL
 
-    # FIN-M-B8b: Finance lands on its own queue, the Finance work page; the Site Dashboard
-    # is one click away from it. Decided by role alone (ruling 13 Nov): CEO, Admin and
-    # System Admin may READ the Finance work page too, but their landing stays the Site
-    # Dashboard, and no flag (is_payment_approver, is_design_head, ...) moves Finance
-    # elsewhere — except the Finance Head flag (FIN-H-B3, H13), answered just below.
-    # Asked of the page's own helper as well, so Home and every back link can
-    # never point Finance at a page that refuses them. Before the Site Dashboard check
-    # below, which also admits Finance. A context argument is not carried: the Finance
-    # work page has no Residential / Tenders split.
-    #
-    # FIN-H-B3 (H13): the one exception to the 13 Nov rule above — a Finance user holding
-    # the Finance Head flag lands on the Finance Head page. Asked of user_is_finance_head,
-    # which re-checks role, flag and active login and profile, so a stale flag never moves
-    # anyone; every Finance Head passes user_can_view_finance_head_page, so the landing
-    # never refuses them. Only role 'Finance' reaches it: no other role's landing changes.
-    if role == 'Finance' and user_is_finance_head(user):
-        return FINANCE_HEAD_URL
-    if role == 'Finance' and user_can_view_finance_work(user):
-        return FINANCE_WORK_URL
+    # FIN-D D1 (14 Dec 2026), supersedes R16 and H13: every Finance user, the Finance Head
+    # included, lands on the Finance dashboard; Finance work and the Finance Head page are
+    # one click away from it. Decided by role alone: CEO, Admin and System Admin read the
+    # Finance pages but their landing stays the Site Dashboard, and no flag moves Finance
+    # elsewhere. Asked of the dashboard's own helper (answer 7), so Home and every back
+    # link can never point Finance at a page that refuses them: a Finance user it refuses
+    # (login or profile inactive) falls through to the next branch, as before. Before the
+    # Site Dashboard check below, which also admits Finance. A context argument is not
+    # carried: the dashboard has no Residential / Tenders split.
+    if role == 'Finance' and user_can_view_finance_dashboard(user):
+        return FINANCE_DASHBOARD_URL
 
     # DASH-B4 R1: PM, Project Coordinator, CEO, Finance, SCM, Admin, System Admin and the
     # Design Head belong on the Site Dashboard. Asked of the page's own access helper, so
@@ -146,8 +133,8 @@ def get_post_login_url(user):
 
     DASH-B4 (R1): the role's own dashboard for everyone, which is the Site Dashboard for
     every role user_can_view_site_dashboard() admits except Finance, who land on the
-    Finance work page (FIN-M-B8b) — or, for the Finance Head, on the Finance Head page
-    (FIN-H-B3, H13). The CEO / Finance / SCM context chooser (/landing/) is
+    Finance dashboard, the Finance Head included (FIN-D-B1, D1, superseding FIN-M-B8b and
+    FIN-H-B3 H13). The CEO / Finance / SCM context chooser (/landing/) is
     no longer a stop on the way in.
 
     0.2 lockdown: profile-less resolves to NO_PROFILE_URL for the same reason
@@ -171,8 +158,8 @@ def retired_for_site_dashboard(serve_if=None):
 
         Site Dashboard roles (R1)  302 to get_user_dashboard(user), whichever old URL it
                                    is: SITE_DASHBOARD_URL for every R1 role but Finance,
-                                   FINANCE_WORK_URL for Finance (FIN-M-B8b, option A),
-                                   FINANCE_HEAD_URL for the Finance Head (FIN-H-B3, H13)
+                                   FINANCE_DASHBOARD_URL for every Finance user, the
+                                   Finance Head included (FIN-D-B1, D1)
         everyone else              falls through to @role_required: today's 403 unchanged
 
     The name is kept from DASH-B4: who is redirected is still decided by the Site

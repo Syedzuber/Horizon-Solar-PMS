@@ -37,6 +37,8 @@ from .views_finance_head import NO_MONEY_OUT, NO_PAYMENTS, _short_inr
 
 URL = '/finance/head/'
 FINANCE_WORK = '/finance/work/'
+#: FIN-D-B1 (D1, supersedes H13): every Finance user's landing, the Finance Head included.
+FINANCE_DASHBOARD = '/finance/'
 D = Decimal
 
 
@@ -70,7 +72,8 @@ class AccessTests(PageFixture):
     def test_the_url_constant_is_the_route(self):
         from . import decorators
         self.assertEqual(reverse('finance_head'), URL)
-        self.assertEqual(decorators.FINANCE_HEAD_URL, URL)
+        # FIN-D-B1: FINANCE_HEAD_URL was removed with the H13 branch (nothing else read it).
+        self.assertFalse(hasattr(decorators, 'FINANCE_HEAD_URL'))
 
     def test_finance_head_ceo_admin_and_system_admin_open_it(self):
         for profile in (self.head, self.ceo, self.admin, self.sysadmin):
@@ -115,27 +118,29 @@ class LandingTests(PageFixture):
         return Client().post('/login/', {'username': profile.user.username,
                                          'password': 'pw12345'})
 
-    def test_the_finance_head_lands_here_after_login(self):
+    # FIN-D-B1 (D1, supersedes H13): the Finance Head lands on the Finance dashboard like
+    # every Finance user; this page is one click away from it.
+    def test_the_finance_head_lands_on_the_finance_dashboard_after_login(self):
         response = self.login(self.head)
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response['Location'], URL)
-        self.assertEqual(get_post_login_url(self.head.user), URL)
+        self.assertEqual(response['Location'], FINANCE_DASHBOARD)
+        self.assertEqual(get_post_login_url(self.head.user), FINANCE_DASHBOARD)
 
-    def test_home_and_root_send_the_finance_head_here(self):
+    def test_home_and_root_send_the_finance_head_to_the_finance_dashboard(self):
         client = self.client_for(self.head)
         response = client.get('/', follow=True)
-        self.assertEqual(response.redirect_chain[-1][0], URL)
+        self.assertEqual(response.redirect_chain[-1][0], FINANCE_DASHBOARD)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, f'<a href="{URL}" class="nav-link text-white small" title="Home">')
+        self.assertContains(response, f'<a href="{FINANCE_DASHBOARD}" class="nav-link text-white small" title="Home">')
 
-    def test_the_403_page_returns_the_finance_head_here(self):
+    def test_the_403_page_returns_the_finance_head_to_the_finance_dashboard(self):
         response = self.client_for(self.head).get('/dashboard/bd/')
         self.assertEqual(response.status_code, 403)
-        self.assertContains(response, f'href="{URL}"', status_code=403)
+        self.assertContains(response, f'href="{FINANCE_DASHBOARD}"', status_code=403)
 
-    def test_plain_finance_keeps_finance_work(self):
-        self.assertEqual(get_user_dashboard(self.finance.user), FINANCE_WORK)
-        self.assertEqual(self.login(self.finance)['Location'], FINANCE_WORK)
+    def test_plain_finance_lands_on_the_finance_dashboard_too(self):
+        self.assertEqual(get_user_dashboard(self.finance.user), FINANCE_DASHBOARD)
+        self.assertEqual(self.login(self.finance)['Location'], FINANCE_DASHBOARD)
 
     def test_ceo_admin_and_system_admin_keep_the_site_dashboard(self):
         for profile in (self.ceo, self.admin, self.sysadmin):

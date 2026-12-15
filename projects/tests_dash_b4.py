@@ -5,16 +5,17 @@ and /landing/ redirect to it (Zuber's rulings, 10 Nov).
 WHAT THIS PINS
     Landing      every R1 role (PM, coordinator, CEO, SCM, Admin, System Admin, Design
                  Head) lands on /dashboard/sites/ after login, from /login/ POST, an
-                 authenticated GET of /login/ and `/`; Finance lands on /finance/work/
-                 since FIN-M-B8b (tests_finance_landing pins it in full); Site Engineer,
+                 authenticated GET of /login/ and `/`; Finance lands on /finance/
+                 since FIN-D-B1 (tests_finance_landing pins it in full); Site Engineer,
                  designer and BD land where they did. Home (home_url) follows (R1, R5).
     Redirects    each old URL 302s an R1 role to its own landing (the Site Dashboard, or
-                 Finance work for Finance since FIN-M-B8b); the CEO page's
+                 the Finance dashboard for Finance since FIN-D-B1); the CEO page's
                  ?context=residential / tenders still serve (ruling 5); Site Engineer,
                  designer and BD keep today's 403; the settings switch turns it off (R2, 3)
     Nav          no separate "Site Dashboard" entry; Home points at it (R5)
     More row     each role's groups, and every link opens for that role (no 403); the
-                 Finance group leads with "Finance work" for its readers (FIN-M-B8b)
+                 Finance group leads with "Finance dashboard" for Finance (FIN-D-B1),
+                 then "Finance work" for its readers (FIN-M-B8b)
     Strips       approvals card (and approve from it end to end), PM re-verify group,
                  SCM tiles / stall pill / stage line / procurement / delivery issues,
                  Finance milestones tile — each for its roles and not for others
@@ -70,8 +71,9 @@ class B4Fixture(DashFixture):
 
     def landing(self, profile):
         """Where an R1 role lands: the Site Dashboard, except Finance, who land on the
-        Finance work page since FIN-M-B8b (pinned in full by tests_finance_landing)."""
-        return '/finance/work/' if profile is self.finance else SITE_DASHBOARD_URL
+        Finance dashboard since FIN-D-B1 (the Finance work page from FIN-M-B8b until then;
+        pinned in full by tests_finance_landing and tests_finance_dashboard)."""
+        return '/finance/' if profile is self.finance else SITE_DASHBOARD_URL
 
     def others(self):
         """The roles that keep their own dashboards, with where that is."""
@@ -95,7 +97,7 @@ class LandingTests(B4Fixture):
     def test_every_r1_role_lands_on_the_site_dashboard_after_login(self):
         for profile in self.r1():
             with self.subTest(role=profile.role, head=profile.is_design_head):
-                # FIN-M-B8b: Finance lands on the Finance work page (tests_finance_landing).
+                # FIN-D-B1: Finance lands on the Finance dashboard (tests_finance_landing).
                 home = self.landing(profile)
                 response = Client().post('/login/', {'username': profile.user.username,
                                                      'password': 'x'})
@@ -113,7 +115,7 @@ class LandingTests(B4Fixture):
     def test_an_authenticated_login_page_and_the_root_follow_the_same_rule(self):
         for profile in (self.ceo, self.finance, self.scm, self.pm):
             with self.subTest(role=profile.role):
-                home = self.landing(profile)        # FIN-M-B8b: Finance work for Finance
+                home = self.landing(profile)        # FIN-D-B1: the Finance dashboard for Finance
                 client = _client(profile)
                 self.assertEqual(client.get('/login/')['Location'], home)
                 response = client.get('/', follow=True)
@@ -128,7 +130,7 @@ class LandingTests(B4Fixture):
             with self.subTest(role=profile.role, head=profile.is_design_head):
                 request = factory.get('/')
                 request.user = _fresh(profile.user)
-                # FIN-M-B8b: Finance's Home is the Finance work page.
+                # FIN-D-B1: Finance's Home is the Finance dashboard.
                 self.assertEqual(home_url(request), {'home_url': self.landing(profile)})
         for profile, home in self.others():
             with self.subTest(role=profile.role):
@@ -154,7 +156,7 @@ class RedirectTests(B4Fixture):
                 with self.subTest(role=profile.role, head=profile.is_design_head, url=url):
                     response = client.get(url)
                     self.assertEqual(response.status_code, 302)
-                    # FIN-M-B8b option A: each user's own landing, so Finance work for Finance.
+                    # Option A: each user's own landing, so the Finance dashboard for Finance.
                     self.assertEqual(response['Location'], self.landing(profile))
 
     def test_the_ceo_pages_kept_by_ruling_5_still_serve(self):
@@ -260,8 +262,9 @@ class MoreRowTests(B4Fixture):
             # screen's 403 for CEO, Admin and System Admin keeps it off their rows).
             # FIN-P-B3 H11: "EPC report" follows them for CEO and Admin (and the Finance
             # Head); plain Finance and System Admin get the report's 403, so not the link.
+            # FIN-D-B1 (answer 8): "Finance dashboard" comes first for active Finance users.
             self.finance:  {'Tasks': self.TASKS, 'Deliveries': ['Goods received'],
-                            'Finance': ['Finance work', 'EPC costs',
+                            'Finance': ['Finance dashboard', 'Finance work', 'EPC costs',
                                         'Payments queue · to pay']},
             self.ceo:      {'Tasks': self.TASKS, 'Deliveries': ['Goods received'],
                             'Finance': ['Finance Head', 'Finance work', 'EPC report',
