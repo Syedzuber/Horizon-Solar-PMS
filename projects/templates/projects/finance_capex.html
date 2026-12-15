@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}CAPEX sites — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}FIN-D-B4b. The other Finance type pages' stack without Alpine (no row opens here)
+   and without Lucide (no icon is drawn): Bootstrap 5.3.3 from base.html and page-scoped
+   CSS under .sd. No script, no fetch, no hover-only content: the chips and each row's
+   button are links. Nothing here posts and there is no form at all (no search, answer 3).
+   CSS load order as the RESCO page: sd_base, this page's inline rules, sd_queue (the 760 px
+   rules in sd_queue must win over the inline ones). Phone first: under 760 px a row stacks
+   and each value carries its label (sd_queue's .qrow rule).{% endcomment %}
+<link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
+<style>
+  .sd .head { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+  .sd .meta { font-size: 12px; color: var(--sd-muted); display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sd .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--sd-line); border-radius: 8px; overflow: hidden; background: var(--sd-surface); }
+  .sd .seg a { padding: 6px 11px; color: var(--sd-muted); text-decoration: none; font-size: .875rem; white-space: nowrap; }
+  .sd .pill { font-size: 11.5px; padding: 2px 7px; border-radius: 99px; white-space: nowrap; font-weight: 500; display: inline-block; }
+  .sd .crumb a { color: inherit; }
+  .sd .cx-note { background: var(--sd-surface-2); color: var(--sd-muted); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin: 0 0 14px; max-width: 760px; }
+  .sd .rs-chips { margin-bottom: 10px; }
+  .sd .rs-chips .seg a { min-height: 40px; display: inline-flex; align-items: center; gap: 5px; }
+  .sd .rs-chips .seg .n { font-size: 11.5px; color: var(--sd-faint); }
+  .sd .cx-row { cursor: default; }
+  .sd .cx-row:hover { background: none; }
+  .sd .cx-row .wbtn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
+  .sd .cx-row [data-kw] { white-space: nowrap; }
+  .sd .cx-row .lbl { display: none; }
+  @media (max-width: 760px) {
+    .sd .cx-row .lbl { display: inline; color: var(--sd-faint); }
+  }
+</style>
+<link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
+{% endblock %}
+
+{% block content %}
+<div class="sd" id="finance-capex">
+  <div class="head">
+    <div>
+      <div class="eyebrow crumb">{% if dashboard_href %}<a href="{{ dashboard_href }}">Finance dashboard</a>{% else %}Finance{% endif %} › CAPEX</div>
+      <h1>CAPEX sites</h1>
+      <p class="sub" data-header-line>{{ in_execution }} site{{ in_execution|pluralize }} in execution{% if drafts %} (+ {{ drafts }} Draft){% endif %}</p>
+    </div>
+    <div class="wbtns"><a class="wbtn" href="{{ back_href }}" data-back>{{ back_label }}</a></div>
+  </div>
+
+  {% comment %}D7: the fixed note, a plain grey box under the title. It is why this page shows
+     no money figure but the contract value.{% endcomment %}
+  <p class="cx-note" data-capex-note>{{ note }}</p>
+
+  <nav class="rs-chips" aria-label="Filter sites">
+    <div class="seg">
+      {% for c in chips %}<a href="{{ c.href }}" aria-current="{% if c.active %}true{% else %}false{% endif %}" data-chip="{{ c.key }}">{{ c.label }} <span class="n num">{{ c.count }}</span></a>{% endfor %}
+    </div>
+  </nav>
+
+  {% comment %}One row per live CAPEX site, ordered by project id. No expand, no tabs (D7).
+     The Contract value column is drawn only when the view says some row may show it.{% endcomment %}
+  <section class="qsec" id="sites" aria-labelledby="h-sites">
+    <div class="qhead">
+      <h2 id="h-sites">Sites <span class="qn num{% if not count %} z{% endif %}" data-count>{{ count }}</span></h2>
+      <span class="meta">By project id.{% if chip == 'all' %} Draft sites included.{% endif %}</span>
+    </div>
+    <div class="qcols" style="--cols: minmax(0,1.3fr) minmax(0,.7fr) minmax(0,1.1fr){% if contract_column %} minmax(0,1fr){% endif %} minmax(0,1fr) minmax(0,.8fr) minmax(0,.9fr) 120px;" aria-hidden="true">
+      <div>Site</div><div>Status</div><div>DC / AC</div>{% if contract_column %}<div>Contract value</div>{% endif %}<div>PM</div><div>Activated</div><div>Target commissioning</div><div></div>
+    </div>
+    <div class="qlist" id="site-rows">
+      {% for r in rows %}
+      <div class="qitem" data-site="{{ r.project.project_id }}">
+        <div class="qrow cx-row" style="--cols: minmax(0,1.3fr) minmax(0,.7fr) minmax(0,1.1fr){% if contract_column %} minmax(0,1fr){% endif %} minmax(0,1fr) minmax(0,.8fr) minmax(0,.9fr) 120px;">
+          <span><span class="code">{{ r.project.project_id }}</span><span class="meta" data-customer>{{ r.project.customer_name }} · {{ r.project.city|default:"—" }}</span></span>
+          <span><span class="pill {{ r.tone }}" data-pill>{{ r.project.status }}</span></span>
+          <span class="num" data-kw><span class="lbl">DC / AC: </span>{{ r.dc_text }} / {{ r.ac_text }}</span>
+          {% if contract_column %}<span data-contract><span class="lbl">Contract value: </span>{% if r.contract_shown %}<span class="amt">{{ r.contract_text }}</span>{% else %}—{% endif %}</span>{% endif %}
+          <span data-pm><span class="lbl">PM: </span>{{ r.pm_text }}</span>
+          <span data-activated><span class="lbl">Activated: </span>{{ r.activated_text }}</span>
+          <span data-target><span class="lbl">Target commissioning: </span>{{ r.target_text }}</span>
+          <span><a class="wbtn" href="{{ r.href }}" data-open-site>Open site page</a></span>
+        </div>
+      </div>
+      {% empty %}
+      <div class="qempty" data-empty>{% if chip == 'all' %}No live CAPEX site.{% else %}No CAPEX site in execution.{% endif %}</div>
+      {% endfor %}
+    </div>
+  </section>
+</div><!-- /finance-capex -->
+{% endblock %}

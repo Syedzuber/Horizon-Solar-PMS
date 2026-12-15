@@ -403,13 +403,17 @@ class TypeCardTests(DashboardFixture):
         # FIN-D-B4a: the card opens the RESCO page (was the queue's RESCO tab).
         self.assertEqual(resco['href'], reverse('finance_resco'))
 
-    def test_capex_button_only_when_the_queue_shows_its_tab(self):
-        self.assertEqual(self.type_cards()['capex']['button'], '')
-        self.assertNotIn('Open CAPEX payments', self.dash().content.decode())
-        self.order_payment([self.site('CAPEX')], project_type='CAPEX')
-        capex = self.type_cards()['capex']
-        self.assertEqual((capex['button'], capex['href']),
-                         ('Open CAPEX payments', reverse('payment_queue') + '?tab=CAPEX'))
+    def test_capex_button_always_opens_the_capex_page(self):
+        # FIN-D-B4b: the card opens the CAPEX page, with or without CAPEX payments (was
+        # "Open CAPEX payments" to the queue's CAPEX tab, drawn only when that tab was).
+        for with_payment in (False, True):
+            if with_payment:
+                self.order_payment([self.site('CAPEX')], project_type='CAPEX')
+            with self.subTest(with_payment=with_payment):
+                capex = self.type_cards()['capex']
+                self.assertEqual((capex['button'], capex['href']),
+                                 ('Open CAPEX sites', reverse('finance_capex')))
+                self.assertNotIn('Open CAPEX payments', self.dash().content.decode())
 
     def test_the_residential_button_opens_the_residential_page(self):
         # FIN-D-B3a replaced the interim target (Finance work, focus=milestones).
@@ -454,8 +458,11 @@ class LinkTests(DashboardFixture):
             'Finance work', 'Residential sites', 'Receipts to confirm', 'EPC entry',
             # FIN-D-B4a: 'RESCO tenders' under Money out, after the queue tabs.
             'Payments queue · Residential', 'Payments queue · RESCO', 'RESCO tenders',
-            'Purchases (PO/PI)', 'Goods received', 'Site Dashboard', 'Tenders Gantt'])
+            # FIN-D-B4b: 'CAPEX sites' under Sites and reports, after the Tenders Gantt.
+            'Purchases (PO/PI)', 'Goods received', 'Site Dashboard', 'Tenders Gantt',
+            'CAPEX sites'])
         self.assertEqual(links['RESCO tenders'], reverse('finance_resco'))
+        self.assertEqual(links['CAPEX sites'], reverse('finance_capex'))
         self.assertEqual(links['Receipts to confirm'], f'{FINANCE_WORK}?focus=to_confirm')
 
     def test_the_finance_head_also_gets_the_epc_report_and_the_head_page(self):

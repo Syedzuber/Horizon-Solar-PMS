@@ -211,6 +211,10 @@ def _other_links(user, figures, client_receipts_shown):
     if user_can_view_site_dashboard(user):
         sites.append(_link('Site Dashboard', reverse('site_dashboard'), 'every live site'))
         sites.append(_link('Tenders Gantt', reverse('tenders_gantt'), 'RESCO tenders'))
+    # FIN-D-B4b: the CAPEX page, for whoever it admits (its own helper), after the Tenders
+    # Gantt and before the Finance Head page (answer 1).
+    if user_can_view_finance_type_pages(user):
+        sites.append(_link('CAPEX sites', reverse('finance_capex'), 'site list'))
     if user_can_view_finance_head_page(user):
         sites.append(_link('Finance Head page', reverse('finance_head'), 'money in and out'))
 
@@ -366,10 +370,10 @@ def finance_dashboard(request):
         {'key': 'capex', 'name': 'CAPEX', 'big': sites['capex'],
          'big_label': 'sites in execution', 'aside': '', 'figures': [],
          'money_note': '', 'note': CAPEX_MONEY_TEXT,
-         # FIN-D-B3/B4 replaces this target. Drawn only when the queue draws its CAPEX
-         # tab (A5); otherwise no button, never a link to a tab that is not there.
-         'button': 'Open CAPEX payments' if figures.capex_shown else '',
-         'href': _queue(tab='CAPEX') if figures.capex_shown else ''},
+         # FIN-D-B4b: the CAPEX page, always drawn (it lists sites, so it never depends on
+         # the queue's CAPEX tab). Everyone this page admits (active Finance) is admitted
+         # there too (user_can_view_finance_type_pages), so no 403 behind it.
+         'button': 'Open CAPEX sites', 'href': reverse('finance_capex')},
     ]
 
     context = {

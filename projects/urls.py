@@ -28,6 +28,7 @@ from . import views_finance_head  # FIN-H-B3 Finance Head page — separate modu
 from . import views_finance_dashboard  # FIN-D-B1 Finance dashboard — separate module, same pattern
 from . import views_finance_residential  # FIN-D-B3a Finance Residential page — separate module, same pattern
 from . import views_finance_resco  # FIN-D-B4a Finance RESCO page — separate module, same pattern
+from . import views_finance_capex  # FIN-D-B4b Finance CAPEX page — separate module, same pattern
 from . import views_epc_profit  # FIN-P-B2 EPC costs screen — separate module, same pattern
 from . import views_receipts  # FIN-M-B5-3 record a client receipt — separate module, same pattern
 from . import views_goods_received  # GR-B1 Goods received page — separate module, same pattern
@@ -102,6 +103,10 @@ urlpatterns = [
     # 403. GET only.
     path('finance/resco/items/',     views_finance_resco.finance_resco_items,
          name='finance_resco_items'),
+    # FIN-D-B4b Finance CAPEX page — the live CAPEX sites, no money figures (D7). Finance
+    # (the Finance Head included), CEO, Admin and System Admin with an active login and
+    # profile (permissions.user_can_view_finance_type_pages, O3); everyone else 403. GET only.
+    path('finance/capex/',           views_finance_capex.finance_capex, name='finance_capex'),
     # GR-B1 Goods received page — every challan on a live site with its GRNs, read only.
     # Finance, SCM, CEO, Admin and System Admin with an active login and profile
     # (permissions.user_can_view_goods_received); everyone else 403. GET only.
