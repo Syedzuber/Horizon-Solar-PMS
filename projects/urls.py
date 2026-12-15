@@ -85,6 +85,12 @@ urlpatterns = [
     # (permissions.user_can_view_finance_type_pages, O3); everyone else 403. GET only.
     path('finance/residential/',     views_finance_residential.finance_residential,
          name='finance_residential'),
+    # FIN-D-B3c Residential Money items — the Finance Head page's item list fixed to
+    # Residential, for the Finance Head, CEO, Admin and System Admin only
+    # (permissions.user_can_view_finance_head_page, D13); plain Finance and everyone else
+    # 403. GET only.
+    path('finance/residential/items/', views_finance_residential.finance_residential_items,
+         name='finance_residential_items'),
     # GR-B1 Goods received page — every challan on a live site with its GRNs, read only.
     # Finance, SCM, CEO, Admin and System Admin with an active login and profile
     # (permissions.user_can_view_goods_received); everyone else 403. GET only.

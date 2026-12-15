@@ -268,7 +268,9 @@ class HeadPageUnchangedTests(B2Fixture):
         # ending in one would add a line to the Finance Head page.
         source = (TEMPLATES / 'projects' / 'finance_head.html').read_text(encoding='utf-8')
         names = INCLUDE.findall(source)
-        self.assertEqual(len(names), 4)
+        # fh_styles, fh_money, fh_net and fht (FIN-D-B2), and since FIN-D-B3c the fifth:
+        # fhi, the shared item list ("Every item"), also drawn on /finance/residential/items/.
+        self.assertEqual(len(names), 5)
         for name in names:
             with self.subTest(include=name):
                 self.assertFalse((TEMPLATES / name).read_bytes().endswith(b'\n'))

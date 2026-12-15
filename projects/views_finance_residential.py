@@ -47,6 +47,17 @@ RETURN (FIN-D-B3a). Each button to the project page's milestone card carries
 same filters: views_finance_work.finance_work_return / finance_work_url dispatch to
 residential_return / residential_url below. The record-receipt form does not read the
 marker yet (FIN-D-B3b), so "Record advance" and "Record payment" end on the project card.
+
+MONEY ITEMS (FIN-D-B3c, D4, D13). /finance/residential/items/ is this page's second view:
+the Finance Head page's "Every item" list (finance_head_items, its markup in
+includes/fhi.html) with ?type= forced to Residential, so money in (M1-M3) and money out
+(payment requests and contractor bills on Residential sites) both show. Its audience is
+the Finance Head page's exactly (user_can_view_finance_head_page): the Finance Head, CEO,
+Admin and System Admin; plain Finance gets the same 403 the Head page gives, and the
+Sites view draws the "Sites / Money items" tabs for that audience only. No trust check
+(?check= is ignored: the checks live on the Head page and some span every type) and no
+period (the list's 30-day window does not read it). Queries: the list's 7 (8 with the
+switch on) plus the approvals-list check (at most 1), fixed whatever the data.
 """
 from dataclasses import dataclass, field
 from datetime import date
@@ -65,11 +76,13 @@ from .client_money import owed
 from .decorators import _forbidden, get_user_dashboard, login_required
 from .finance_head import (NOT_ACTIONABLE_STATUSES, RESIDENTIAL, due_state,
                            live_residential_milestones)
-from .finance_head_items import load_history, milestone_items, milestone_rows
+from .finance_head_items import (DEFAULT_SORT, clean_item_params, finance_head_items,
+                                 load_history, milestone_items, milestone_rows)
 from .models import PaymentMilestone, PaymentReceipt, Project, Task
 from .permissions import (active_bd_profiles, milestone_card_mode, user_can_confirm_receipt,
                           user_can_invoice_milestone, user_can_record_receipt,
-                          user_can_see_contract_value, user_can_view_finance_dashboard,
+                          user_can_see_contract_value, user_can_view_approval_list,
+                          user_can_view_finance_dashboard, user_can_view_finance_head_page,
                           user_can_view_finance_type_pages, user_can_view_receipt,
                           user_is_receipt_finance)
 from .receipts import receipts_live
@@ -598,6 +611,34 @@ def _tiles(params, tiles, chip_counts, receipts_on, receipt_finance):
     return out
 
 
+def _tabs(user, active):
+    """The "Sites / Money items" tabs (D4) with `active` ('sites' or 'items') pressed, or
+    [] for a viewer who may not open Money items, so the Sites view draws no tab bar for
+    them (its output stays what it was). No query: the profile is already loaded."""
+    # D13: Money items is the Finance Head page's list, so only that page's audience — the
+    # Finance Head, CEO, Admin and System Admin — is shown the tab. Plain Finance works the
+    # Sites view and would only reach a 403 through it.
+    if not user_can_view_finance_head_page(user):
+        return []
+    return [{'key': 'sites', 'label': 'Sites', 'href': reverse('finance_residential'),
+             'active': active == 'sites'},
+            {'key': 'items', 'label': 'Money items',
+             'href': reverse('finance_residential_items'), 'active': active == 'items'}]
+
+
+def _header(user):
+    """The header's links (D5), the same on both views: Finance goes back to its
+    dashboard; CEO, Admin and System Admin, whom the Finance dashboard refuses, back to
+    their own landing page, with a plain "Finance" crumb. No query."""
+    on_dashboard = user_can_view_finance_dashboard(user)
+    return {
+        'back_href': (reverse('finance_dashboard') if on_dashboard
+                      else get_user_dashboard(user)),
+        'back_label': '← Back to dashboard' if on_dashboard else '← Back',
+        'dashboard_href': reverse('finance_dashboard') if on_dashboard else '',
+    }
+
+
 @login_required
 @never_cache
 @require_safe
@@ -653,9 +694,6 @@ def finance_residential(request):
         if r.latest_item is not None:
             r.last_date, r.last_who = r.latest_item.last_date, r.latest_item.last_who
 
-    # The header (D5): Finance goes back to its dashboard; CEO, Admin and System Admin,
-    # whom the Finance dashboard refuses, back to their own landing page.
-    on_dashboard = user_can_view_finance_dashboard(user)
     return render(request, 'projects/finance_residential.html', {
         'params': params,
         'tiles': _tiles(params, tiles, chip_counts, receipts_on,
@@ -673,8 +711,54 @@ def finance_residential(request):
         # The dashboard's "live sites" (Draft and Cancelled apart) and its "+ N Draft".
         'live_sites': sum(1 for s in sites if s.status not in (DRAFT, CANCELLED)),
         'drafts': sum(1 for s in sites if s.status == DRAFT),
-        'back_href': (reverse('finance_dashboard') if on_dashboard
-                      else get_user_dashboard(user)),
-        'back_label': '← Back to dashboard' if on_dashboard else '← Back',
-        'dashboard_href': reverse('finance_dashboard') if on_dashboard else '',
+        **_header(user),
+        # FIN-D-B3c: [] for plain Finance, so this page renders for them as before.
+        'tabs': _tabs(user, 'sites'),
+    })
+
+
+@login_required
+@never_cache
+@require_safe
+def finance_residential_items(request):
+    """
+    The Residential page's "Money items" view (FIN-D-B3c, D4): the Finance Head page's
+    "Every item" list fixed to Residential — money in (M1-M3) and out (payment requests
+    and contractor bills on Residential sites) — each row expandable to its history.
+    Read only.
+    Access: the Finance Head, CEO, Admin and System Admin
+    (permissions.user_can_view_finance_head_page, D13); plain Finance and every other role
+    get the 403 page, anonymous users the login redirect. GET only (require_safe).
+    never_cache, because Back from a queue must not show items as they were.
+    """
+    # D13: exactly the Finance Head page's audience, since this is that page's list. Plain
+    # Finance works from the Sites view and Finance work instead; every other role reads
+    # no portfolio money. Refused with the same 403 as the Head page, so a probe learns
+    # nothing.
+    if not user_can_view_finance_head_page(request.user):
+        return _forbidden(request)
+
+    user = request.user
+    # The switch, read once, so the rows and their history agree mid-request.
+    receipts_on = receipts_live()
+    # P3: the type is this page's, whatever ?type= says (overridden, not refused). P4: no
+    # `checks` is passed, so finance_head_items blanks any ?check= (the trust checks live
+    # on the Head page, and some span every type), and no 'period' rides along, because
+    # the list's 30-day window does not read it — so no link carries one.
+    items = finance_head_items({**clean_item_params(request.GET), 'type': RESIDENTIAL},
+                               # R-B4-7: a bill links to its approval only for a viewer
+                               # the approvals list admits; at most one query.
+                               user_can_view_approval_list(user),
+                               receipts_on=receipts_on, viewer=user)
+    # The forced type would make the list count as filtered on every visit and always
+    # draw "Clear"; here only the viewer's own filters count (the list's own test, less
+    # type; a check is always blank here).
+    p = items['filters']['values']
+    items['filters']['filtered'] = bool(p['dir'] or p['status'] or p['q']
+                                        or p['sort'] != DEFAULT_SORT)
+
+    return render(request, 'projects/finance_residential_items.html', {
+        'items': items,
+        'tabs': _tabs(user, 'items'),
+        **_header(user),
     })
