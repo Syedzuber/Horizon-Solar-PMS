@@ -746,12 +746,18 @@ def _build_delivery_lookup(project_ids):
     return delivery_lookup
 
 
+# URL names for tasks_drill_down's back link. A None entry means "ask
+# decorators.get_user_dashboard": that role's landing is decided there alone, so this
+# table cannot drift from it. Other roles keep their named page (unchanged).
 _ROLE_DASHBOARD = {
     'PM':           'dashboard_pm',
     'Design':       'dashboard_design',
     'SCM':          'dashboard_scm',
     'Site Engineer': 'dashboard_site_engineer',
-    'Finance':       'dashboard_finance',
+    # FIN-D-B5: was 'dashboard_finance', the retired URL, which only 302s on to /finance/
+    # (and serves the old page with the switch off). FIN-D D1: Finance's landing is
+    # get_user_dashboard's answer, switch on or off, the same as Home and login.
+    'Finance':       None,
     'BD / Sales':    'dashboard_bd',
     'CEO':           'dashboard_ceo',
 }
@@ -968,7 +974,11 @@ def tasks_drill_down(request, filter_type):
 
     groups       = list(project_map.values())
     total_count  = sum(len(g['tasks']) for g in groups)
-    back_url     = reverse(_ROLE_DASHBOARD.get(role, 'dashboard_pm'))
+    # None in _ROLE_DASHBOARD (Finance, FIN-D-B5) defers to get_user_dashboard, so the back
+    # link goes straight to the landing with no hop through a retired URL. Every other
+    # role, and the 'dashboard_pm' fallback, is unchanged.
+    back_name    = _ROLE_DASHBOARD.get(role, 'dashboard_pm')
+    back_url     = reverse(back_name) if back_name else get_user_dashboard(request.user)
 
     return render(request, 'tasks/task_drill_down.html', {
         'page_title':    _FILTER_TITLES[filter_type],
@@ -1825,7 +1835,7 @@ def dashboard_design(request):
 
 
 @login_required
-@retired_for_site_dashboard()  # DASH-B4 R2: Finance goes to the Site Dashboard
+@retired_for_site_dashboard()  # DASH-B4 R2, FIN-D-B1: Finance is sent to its Finance dashboard (/finance/)
 @role_required(['Finance'])
 def dashboard_finance(request):
     """Finance dashboard. One card per project, milestone + payment-request status. Finance role only."""

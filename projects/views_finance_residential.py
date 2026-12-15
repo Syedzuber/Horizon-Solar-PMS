@@ -45,8 +45,9 @@ The tiles, chips and rows are then worked out in Python from those reads.
 RETURN (FIN-D-B3a). Each button to the project page's milestone card carries
 ?return=finance_residential&rq=<chip, q, page>, so a save there comes back here with the
 same filters: views_finance_work.finance_work_return / finance_work_url dispatch to
-residential_return / residential_url below. The record-receipt form does not read the
-marker yet (FIN-D-B3b), so "Record advance" and "Record payment" end on the project card.
+residential_return / residential_url below. The record-receipt form reads it too since
+FIN-D-B3b, so "Record advance" and "Record payment" come back here as well, at the
+receipts tile (#sec-to-confirm).
 
 MONEY ITEMS (FIN-D-B3c, D4, D13). /finance/residential/items/ is this page's second view:
 the Finance Head page's "Every item" list (finance_head_items, its markup in
