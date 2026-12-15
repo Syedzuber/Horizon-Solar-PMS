@@ -32,7 +32,7 @@
 <div class="rd-page">
   <div class="mb-3 d-flex flex-wrap gap-3">
     {% if finance_work_href %}
-      <a href="{{ finance_work_href }}" class="text-decoration-none text-muted">&larr; Back to Finance work</a>
+      <a href="{{ finance_work_href }}" class="text-decoration-none text-muted">&larr; Back to {% if marker.return == 'finance_residential' %}Residential sites{% else %}Finance work{% endif %}</a>
     {% endif %}
     {% if record_href %}
       <a href="{{ record_href }}" class="text-decoration-none text-muted">Receipts on {{ milestone.milestone_name }}</a>

@@ -26,6 +26,7 @@ from . import views_tenders_gantt  # DASH-B3 Tenders Gantt page — separate mod
 from . import views_finance_work  # FIN-M-B8a Finance work page — separate module, same pattern
 from . import views_finance_head  # FIN-H-B3 Finance Head page — separate module, same pattern
 from . import views_finance_dashboard  # FIN-D-B1 Finance dashboard — separate module, same pattern
+from . import views_finance_residential  # FIN-D-B3a Finance Residential page — separate module, same pattern
 from . import views_epc_profit  # FIN-P-B2 EPC costs screen — separate module, same pattern
 from . import views_receipts  # FIN-M-B5-3 record a client receipt — separate module, same pattern
 from . import views_goods_received  # GR-B1 Goods received page — separate module, same pattern
@@ -79,6 +80,11 @@ urlpatterns = [
     # FIN-M-B8a Finance work page — Finance works from it; CEO, Admin and System Admin read
     # it (permissions.user_can_view_finance_work); everyone else 403. GET only.
     path('finance/work/',            views_finance_work.finance_work, name='finance_work'),
+    # FIN-D-B3a Finance Residential page — Finance (the Finance Head included), CEO, Admin
+    # and System Admin with an active login and profile
+    # (permissions.user_can_view_finance_type_pages, O3); everyone else 403. GET only.
+    path('finance/residential/',     views_finance_residential.finance_residential,
+         name='finance_residential'),
     # GR-B1 Goods received page — every challan on a live site with its GRNs, read only.
     # Finance, SCM, CEO, Admin and System Admin with an active login and profile
     # (permissions.user_can_view_goods_received); everyone else 403. GET only.

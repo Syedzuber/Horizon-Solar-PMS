@@ -1140,3 +1140,31 @@ def finance_head_items(params, viewer_can_open_approvals, today=None, checks=Non
     return {'count': count, 'page': page, 'pages': pages, 'items': shown,
             'filters': _filters(p, params.get('period', ''), page, pages, check),
             'merged': merged}
+
+
+# ---------------------------------------------------------------------------
+# FIN-D-B3a (P4): the same reads for the Finance Residential page
+# ---------------------------------------------------------------------------
+# The Residential page shows each site's last movement (date and who) by this list's own
+# rules, so the two pages never disagree about when a milestone last moved. These are thin
+# public names over the private functions. finance_head_items() above keeps calling the
+# private ones directly, so the Head page's list cannot change through them.
+
+def milestone_rows(receipts_on=False):
+    """Query 1 (_milestone_rows) for another page: every live Residential milestone,
+    light, with the R8 trigger state and the movement times. A queryset of dicts."""
+    return _milestone_rows(receipts_on)
+
+
+def milestone_items(rows, receipts_on=False):
+    """_milestone_items for another page: one Item per milestone this list counts, with
+    its movement. A Pending milestone on a Draft or Cancelled site has none (H26). No
+    query."""
+    return _milestone_items(rows, receipts_on)
+
+
+def load_history(shown, receipts_on=False, viewer=None, today=None):
+    """_load_history for another page: queries 4-7 (8 with the switch on) for the Items
+    in `shown`, setting each one's history, last_date and last_who. Returns the number
+    of duplicate lines merged away. `today` is the IST date (H22); pass it."""
+    return _load_history(shown, receipts_on, viewer, today)

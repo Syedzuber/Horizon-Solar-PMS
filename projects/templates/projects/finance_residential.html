@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Residential sites — SolarPMS{% endblock %}
+
+{% block extra_head %}
+{% comment %}FIN-D-B3a. Finance work's stack: Bootstrap 5.3.3 from base.html, page-scoped CSS
+   under .sd, Alpine 3.14.8 for a row's open/closed state only, Lucide pinned to 0.460.0.
+   No fetch, no XHR, no hover-only content: tiles and chips are links, the search is a GET
+   form, every action a link to an existing screen. Nothing here posts.
+   CSS load order as finance_work.html and the Finance Head page: sd_base, this page's
+   inline rules, sd_queue (the 760 px rules in sd_queue must win over the inline ones).
+   The inline block repeats finance_work.html's 8 differing rules (.head, .meta, .ctrl,
+   search width, .seg, .seg a, .pill, .kv) and adds this page's milestone cards. Phone
+   first: one card per line under 760 px, three across above it.{% endcomment %}
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+<link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
+<style>
+  .sd .head { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
+  .sd .meta { font-size: 12px; color: var(--sd-muted); display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sd .ctrl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-width: 0; margin-bottom: 18px; }
+  .sd .ctrl input[type=search] { width: 260px; }
+  .sd .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--sd-line); border-radius: 8px; overflow: hidden; background: var(--sd-surface); }
+  .sd .seg a { padding: 6px 11px; color: var(--sd-muted); text-decoration: none; font-size: .875rem; white-space: nowrap; }
+  .sd .pill { font-size: 11.5px; padding: 2px 7px; border-radius: 99px; white-space: nowrap; font-weight: 500; display: inline-block; }
+  .sd .kv { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px 10px; font-size: 12.5px; margin: 0; max-width: 540px; }
+  .sd .crumb a { color: inherit; }
+  .sd .rs-chips { margin-bottom: 10px; }
+  .sd .rs-chips .seg a { min-height: 40px; display: inline-flex; align-items: center; gap: 5px; }
+  .sd .rs-chips .seg .n { font-size: 11.5px; color: var(--sd-faint); }
+  .sd .rs-cards { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 10px; }
+  .sd .rs-card { border: 1px solid var(--sd-line); border-radius: 10px; padding: 10px; background: var(--sd-surface); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .sd .rs-card .top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .sd .rs-card .fact, .sd .rs-card .note { font-size: 12.5px; color: var(--sd-muted); overflow-wrap: anywhere; }
+  .sd .rs-card .wbtn { justify-content: center; min-height: 44px; margin-top: auto; }
+  .sd .rs-pager { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 12px; flex-wrap: wrap; }
+  @media (max-width: 760px) {
+    .sd .rs-cards { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+<link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
+{% endblock %}
+
+{% block content %}
+<div class="sd" id="finance-residential">
+  <div class="head">
+    <div>
+      <div class="eyebrow crumb">{% if dashboard_href %}<a href="{{ dashboard_href }}">Finance dashboard</a>{% else %}Finance{% endif %} › Residential</div>
+      <h1>Residential sites</h1>
+      <p class="sub" data-live-sites>{{ live_sites }} live site{{ live_sites|pluralize }}{% if drafts %} (+ {{ drafts }} Draft){% endif %} · client milestones M1–M3</p>
+    </div>
+    <div class="wbtns"><a class="wbtn" href="{{ back_href }}" data-back>{{ back_label }}</a></div>
+  </div>
+
+  {% comment %}Tiles (FIN-D-B3 answers 8, 9): counted over every site in scope, whatever the chip
+     or search; each opens its chip. The receipts tile carries the anchor a receipt action
+     returns to (#sec-to-confirm, answer 3); CEO, Admin and System Admin get its count only.{% endcomment %}
+  <div class="kpis" id="kpis">
+    {% for t in tiles %}
+      {% if t.href %}
+      <a class="kpi {{ t.tone }}" href="{{ t.href }}"{% if t.anchor %} id="{{ t.anchor }}"{% endif %} aria-pressed="{% if t.active %}true{% else %}false{% endif %}" data-tile="{{ t.key }}">
+        <span class="v num" data-value>{{ t.value }}</span><span class="l">{{ t.label }}</span><span class="d">{{ t.detail }}</span>
+      </a>
+      {% else %}
+      <div class="kpi {{ t.tone }}"{% if t.anchor %} id="{{ t.anchor }}"{% endif %} data-tile="{{ t.key }}">
+        <span class="v num" data-value>{{ t.value }}</span><span class="l">{{ t.label }}</span><span class="d">{{ t.detail }}</span>
+      </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+
+  <nav class="rs-chips" aria-label="Filter sites">
+    <div class="seg">
+      {% for c in chips %}<a href="{{ c.href }}" aria-current="{% if c.active %}true{% else %}false{% endif %}" data-chip="{{ c.key }}">{{ c.label }} <span class="n num">{{ c.count }}</span></a>{% endfor %}
+    </div>
+  </nav>
+
+  <form method="get" class="ctrl" role="search" aria-label="Search Residential sites">
+    <input type="search" name="q" value="{{ params.q }}" class="form-control form-control-sm"
+           placeholder="Search site code, customer, city, BD" aria-label="Search Residential sites" maxlength="100">
+    {% if params.chip != 'needs' %}<input type="hidden" name="chip" value="{{ params.chip }}">{% endif %}
+    <button type="submit" class="btn btn-sm btn-brand">Search</button>
+    {% if clear_search_href %}<a href="{{ clear_search_href }}" class="btn btn-sm btn-outline-secondary" data-clear-search>Clear search</a>{% endif %}
+  </form>
+
+  <section class="qsec" id="sites" aria-labelledby="h-sites">
+    <div class="qhead">
+      <h2 id="h-sites">Sites <span class="qn num{% if not count %} z{% endif %}" data-count>{{ count }}</span></h2>
+      <span class="meta">Oldest due first; sites with nothing due after, latest movement first. Tap a site for M1–M3.</span>
+    </div>
+    <div class="qcols" style="--cols: minmax(0,1.3fr) minmax(0,1.1fr) minmax(0,1.1fr) minmax(0,1fr) minmax(0,1fr);" aria-hidden="true">
+      <div>Site</div><div>Status</div><div>kW · city · BD</div><div>Money</div><div>Last movement</div>
+    </div>
+    <div class="qlist" id="site-rows">
+      {% for r in rows %}
+      <div class="qitem{% if r.tone == 'crit' %} crit{% elif r.tone == 'warn' %} warn{% endif %}" x-data="{ open: false }" data-site="{{ r.project.project_id }}" data-state="{{ r.state }}">
+        <button type="button" class="qrow" style="--cols: minmax(0,1.3fr) minmax(0,1.1fr) minmax(0,1.1fr) minmax(0,1fr) minmax(0,1fr);"
+                @click="open = !open" :aria-expanded="open ? 'true' : 'false'" aria-expanded="false" aria-controls="site-{{ r.project.pk }}">
+          <span><span class="code">{{ r.code }}</span><span class="meta">{{ r.project.customer_name }}</span></span>
+          <span><span class="pill {{ r.tone }}" data-pill>{{ r.state_label }}</span>{% if r.site_pill %} <span class="pill mut" data-site-pill>{{ r.site_pill }}</span>{% endif %}</span>
+          <span><span class="meta">{% if r.project.dc_capacity_kw %}{{ r.project.dc_capacity_kw|floatformat:"-2" }} kW{% else %}kW not set{% endif %} · {{ r.project.city|default:"no city" }}</span><span class="meta{% if r.no_bd %} na{% endif %}" data-bd>{{ r.bd_text }}</span></span>
+          <span>{% if r.contract_shown %}<span class="meta" data-contract>Contract {% if r.contract %}<span class="amt">{{ r.contract }}</span>{% else %}not set{% endif %}</span>{% endif %}<span class="meta" data-received>Received <span class="amt">{{ r.received_text }}</span></span></span>
+          <span>{% if r.last_date %}{{ r.last_date|date:"j M Y" }}{% else %}—{% endif %}{% if r.last_who %}<span class="meta" data-last-who>{{ r.last_who }}</span>{% endif %}</span>
+          <i data-lucide="chevron-down" class="chev" aria-hidden="true"></i>
+        </button>
+        <div class="qdet" id="site-{{ r.project.pk }}" x-show="open" x-cloak>
+          <div class="rs-cards">
+            {% for c in r.cards %}
+            {% if c %}
+            <div class="rs-card" data-card="{{ c.name }}">
+              <div class="top"><b>{{ c.name }}</b><span class="pill {{ c.tone }}" data-card-pill>{{ c.pill }}</span></div>
+              <div>{% if c.amount %}<span class="amt" data-card-amount>{{ c.amount }}</span> <span class="meta" style="display:inline">{{ c.amount_label }}</span>{% else %}<span class="na" data-card-amount>amount not set</span>{% endif %}</div>
+              {% if c.fallback %}<span class="meta" data-fallback>{{ c.fallback }}</span>{% endif %}
+              <span class="fact" data-fact>{{ c.fact }}</span>
+              {% if c.receipt_text %}<span class="fact" data-receipt-text>{{ c.receipt_text }}</span>{% endif %}
+              {% if c.note %}<span class="note" data-note>{{ c.note }}</span>{% endif %}
+              {% if c.button %}<a class="wbtn pri" href="{{ c.href }}" data-action="{{ c.target }}">{{ c.button }}</a>{% endif %}
+              {% if c.link %}<a class="wbtn" href="{{ c.link_href }}" data-receipt-link>{{ c.link }}</a>{% endif %}
+            </div>
+            {% else %}
+            <div class="rs-card" data-card-missing>
+              <div class="top"><b>M{{ forloop.counter }}</b><span class="pill mut">Not created</span></div>
+            </div>
+            {% endif %}
+            {% endfor %}
+          </div>
+          <div class="wbtns">
+            <a class="wbtn" href="{{ r.open_href }}" data-open-site>Open site page</a>
+            <a class="wbtn" href="{{ r.activity_href }}" data-activity>Activity</a>
+          </div>
+        </div>
+      </div>
+      {% empty %}
+      <div class="qempty" data-empty>{% if params.q %}No site matches this search.{% else %}No site under this filter.{% endif %}</div>
+      {% endfor %}
+    </div>
+    {% if pages > 1 %}
+    <nav class="rs-pager" aria-label="Site pages">
+      {% if prev_href %}<a class="wbtn" href="{{ prev_href }}" rel="prev" data-prev>← Previous</a>{% else %}<span></span>{% endif %}
+      <span class="meta" data-page>Page {{ page }} of {{ pages }}</span>
+      {% if next_href %}<a class="wbtn" href="{{ next_href }}" rel="next" data-next>Next →</a>{% else %}<span></span>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+</div>
+<script>
+  // Draw the Lucide icons once; Alpine only toggles visibility, so nothing is re-rendered.
+  if (window.lucide && typeof window.lucide.createIcons === 'function') { window.lucide.createIcons(); }
+</script>
+{% endblock %}

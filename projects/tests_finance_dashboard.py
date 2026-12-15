@@ -410,9 +410,10 @@ class TypeCardTests(DashboardFixture):
         self.assertEqual((capex['button'], capex['href']),
                          ('Open CAPEX payments', reverse('payment_queue') + '?tab=CAPEX'))
 
-    def test_the_residential_button_is_the_interim_target(self):
+    def test_the_residential_button_opens_the_residential_page(self):
+        # FIN-D-B3a replaced the interim target (Finance work, focus=milestones).
         self.assertEqual(self.type_cards()['residential']['href'],
-                         f'{FINANCE_WORK}?focus=milestones')
+                         reverse('finance_residential'))
 
 
 # ---------------------------------------------------------------------------
@@ -449,7 +450,7 @@ class LinkTests(DashboardFixture):
         with ON:
             links = self.links(self.finance)
         self.assertEqual(list(links), [
-            'Finance work', 'Receipts to confirm', 'EPC entry',
+            'Finance work', 'Residential sites', 'Receipts to confirm', 'EPC entry',
             'Payments queue · Residential', 'Payments queue · RESCO', 'Purchases (PO/PI)',
             'Goods received', 'Site Dashboard', 'Tenders Gantt'])
         self.assertEqual(links['Receipts to confirm'], f'{FINANCE_WORK}?focus=to_confirm')

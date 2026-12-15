@@ -54,7 +54,8 @@ from .decorators import _forbidden, login_required
 from .models import PaymentRequest
 from .permissions import (dashboard_live_sites, user_can_enter_epc_profit,
                           user_can_view_epc_profit, user_can_view_finance_dashboard,
-                          user_can_view_finance_head_page, user_can_view_finance_work,
+                          user_can_view_finance_head_page,
+                          user_can_view_finance_type_pages, user_can_view_finance_work,
                           user_can_view_goods_received, user_can_view_payment_queue,
                           user_can_view_purchases_workspace, user_can_view_site_dashboard,
                           user_has_dc_read_role, user_is_finance_head,
@@ -166,6 +167,10 @@ def _other_links(user, figures, client_receipts_shown):
 
     if user_can_view_finance_work(user):
         money_in.append(_link('Finance work', reverse('finance_work'), 'every list in one page'))
+    # FIN-D-B3a: the Residential page, for whoever it admits (its own helper).
+    if user_can_view_finance_type_pages(user):
+        money_in.append(_link('Residential sites', reverse('finance_residential'),
+                              'M1–M3 per site'))
     # The receipt sections exist only with the switch on and for active Finance
     # (FIN-M-B5-4a ruling 4); Finance work drops the focus for anyone else.
     if client_receipts_shown:
@@ -329,8 +334,9 @@ def finance_dashboard(request):
                      ('To collect', rupees(due_sum)),
                      ('No BD set', no_bd)],
          'money_note': '', 'note': '',
-         # FIN-D-B3/B4 replaces this target
-         'button': 'Open Residential', 'href': _finance_work(focus='milestones')},
+         # FIN-D-B3a: the Residential page. Everyone this page admits (active Finance)
+         # is admitted there too (user_can_view_finance_type_pages), so no 403 behind it.
+         'button': 'Open Residential', 'href': reverse('finance_residential')},
         {'key': 'resco', 'name': 'RESCO', 'big': sites['resco'],
          'big_label': 'sites in execution',
          'aside': f'across {sites["resco_tenders"]} tender{"s" if sites["resco_tenders"] != 1 else ""}',

@@ -4510,6 +4510,31 @@ def user_can_view_finance_dashboard(user):
     return profile is not None and profile.role in FINANCE_DASHBOARD_ROLES
 
 
+# FIN-D-B3a — who may open the Finance project-type pages: the Residential page
+# (/finance/residential/) now, the RESCO and CAPEX pages of FIN-D-B4 later (O3). Finance
+# works from them; CEO, Admin and System Admin read them, as they read Finance work and the
+# Finance Head page. Its own set, not FINANCE_WORK_ROLES, so the type pages can be narrowed
+# or widened without moving who reads Finance work.
+FINANCE_TYPE_PAGE_ROLES = frozenset({'Finance', 'CEO', 'Admin', 'System Admin'})
+
+
+def user_can_view_finance_type_pages(user):
+    """Return True if `user` may open a Finance project-type page (FIN-D-B3a, O3).
+
+    Allowed: an authenticated user whose login (User.is_active) and profile
+    (UserProfile.is_active) are both active, with role Finance (the Finance Head
+    included), CEO, Admin or System Admin (FINANCE_TYPE_PAGE_ROLES). The page lists client
+    milestone money and contract values across every Residential site, which is portfolio
+    money (AF-1). Blocked: PM, Project Coordinator, SCM, BD, Site Engineer and Design, who
+    do not read portfolio money; anyone without a profile; anyone deactivated on either
+    model (a deactivated profile keeps a working login, so the flag is asked here). The
+    page's buttons open existing forms, which keep their own gates. Not project-scoped, so
+    it costs no query.
+    """
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in FINANCE_TYPE_PAGE_ROLES
+
+
 def user_can_mark_paid(user, payment_request):
     """Return True if `user` may record `payment_request` as PAID.
 

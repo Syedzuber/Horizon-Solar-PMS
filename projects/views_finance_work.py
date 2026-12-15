@@ -184,6 +184,11 @@ SEARCH_MAX = 100
 #: this page. A fixed name, never a URL: the redirect target is always this page.
 RETURN_FINANCE_WORK = 'finance_work'
 
+#: FIN-D-B3a: the second value, which sends the same saves back to the Residential page
+#: (views_finance_residential) instead. Also a fixed name, never a URL. Defined here,
+#: beside the first, because finance_work_return below is where every save path reads it.
+RETURN_FINANCE_RESIDENTIAL = 'finance_residential'
+
 #: FIN-M-RT: `rq` is cut to this many characters before it is parsed. Enough for the
 #: longest real value (a 100-character search of 3-byte characters, percent-encoded, is
 #: 900, plus focus and ptype), and short enough that it can never hold the 1000 fields
@@ -875,7 +880,18 @@ def finance_work_return(data, user):
     else would be sent to a 403, so they keep today's behaviour). rq is re-parsed and
     passed through _clean_params, so only q, focus, ptype and kind (FIN-D-B0b) survive,
     each checked as the page checks it; any other key in rq is dropped. Costs no query.
+
+    FIN-D-B3a: `return` = RETURN_FINANCE_RESIDENTIAL is handed to the Residential page's
+    own reader (views_finance_residential.residential_return), which applies that page's
+    gate (user_can_view_finance_type_pages) and cleaning (chip, q, page). Every save path
+    already calls this function, so each one honours the second value without a change of
+    its own; only where it redirects differs (finance_work_url).
     """
+    if data.get('return') == RETURN_FINANCE_RESIDENTIAL:
+        # Lazy import: views_finance_residential imports this module at its top, so
+        # importing it here at module level would be circular.
+        from .views_finance_residential import residential_return
+        return residential_return(data, user)
     if data.get('return') != RETURN_FINANCE_WORK:
         return None
     if not user_can_view_finance_work(user):
@@ -884,7 +900,12 @@ def finance_work_return(data, user):
 
 
 def finance_work_url(marker):
-    """This page's URL with the filters a cleaned `marker` carries."""
+    """This page's URL with the filters a cleaned `marker` carries. FIN-D-B3a: a
+    Residential marker gives the Residential page's URL with its filters instead."""
+    if marker['return'] == RETURN_FINANCE_RESIDENTIAL:
+        # Lazy import: see finance_work_return (circular at module level).
+        from .views_finance_residential import residential_url
+        return residential_url(marker)
     return reverse('finance_work') + (f'?{marker["rq"]}' if marker['rq'] else '')
 
 
