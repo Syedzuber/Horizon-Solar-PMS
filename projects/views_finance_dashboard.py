@@ -26,6 +26,19 @@ QUERIES, fixed whatever the number of sites, milestones, payments or receipts: t
 finance_work_figures (milestones 1, payment counts 3, CAPEX tab 1, goods receipts 2, client
 receipts 1 with the switch on and Finance only), plus the site figures (1 aggregate) and
 the "No BD set" count (1). tests_finance_dashboard pins the total.
+
+FIN-D-B2 — THE FINANCE HEAD'S MONEY BLOCK (D3, D13, D14, D17). For the Finance Head only,
+the page also draws the Finance Head page's own blocks from the same source,
+views_finance_head.finance_head_blocks(), and the same templates
+(templates/projects/includes/): between Do now and Projects by type, "Money in and out"
+(the period line, the period switch, the 7 tiles, Incoming and Outgoing with ageing, the
+8-week chart); below Projects by type, Net by project type, Who recorded what and the
+trust checks; "Everything else" stays last. No "Every item" list (D13): a check count
+opens the Finance Head page's list, at this page's period (D14 as refined 15 Dec).
+?period=month|30d|fy switches only that block (bad or missing -> month); the cards are
+"now" and never read it. Queries for the Head: + finance_head_blocks() (11 off / 14 on),
+and with the switch on the "No BD set" figure is the trust check's own count instead of
+its own query (-1). Plain Finance never runs any of it (14 off / 15 on, unchanged).
 """
 from decimal import Decimal
 from urllib.parse import urlencode
@@ -44,9 +57,13 @@ from .permissions import (dashboard_live_sites, user_can_enter_epc_profit,
                           user_can_view_finance_head_page, user_can_view_finance_work,
                           user_can_view_goods_received, user_can_view_payment_queue,
                           user_can_view_purchases_workspace, user_can_view_site_dashboard,
-                          user_has_dc_read_role, user_is_receipt_finance)
+                          user_has_dc_read_role, user_is_finance_head,
+                          user_is_receipt_finance)
 from .receipts import receipts_live
 from .site_bd import sites_without_bd
+# views_finance_head imports views_finance_work and views at module level, never this
+# module, so this import is not circular.
+from .views_finance_head import finance_head_blocks
 from .views_finance_work import (INVOICE_OLD_DAYS, PAYMENT_TYPES, RECEIPT_DAYS,
                                  TYPE_LABELS, finance_work_figures, rupees)
 
@@ -57,6 +74,13 @@ NO_PAYMENTS_TEXT = 'No payment requests in PMS yet.'
 #: The fixed lines on the RESCO and CAPEX cards (D2): PMS does not hold that money yet.
 RESCO_BILLING_TEXT = 'Client billing for tenders is not in PMS yet.'
 CAPEX_MONEY_TEXT = 'CAPEX money is not tracked in PMS yet.'
+
+#: FIN-D-B2 (Zuber, 15 Dec): card 1's context line at 0.
+NOTHING_TO_CONFIRM_TEXT = 'Nothing to confirm'
+#: FIN-D-B2: card 4's context line, and the RESCO card's "Approved, to pay", when payment
+#: requests are in scope but none (of that type) is approved — never "₹0" / "0 · ₹0".
+#: With no request in scope at all, H21's NO_PAYMENTS_TEXT still applies.
+NOTHING_APPROVED_TEXT = 'Nothing approved to pay'
 
 #: Card 6's context line when nothing received in the window was damaged.
 RECEIPTS_PLAIN_TEXT = 'for vendor payment matching'
@@ -221,6 +245,8 @@ def finance_dashboard(request):
     amount_unset = sum(1 for r in advances if r.milestone.amount is None)
     if amount_unset:
         advance_context.append(f'amount not set on {amount_unset}')
+    if not advances:
+        advance_context = [NOTHING_TO_CONFIRM_TEXT]
 
     # Card 5: Finance work's invoiced tile, the same sums (FIN-D-B0a, D12).
     due_sum = sum((r.due_value for r in figures.invoiced if r.due_value is not None),
@@ -238,7 +264,9 @@ def finance_dashboard(request):
     # H21 (answer 5): any request in the Head page's scope, any status — read off the
     # counts already fetched, so no query.
     has_payment_data = any(t.count for per_type in counts.values() for t in per_type.values())
-    if has_payment_data:
+    if has_payment_data and not to_pay_n:
+        pay_context = NOTHING_APPROVED_TEXT
+    elif has_payment_data:
         pay_context = ' · '.join(
             [rupees(to_pay_sum)] + [f'{TYPE_LABELS[value]} {to_pay[value].count}'
                                     for value, _ in PAYMENT_TYPES if to_pay[value].count])
@@ -274,8 +302,24 @@ def finance_dashboard(request):
               'Check receipts', _finance_work(focus='receipts'), ''),
     ]
 
+    # FIN-D-B2: the Finance Head's money block. user_is_finance_head (permissions.py) admits
+    # only an active Finance user holding the Head flag: the blocks show company-wide money
+    # in and out, which the Finance Head page shows only to the Head (and CEO / Admin /
+    # System Admin, who do not open this page). Plain Finance gets none of it, and none of
+    # its queries run.
+    head = None
+    if user_is_finance_head(user):
+        # The raw ?period= value: finance_head_blocks() cleans it (bad or missing -> month).
+        head = finance_head_blocks(user, request.GET.get('period', ''), receipts_on)
+
     sites = _site_figures()
-    no_bd = sites_without_bd().count()
+    # "No BD set" (D8, FIN-D-B2 answer 8): site_bd.sites_without_bd(), the trust check's own
+    # definition. For the Head with the switch on, the trust check on this same page has
+    # already listed those sites, so its count is reused: no second query, and the card and
+    # the check can never show two numbers.
+    no_bd_check = (next((c for c in head.checks['checks'] if c['key'] == 'no_bd'), None)
+                   if head else None)
+    no_bd = no_bd_check['count'] if no_bd_check else sites_without_bd().count()
     opex_to_pay, opex_awaiting = counts['OPEX'][approved], counts['OPEX'][awaiting]
     type_cards = [
         {'key': 'residential', 'name': 'Residential', 'big': sites['residential'],
@@ -294,7 +338,8 @@ def finance_dashboard(request):
          # Queue tabs still count test-site payments (FIN-D follow-up: scope the payments
          # queue), so the RESCO tab can show more than these.
          'figures': ([('Approved, to pay',
-                       f'{opex_to_pay.count} · {rupees(opex_to_pay.amount)}'),
+                       f'{opex_to_pay.count} · {rupees(opex_to_pay.amount)}'
+                       if opex_to_pay.count else NOTHING_APPROVED_TEXT),
                       ('Awaiting approval',
                        f'{opex_awaiting.count} · {rupees(opex_awaiting.requested)}')]
                      if has_payment_data else []),
@@ -311,10 +356,19 @@ def finance_dashboard(request):
          'href': _queue(tab='CAPEX') if figures.capex_shown else ''},
     ]
 
-    return render(request, 'projects/finance_dashboard.html', {
+    context = {
         'today': today,
         'cards': cards,
         'type_cards': type_cards,
         'groups': _other_links(user, figures, client_receipts_shown),
         'site_dashboard_shown': user_can_view_site_dashboard(user),
-    })
+        'head_block': head is not None,
+    }
+    if head:
+        # The blocks read the Finance Head page's own context keys. Its `cards` (Net by
+        # project type) would hide this page's Do now `cards`, so they ride as `net_cards`
+        # and the template hands them to the include as `cards`.
+        context.update({k: v for k, v in head.context.items() if k != 'cards'})
+        context['net_cards'] = head.context['cards']
+        context['finance_head_url'] = reverse('finance_head')
+    return render(request, 'projects/finance_dashboard.html', context)

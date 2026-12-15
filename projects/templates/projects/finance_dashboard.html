@@ -11,7 +11,13 @@
    CSS load order as finance_work.html (pre-flight P8): sd_base, this page's inline rules,
    sd_queue. Everything new (the card grids, the card tones, the 44 px rows) stays inline
    here; nothing is added to the shared files. Phone first: 2 Do now cards per row and 1
-   type card per row under 760 px, 3 across above it.{% endcomment %}
+   type card per row under 760 px, 3 across above it.
+   FIN-D-B2: for the Finance Head only (head_block), the Finance Head page's blocks are drawn
+   from its own includes, so this page also loads that page's inline rules (fh_styles,
+   after this page's own rules and before sd_queue: the required order) and Alpine 3.14.8,
+   the pinned version finance_head.html loads, for the chart's picked week only. Plain
+   Finance gets neither, and its page is as before.{% endcomment %}
+{% if head_block %}<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>{% endif %}
 <link rel="stylesheet" href="{% static 'projects/css/sd_base.css' %}?v=20261116">
 <style>
   .sd .head { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
@@ -51,6 +57,11 @@
   .sd .fd-row .lbl { font-weight: 500; overflow-wrap: anywhere; }
   .sd .fd-row .hint { font-size: 12px; color: var(--sd-faint); text-align: right; flex-shrink: 0; max-width: 45%; }
   .sd .fd-row:hover { background: var(--sd-surface-2); }
+  /* FIN-D-B2: the money block's period line sits above the period switch. */
+  .sd #money > .sub { margin: 0 0 10px; }
+  /* Net sits between the type cards and Who recorded what; on the Finance Head page the
+     wrapper's padding spaces it, here this rule does. */
+  .sd #net { margin: 22px 0; }
   .sd .fd-groups { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   @media (max-width: 760px) {
     .sd .fd-grid.do { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -59,6 +70,7 @@
     .sd .fd-card .v { font-size: 1.7rem; }
   }
 </style>
+{% if head_block %}{% include "projects/includes/fh_styles.html" %}{% endif %}
 <link rel="stylesheet" href="{% static 'projects/css/sd_queue.css' %}?v=20261116">
 {% endblock %}
 
@@ -91,6 +103,17 @@
     </div>
   </section>
 
+  {% if head_block %}
+  {% comment %}FIN-D-B2 (D3, answer 4): the Finance Head page's money block, with the period
+     it covers stated above the switch. The switch reloads this page (?period=) and
+     changes only this block and the Net / Who sections below.{% endcomment %}
+  <section id="money" aria-labelledby="h-money">
+    <h2 class="fd" id="h-money">Money in and out</h2>
+    <p class="sub" data-period-line>{{ period_label }}: {{ recorded_label }}</p>
+    {% include "projects/includes/fh_money.html" %}
+  </section>
+  {% endif %}
+
   <section aria-labelledby="h-types">
     <h2 class="fd" id="h-types">Projects by type</h2>
     <div class="fd-grid types">
@@ -110,6 +133,17 @@
       {% endfor %}
     </div>
   </section>
+
+  {% if head_block %}
+  {% comment %}FIN-D-B2 (D3): below Projects by type, Net by project type (still below the
+     fold, H9), then Who recorded what and the trust checks. The wrapper's id scopes the
+     fht rules; it has no .sd class, so the page does not get a second bottom padding.
+     check_page sends each check count to the Finance Head page's list (D13, D14).{% endcomment %}
+  {% include "projects/includes/fh_net.html" with cards=net_cards %}
+  <div id="finance-head-trust">
+  {% include "projects/includes/fht.html" with check_page=finance_head_url %}
+  </div>
+  {% endif %}
 
   <section aria-labelledby="h-else">
     <h2 class="fd" id="h-else">Everything else</h2>

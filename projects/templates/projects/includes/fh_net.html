@@ -1,0 +1,21 @@
+{% comment %}FIN-D-B2 — Net by project type, from finance_head_blocks()' `cards`. The Finance
+   dashboard passes them with `cards=net_cards`, because its own `cards` are the Do now
+   cards. No trailing newline (byte-for-byte guard).{% endcomment %}{% comment %}Net by project type (H9), below the chart. None in the data reads as words,
+     never 0 (H8); the Residential net appears only once money out exists (H37).{% endcomment %}
+  <section id="net" aria-labelledby="h-net">
+    <div class="qhead"><h2 id="h-net">Net by project type · {{ recorded_label }}</h2></div>
+    <div class="cards">
+      {% for c in cards %}
+      <div class="card-t" data-card="{{ c.key }}">
+        <h3>{{ c.label }}</h3>
+        <dl class="kv">
+          <dt>Received</dt><dd{% if c.in == 'Not in PMS yet' %} class="words"{% endif %} data-in>{{ c.in }}</dd>
+          <dt>Paid</dt><dd>{{ c.out }}</dd>
+          <dt class="netrow">Net</dt><dd class="netrow{% if not c.net_is_figure %} words{% endif %}{% if c.net_negative %} neg{% endif %}"{% if c.net_is_figure %} data-net{% endif %}>{{ c.net }}</dd>
+          <dt>To collect (due + invoiced)</dt><dd{% if not c.collect_note and c.collect == 'Not in PMS yet' %} class="words"{% endif %}>{{ c.collect }}{% if c.collect_note %}<span class="meta unset">{{ c.collect_note }}</span>{% endif %}</dd>
+          <dt>To pay · awaiting</dt><dd>{{ c.pay }}</dd>
+        </dl>
+      </div>
+      {% endfor %}
+    </div>
+  </section>

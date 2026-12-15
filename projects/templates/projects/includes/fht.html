@@ -1,0 +1,54 @@
+{% comment %}FIN-D-B2 — "Who recorded what" and "Can these numbers be trusted?" (FIN-H-B5),
+   with their id-scoped rules: the including page wraps them in an element with
+   id="finance-head-trust". `check_page` (include parameter): empty on the Finance Head page,
+   where a check count opens the list further down (?period=…&check=…#items); the
+   dashboard passes the Finance Head page's URL, because the list is not on the dashboard
+   (D13, D14 as refined 15 Dec: the dashboard's period is kept). No trailing newline
+   (byte-for-byte guard).{% endcomment %}<style>
+  #finance-head-trust .fht-box { background: var(--sd-surface); border: 1px solid var(--sd-line); border-radius: 12px; padding: 14px 16px; margin-bottom: 22px; min-width: 0; }
+  #finance-head-trust .fht-box h2 { margin-bottom: 4px; }
+  #finance-head-trust .fht-scroll { overflow-x: auto; max-width: 100%; margin-top: 8px; }
+  #finance-head-trust .fht-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 13px; }
+  #finance-head-trust .fht-table th, #finance-head-trust .fht-table td { padding: 7px 8px; border-bottom: 1px solid var(--sd-line); text-align: left; vertical-align: top; }
+  #finance-head-trust .fht-table thead th { font-size: 12px; color: var(--sd-muted); font-weight: 600; white-space: nowrap; }
+  #finance-head-trust .fht-table tbody th { font-weight: 500; }
+  #finance-head-trust .fht-table tbody tr:last-child th, #finance-head-trust .fht-table tbody tr:last-child td { border-bottom: 0; }
+  #finance-head-trust .fht-checks { list-style: none; margin: 8px 0 0; padding: 0; }
+  #finance-head-trust .fht-checks li { display: grid; grid-template-columns: 52px minmax(0,1fr); gap: 2px 12px; padding: 9px 0; border-bottom: 1px solid var(--sd-line); align-items: start; }
+  #finance-head-trust .fht-checks li:last-child { border-bottom: 0; }
+  #finance-head-trust .fht-n { font-size: 1.15rem; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; line-height: 1.3; }
+  #finance-head-trust a.fht-n { color: var(--sd-crit); }
+  #finance-head-trust .fht-checks li.zero, #finance-head-trust .fht-checks li.zero .fht-n { color: var(--sd-faint); }
+  #finance-head-trust .fht-checks .lbl { font-weight: 500; font-size: 13.5px; display: block; }
+  #finance-head-trust .fht-checks .meta { overflow-wrap: anywhere; }
+</style>
+<section class="fht-box" id="who" aria-labelledby="h-who">
+  <h2 id="h-who">Who recorded what · {{ recorded_label }}</h2>
+  <p class="meta">Each person's own entries in the period, alphabetical. Workload, not a ranking.</p>
+  {% if not who.has_payment_data %}<p class="meta" data-who-no-payments>{{ no_payments }}</p>{% endif %}
+  <div class="fht-scroll" role="region" aria-labelledby="h-who" tabindex="0">
+    <table class="fht-table">
+      <thead><tr><th scope="col">Person</th>{% if receipts_on %}<th scope="col">Receipts recorded</th><th scope="col">Receipts confirmed</th>{% else %}<th scope="col">Money received</th>{% endif %}<th scope="col">Invoices raised</th><th scope="col">Approvals</th><th scope="col">Paid out</th></tr></thead>
+      <tbody>
+        {% for r in who.rows %}<tr data-who="{{ r.key }}">
+          <th scope="row">{{ r.name }}{% if r.head %} <span class="pill info" data-head>Head</span>{% endif %}<span class="meta" data-role>{{ r.role }}</span></th>
+          <td{% if r.unset %} data-unset{% endif %}>{{ r.money }}</td>{% if receipts_on %}<td data-confirmed>{{ r.confirmed }}</td>{% endif %}<td>{{ r.invoices }}</td><td>{{ r.approvals }}</td><td>{{ r.paid }}</td>
+        </tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="fixed">{{ who.footnote }}</p>
+</section>
+
+<section class="fht-box" id="trust" aria-labelledby="h-trust">
+  <h2 id="h-trust">Can these numbers be trusted?</h2>
+  <p class="meta">All time, every site the page counts. {% if check_page %}A count opens its items on the Finance Head page.{% else %}A count opens its items in the list below.{% endif %}</p>
+  <ul class="fht-checks">
+    {% for c in trust %}
+    <li data-check="{{ c.key }}"{% if not c.count %} class="zero"{% endif %}>
+      {% if c.href %}<a class="fht-n" href="{{ check_page }}{{ c.href }}" data-check-link aria-label="{{ c.count }}: {{ c.label }} — show these items">{{ c.count }}</a>{% elif c.sites %}<span class="fht-n" data-check-count>{{ c.count }}</span>{% else %}<span class="fht-n" data-check-zero>0</span>{% endif %}
+      <span><span class="lbl">{{ c.label }}</span><span class="meta">{{ c.why }}</span>{% if c.extra %}<span class="meta" data-check-extra>{{ c.extra }}</span>{% endif %}{% if c.sites %}<details class="meta" data-check-sites><summary>Show the {{ c.count }} site{{ c.count|pluralize }}</summary><ul>{% for site in c.sites %}<li data-site="{{ site.pk }}"><a href="{{ site.href }}">{{ site.code }}</a>{% if site.name %} · {{ site.name }}{% endif %} · {{ site.status }} — {{ site.reason }}</li>{% endfor %}</ul></details>{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>

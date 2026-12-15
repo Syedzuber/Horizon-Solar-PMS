@@ -542,8 +542,10 @@ class QueryCountTests(DashboardFixture):
         return len(ctx.captured_queries)
 
     def measure(self, result, sites, payments):
+        # FIN-D-B2 (answer 6): plain Finance only. The Finance Head now also gets the
+        # Finance Head page's blocks, a fixed number more; tests_fin_d_b2 pins those.
         for on, setting in ((True, ON), (False, OFF)):
-            for who, profile in (('finance', self.finance), ('head', self.head)):
+            for who, profile in (('finance', self.finance),):
                 with setting:
                     result[(who, on, sites, payments)] = self.count(profile)
 
@@ -570,3 +572,5 @@ class QueryCountTests(DashboardFixture):
         off_n = result[('finance', False, 3, 0)]
         # Switch on costs exactly the one client-receipt read.
         self.assertEqual(on_n - off_n, 1)
+        # FIN-D-B2: pinned, so the Head's block can never add a query for plain Finance.
+        self.assertEqual((off_n, on_n), (14, 15))

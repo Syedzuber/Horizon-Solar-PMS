@@ -64,7 +64,14 @@ the three data calls. Off: the page is exactly as before (23 queries). On (27 qu
     * "Who recorded what" shows Receipts recorded and Receipts confirmed (K11, ruling Q7);
     * the list shows money labels, owed amounts, receipt history and, for a viewer the
       receipt page admits, receipt links (K10, ruling Q5).
+
+FIN-D-B2 — every block above the item list is built by finance_head_blocks(), public so
+the Finance dashboard draws the Finance Head the same figures from the same code; this
+view adds only the item list and the EPC link. The blocks' markup lives in
+templates/projects/includes/ (fh_styles, fh_money, fh_net, fht), and this page renders
+byte-for-byte as before.
 """
+from collections import namedtuple
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlencode
 
@@ -489,6 +496,82 @@ def _period(request):
     return value if value in PERIODS else DEFAULT_PERIOD
 
 
+#: FIN-D-B2: what finance_head_blocks() returns. `context` is the template context of the
+#: page's blocks; `checks` is finance_head_checks()'s whole result (the item list's
+#: ?check= filter and the dashboard's "No BD set" count read it, so neither queries
+#: again); `can_open_approvals` is the approvals-list answer the item list reuses (R-B4-7).
+HeadBlocks = namedtuple('HeadBlocks', 'context checks can_open_approvals')
+
+
+def finance_head_blocks(user, period, receipts_on):
+    """FIN-D-B2 — the context of the Finance Head page's blocks (period switch, tiles,
+    Incoming / Outgoing with ageing, bills row, 8-week chart, Net by project type, Who
+    recorded what, the trust checks) for `period` and the receipts switch, as seen by
+    `user`. The ONE source of those figures: the Finance Head page and the Finance
+    dashboard's Head block both call it, so the two can never disagree.
+
+    `period` is cleaned here (anything outside finance_head.PERIODS -> month), so a
+    caller may pass the raw ?period= value. `receipts_on` is CLIENT_RECEIPTS_LIVE as the
+    caller read it ONCE for its whole request (FIN-M-B5-8).
+
+    Not an access check: the caller has already decided `user` may see these figures.
+    Queries: finance_head_summary (6 off / 7 on) + the approvals-list check (at most 1)
+    + finance_head_checks (4 off / 6 on), fixed whatever the data.
+    """
+    period = period if period in PERIODS else DEFAULT_PERIOD
+    s = finance_head_summary(period, receipts_on=receipts_on)
+    recorded_label = _range_label(s['period_start'], s['period_end'])
+
+    # The approvals list admits SCM, PM, CEO, Admin, System Admin and Design Head
+    # authority — not Finance — so the bills row is a link only for a viewer it admits
+    # (B3 answer 4); for the Finance Head it is plain text. May cost one query (the
+    # Design Head deputy check) for a role outside the list's roles; fixed, not per row.
+    # FIN-H-B4: asked ONCE and returned for the item list (R-B4-7), so the list's bill
+    # links follow the same rule as the bills row and cost no second check.
+    can_open_approvals = user_can_view_approval_list(user)
+    bills_href = None
+    if can_open_approvals:
+        bills_href = (f'{reverse("approval_list")}?'
+                      f'{urlencode({"kind": APPROVAL_KIND_CONTRACTOR_BILL, "status": APPROVAL_APPROVED})}')
+
+    # FIN-H-B5: trust checks (all-time) and who recorded what (the period). Worked out
+    # once, before the list, because the list's ?check= filter reads these results
+    # instead of querying again.
+    checks = finance_head_checks(period, receipts_on=receipts_on)
+
+    bills = s['bills_not_forwarded']
+    context = {
+        'period': period,
+        # Relative links: they switch the period on whichever page draws the block.
+        'periods': [{'value': v, 'label': PERIOD_LABELS[v], 'active': v == period,
+                     'href': f'?{urlencode({"period": v})}'} for v in PERIODS],
+        'period_label': PERIOD_LABELS[period],
+        'recorded_label': recorded_label,
+        'has_payment_data': s['has_payment_data'],
+        'no_payments': NO_PAYMENTS,
+        'receipts_on': receipts_on,
+        'tiles': _tiles(s, recorded_label, receipts_on),
+        'incoming': _incoming(s, recorded_label, receipts_on),
+        'receivables': _ageing(s['receivables_ageing']['buckets']),
+        'receivables_unset': _unset(s['invoiced']['null_amount_count']),
+        'outgoing': _outgoing(s, recorded_label),
+        'payables': _ageing(s['payables_ageing']['all']),
+        # H19 row. B3 follow-up answer 2: drawn whenever there is an unforwarded bill, even
+        # with no payment request in PMS — it comes from bill approvals, not payments, so
+        # H21's empty message must not hide it. With no bill and no payment it stays inside
+        # the empty message.
+        'bills': {'amount': rupees(bills['sum']), 'count': _plural(bills['count'], 'bill'),
+                  'n': bills['count'], 'href': bills_href},
+        'weeks': _weekly(s),
+        'cards': _net_cards(s),
+        'trust': _trust(checks['checks'], period),
+        'who': {'rows': _who_rows(checks['who']),
+                'has_payment_data': checks['who']['has_payment_data'],
+                'footnote': _who_footnote(checks['who'], receipts_on)},
+    }
+    return HeadBlocks(context, checks, can_open_approvals)
+
+
 @login_required
 @never_cache
 @require_safe
@@ -514,63 +597,22 @@ def finance_head(request):
     # FIN-M-B5-8: the switch, read once and handed to all three data calls, so the
     # figures, the checks and the list can never disagree about it mid-request.
     receipts_on = receipts_live()
-    s = finance_head_summary(period, receipts_on=receipts_on)
-    recorded_label = _range_label(s['period_start'], s['period_end'])
-
-    # The approvals list admits SCM, PM, CEO, Admin, System Admin and Design Head
-    # authority — not Finance — so the bills row is a link only for a viewer it admits
-    # (B3 answer 4); for the Finance Head it is plain text. May cost one query (the
-    # Design Head deputy check) for a role outside the list's roles; fixed, not per row.
-    # FIN-H-B4: asked ONCE and reused by the item list (R-B4-7), so the list's bill links
-    # follow the same rule as the bills row and cost no second check.
-    can_open_approvals = user_can_view_approval_list(request.user)
-    bills_href = None
-    if can_open_approvals:
-        bills_href = (f'{reverse("approval_list")}?'
-                      f'{urlencode({"kind": APPROVAL_KIND_CONTRACTOR_BILL, "status": APPROVAL_APPROVED})}')
-
-    # FIN-H-B5: trust checks (all-time) and who recorded what (the period). Worked out
-    # once, before the list, because the list's ?check= filter reads these results
-    # instead of querying again.
-    checks = finance_head_checks(period, receipts_on=receipts_on)
+    # FIN-D-B2: every block's figures come from finance_head_blocks(), the one source the
+    # Finance dashboard's Head block shares.
+    blocks = finance_head_blocks(request.user, period, receipts_on)
 
     # FIN-H-B4: the "Every item" list. Its GET parameters are cleaned (unknown values fall
     # back to defaults) and the period rides along so every list link keeps it.
     # FIN-M-B5-8: the viewer is passed only so a receipt link is drawn for someone the
     # receipt page admits (F5, ruling Q5).
     items = finance_head_items({**clean_item_params(request.GET), 'period': period},
-                               can_open_approvals, checks=check_filters(checks['checks']),
+                               blocks.can_open_approvals,
+                               checks=check_filters(blocks.checks['checks']),
                                receipts_on=receipts_on, viewer=request.user)
 
-    bills = s['bills_not_forwarded']
     return render(request, 'projects/finance_head.html', {
-        'period': period,
-        'periods': [{'value': v, 'label': PERIOD_LABELS[v], 'active': v == period,
-                     'href': f'?{urlencode({"period": v})}'} for v in PERIODS],
-        'period_label': PERIOD_LABELS[period],
-        'recorded_label': recorded_label,
-        'has_payment_data': s['has_payment_data'],
-        'no_payments': NO_PAYMENTS,
-        'receipts_on': receipts_on,
-        'tiles': _tiles(s, recorded_label, receipts_on),
-        'incoming': _incoming(s, recorded_label, receipts_on),
-        'receivables': _ageing(s['receivables_ageing']['buckets']),
-        'receivables_unset': _unset(s['invoiced']['null_amount_count']),
-        'outgoing': _outgoing(s, recorded_label),
-        'payables': _ageing(s['payables_ageing']['all']),
-        # H19 row. B3 follow-up answer 2: drawn whenever there is an unforwarded bill, even
-        # with no payment request in PMS — it comes from bill approvals, not payments, so
-        # H21's empty message must not hide it. With no bill and no payment it stays inside
-        # the empty message.
-        'bills': {'amount': rupees(bills['sum']), 'count': _plural(bills['count'], 'bill'),
-                  'n': bills['count'], 'href': bills_href},
-        'weeks': _weekly(s),
-        'cards': _net_cards(s),
+        **blocks.context,
         'items': items,
-        'trust': _trust(checks['checks'], period),
-        'who': {'rows': _who_rows(checks['who']),
-                'has_payment_data': checks['who']['has_payment_data'],
-                'footnote': _who_footnote(checks['who'], receipts_on)},
         # FIN-P-B3 H11: the EPC report link, for the Finance Head, CEO and Admin only
         # (user_can_view_epc_profit, F11). System Admin opens this page but gets the
         # report's 403 (it administers accounts, not money), so is not shown the link.

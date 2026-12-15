@@ -1,0 +1,117 @@
+{% comment %}FIN-D-B2 — the Finance Head's money block: period switch, the 7 tiles, Incoming
+   and Outgoing with ageing, the 8-week chart (Alpine: picked week only). Context from
+   views_finance_head.finance_head_blocks(); the period links are relative (?period=), so
+   the same markup switches the period on /finance/head/ and on /finance/. Needs
+   fh_styles and Alpine 3.14.8 on the page. No trailing newline (byte-for-byte guard).{% endcomment %}<div class="ctrl">
+    <nav class="seg" aria-label="Period">
+      {% for p in periods %}<a href="{{ p.href }}" aria-current="{% if p.active %}true{% else %}false{% endif %}" data-period="{{ p.value }}">{{ p.label }}</a>{% endfor %}
+    </nav>
+  </div>
+
+  {% comment %}Tiles (top). No net tile (H9). A tile with work behind it is a link to that
+     work; the rest are plain. Short figure on the tile, full figure in its title.{% endcomment %}
+  <div class="kpis" id="kpis">
+    {% for t in tiles %}
+      {% if t.href %}<a class="kpi {{ t.tone }}" href="{{ t.href }}" data-tile="{{ t.key }}">{% else %}<div class="kpi" data-tile="{{ t.key }}">{% endif %}
+        {% if t.message %}<span class="v msg" data-empty>{{ t.message }}</span>{% else %}<span class="v num" data-value{% if t.title %} title="{{ t.title }}"{% endif %}>{{ t.value }}</span>{% endif %}
+        <span class="l">{{ t.label }}</span>{% if t.detail and not t.message %}<span class="d">{{ t.detail }}</span>{% endif %}
+      {% if t.href %}</a>{% else %}</div>{% endif %}
+    {% endfor %}
+  </div>
+
+  <div class="panels">
+    <section class="panel" id="incoming" aria-labelledby="h-incoming">
+      <h2 id="h-incoming">Incoming · Residential</h2>
+      <ul class="flow">
+        {% for r in incoming %}
+        <li data-row="{{ r.key }}">
+          <span class="lbl">{% if r.href %}<a href="{{ r.href }}">{{ r.label }}</a>{% else %}{{ r.label }}{% endif %}</span>
+          <span class="amt">{{ r.amount }}</span>
+          <span class="meta">{{ r.count }}{% for n in r.notes %}{% if n %} · {% if 'not set on' in n %}<span class="unset">{{ n }}</span>{% else %}{{ n }}{% endif %}{% endif %}{% endfor %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="age" id="receivables-ageing">
+        <h3>Receivables ageing</h3>
+        {% if receivables.empty %}<p class="meta">Nothing invoiced and unpaid.</p>{% else %}
+        <div class="agebar" aria-hidden="true">{% for p in receivables.parts %}{% if p.count %}<span class="s{{ p.step }}" style="width: {{ p.pct }}%"></span>{% endif %}{% endfor %}</div>
+        <ul class="legend">{% for p in receivables.parts %}<li data-bucket="{{ p.key }}"><i class="s{{ p.step }}"></i>{{ p.label }} <b>{{ p.amount }}</b> · {{ p.count }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if receivables_unset %}<p class="meta"><span class="unset" data-receivables-unset>{{ receivables_unset }}</span></p>{% endif %}
+        <p class="fixed">Aged from the invoice date; from the trigger date where none was recorded.</p>
+      </div>
+      <p class="fixed">Tender billing (RESCO, CAPEX clients) is not in PMS yet.</p>
+    </section>
+
+    <section class="panel" id="outgoing" aria-labelledby="h-outgoing">
+      <h2 id="h-outgoing">Outgoing · all types</h2>
+      {% if has_payment_data %}
+      <ul class="flow">
+        {% for r in outgoing %}
+        <li data-row="{{ r.key }}">
+          <span class="lbl"><a href="{{ r.href }}">{{ r.label }}</a></span>
+          <span class="amt">{{ r.amount }}</span>
+          <span class="meta">{{ r.count }}{% for n in r.notes %} · {{ n }}{% endfor %}</span>
+          <span class="types">{% for t in r.types %}<a href="{{ t.href }}" data-type-link="{{ r.key }}">{{ t.label }} {{ t.amount }}</a>{% endfor %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <div class="empty" data-outgoing-empty>{{ no_payments }}</div>
+      {% endif %}
+      {% comment %}H19: bills come from bill approvals, not payment requests, so the row is
+         drawn whenever one is waiting, even under H21's empty message (B3 follow-up 2).{% endcomment %}
+      {% if has_payment_data or bills.n %}
+      <ul class="flow">
+        <li class="apart" data-row="bills">
+          <span class="lbl">{% if bills.href %}<a href="{{ bills.href }}" data-bills-link>Approved bills not yet sent to Finance</a>{% else %}Approved bills not yet sent to Finance{% endif %}</span>
+          <span class="amt">{{ bills.amount }}</span>
+          <span class="meta">{{ bills.count }} · not in "to pay" until SCM sends the payment request</span>
+        </li>
+      </ul>
+      {% endif %}
+      {% if has_payment_data %}
+      <div class="age" id="payables-ageing">
+        <h3>Payables ageing</h3>
+        {% if payables.empty %}<p class="meta">Nothing awaiting approval, on hold or to pay.</p>{% else %}
+        <div class="agebar" aria-hidden="true">{% for p in payables.parts %}{% if p.count %}<span class="s{{ p.step }}" style="width: {{ p.pct }}%"></span>{% endif %}{% endfor %}</div>
+        <ul class="legend">{% for p in payables.parts %}<li data-bucket="{{ p.key }}"><i class="s{{ p.step }}"></i>{{ p.label }} <b>{{ p.amount }}</b> · {{ p.count }}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+      {% endif %}
+      <p class="fixed">Salaries, rent, GST and loans are not in PMS.</p>
+    </section>
+  </div>
+
+  {% comment %}Weekly chart: server-drawn bars, one scale for both series. Alpine holds only
+     the picked week; every figure is already in the page. The table below repeats the
+     chart for screen readers and for anyone who wants the numbers.{% endcomment %}
+  <section class="chartbox" id="weekly" aria-labelledby="h-weekly" x-data="{ sel: null }">
+    <h2 id="h-weekly">Last 8 weeks</h2>
+    <div class="chartlegend" aria-hidden="true">
+      <span><i style="background: var(--fh-in)"></i>Money in ({% if receipts_on %}received, confirmed by Finance{% else %}recorded{% endif %}, Residential)</span>
+      <span><i style="background: var(--fh-out)"></i>Money out (paid, all types){% if not has_payment_data %} — {{ no_payments }}{% endif %}</span>
+    </div>
+    <div class="tip idle" x-show="sel === null">Tap or hover a week for its figures.</div>
+    {% for w in weeks %}<div class="tip" x-show="sel === {{ w.i }}" x-cloak>{{ w.tip }}</div>{% endfor %}
+    <div class="chart" role="group" aria-label="Money in and out per week" @mouseleave="sel = null">
+      {% for w in weeks %}
+      <button type="button" class="wk" @mouseenter="sel = {{ w.i }}" @focus="sel = {{ w.i }}" @click="sel = (sel === {{ w.i }} ? null : {{ w.i }})"
+              :aria-pressed="sel === {{ w.i }} ? 'true' : 'false'" aria-pressed="false" aria-label="{{ w.tip }}">
+        <span class="bar in" style="height: {{ w.in_pct }}%"></span>
+        {% if has_payment_data %}<span class="bar out" style="height: {{ w.out_pct }}%" data-out-bar></span>{% endif %}
+      </button>
+      {% endfor %}
+    </div>
+    <div class="wklabels" aria-hidden="true">{% for w in weeks %}<span>{{ w.label }}</span>{% endfor %}</div>
+    <details class="numbers">
+      <summary>Show numbers</summary>
+      <table>
+        <thead><tr><th scope="col">Week of</th><th scope="col">In</th><th scope="col">Out</th></tr></thead>
+        <tbody>
+          {% for w in weeks %}<tr><td>{{ w.label }}</td><td class="num">{{ w.in }}</td><td class="num">{% if w.out %}{{ w.out }}{% else %}—{% endif %}</td></tr>{% endfor %}
+        </tbody>
+      </table>
+      {% if not has_payment_data %}<p class="fixed">{{ no_payments }}</p>{% endif %}
+    </details>
+  </section>
