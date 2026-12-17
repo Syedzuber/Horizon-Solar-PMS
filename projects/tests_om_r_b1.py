@@ -79,10 +79,19 @@ def _png(name='signed.png'):
 class OmFixture(GoldenBase):
     """GoldenBase's two activated Residential projects (A: pm_a / coord_a / se_a; B:
     pm_b) plus the O&M head `sayan` (PM, is_om). Project A is commissioned (Plant
-    Commissioning Done, clicked CLICK_UTC); B is not, so it is no O&M candidate."""
+    Commissioning Done, clicked CLICK_UTC); B is not, so it is no O&M candidate.
+
+    CX-B3 (P1, answer 1): an O&M site is a Completed one, so project A is Completed with
+    no completion date yet — a day-one site, on which the handover form asks for the
+    date and stores it on the site too (P4) — and activated 60 days ago, so the forms'
+    past dates are not before activation. B stays Active."""
 
     def setUp(self):
         super().setUp()
+        Project.objects.filter(pk=self.project_a.pk).update(
+            status='Commissioned', commissioned_at=None,
+            activated_at=timezone.now() - timedelta(days=60))
+        self.project_a.refresh_from_db()
         self.sayan = _profile('sayan_om', 'PM', is_om=True)
         client_patch = mock.patch('projects.om_residential._client')
         self.storage = client_patch.start()
@@ -396,10 +405,11 @@ class HandoverGateTests(OmFixture):
         self.assertEqual(_client_for(self.pm_a).get(self.record_url(opex)).status_code, 404)
         self.assertEqual(_client_for(self.admin).get(self.record_url(opex)).status_code, 404)
 
-    def test_not_active_is_refused(self):
+    def test_not_completed_is_refused(self):
+        # CX-B3 P3: any status but Completed is refused, naming what to do.
         Project.objects.filter(pk=self.project_a.pk).update(status='On Hold')
         response = self.record()
-        self.assertContains(response, 'cannot be recorded on an On Hold site')
+        self.assertContains(response, 'This site is On Hold. Mark this site Completed first.')
         self.assertIsNone(self.active())
 
     def test_open_punch_point_blocks_and_is_named(self):
@@ -428,21 +438,28 @@ class PrefillTests(OmFixture):
     """RR-3: the IST day of completed_at, labelled; decided on the server."""
 
     def test_prefill_reads_the_ist_day_and_labels_it(self):
+        # CX-B3 (Q5): only the net-meter date is pre-filled; the commissioning date is
+        # the site's completion date and starts blank even with Plant Commissioning Done.
         self.set_task(self.project_a, METER, Task.DONE, completed_at=CLICK_UTC)
         page = _client_for(self.pm_a).get(self.record_url())
         state = page.context['alpine_state']
-        self.assertEqual(state['cdPrefill'], CLICK_IST_DAY.isoformat())
-        self.assertEqual(state['cd'], CLICK_IST_DAY.isoformat())
-        self.assertContains(page, 'id="hoCommissioningPrefill"')
+        self.assertEqual(state['cdPrefill'], '')
+        self.assertEqual(state['cd'], '')
+        self.assertEqual(state['nmPrefill'], CLICK_IST_DAY.isoformat())
+        self.assertEqual(state['nm'], CLICK_IST_DAY.isoformat())
+        self.assertNotContains(page, 'id="hoCommissioningPrefill"')
+        self.assertContains(page, 'id="hoNetMeterPrefill"')
         self.assertContains(page, om.PREFILL_LABEL)
 
     def test_unchanged_prefill_is_flagged_changed_is_not(self):
+        # CX-B3 (Q5): the commissioning date is never a pre-fill, so its flag is False
+        # even when the typed day equals Plant Commissioning's click day.
         self.set_task(self.project_a, METER, Task.DONE, completed_at=CLICK_UTC)
         self.record(commissioning_date=CLICK_IST_DAY.isoformat(),
-                    net_meter_date=(CLICK_IST_DAY + timedelta(days=1)).isoformat())
+                    net_meter_date=CLICK_IST_DAY.isoformat())
         row = self.active()
-        self.assertTrue(row.commissioning_date_prefilled)
-        self.assertFalse(row.net_meter_date_prefilled)
+        self.assertFalse(row.commissioning_date_prefilled)
+        self.assertTrue(row.net_meter_date_prefilled)
 
     def test_no_prefill_when_not_done_or_no_click_time(self):
         self.set_task(self.project_a, PC, Task.DONE, completed_at=None)
@@ -697,9 +714,11 @@ class OmFlagAndGrantTests(OmFixture):
                                       status='Active')
         self.assertFalse(P.user_can_view_project(u, opex))
 
-    def test_record_alone_makes_a_candidate(self):
+    def test_completed_alone_makes_an_o_and_m_site(self):
+        # CX-B3 (answer 1): Completed decides, not the tasks or a record; the grant holds
+        # before and after the handover is recorded.
         self.set_task(self.project_a, PC, Task.NOT_STARTED, completed_at=None)
-        self.assertFalse(P.user_can_view_project(self.sayan.user, self.project_a))
+        self.assertTrue(P.user_can_view_project(self.sayan.user, self.project_a))
         self.record()
         self.assertTrue(P.user_can_view_project(self.sayan.user, self.project_a))
 

@@ -403,8 +403,10 @@ class OverviewQueryCountTests(TestCase):
         # +1 more since OM-R-B3a for the ticket readers only (CEO, Admin, the PM): the
         # card's "Tickets: N open · N late" line (one aggregate). System Admin, BD and
         # Finance may not read tickets and draw no line, so pay nothing.
-        ('Active', 'Residential', 'CEO'): 36, ('Active', 'Residential', 'Admin'): 36,
-        ('Active', 'Residential', 'System Admin'): 35, ('Active', 'Residential', 'PM'): 41,
+        # -1 since CX-B3 for those who may record (Admin, the PM) on an Active site: a
+        # handover needs a Completed site (P3), so the open punch count is not read there.
+        ('Active', 'Residential', 'CEO'): 36, ('Active', 'Residential', 'Admin'): 35,
+        ('Active', 'Residential', 'System Admin'): 35, ('Active', 'Residential', 'PM'): 40,
         ('Active', 'Residential', 'BD'): 36, ('Active', 'Residential', 'Finance'): 36,
         ('Active', 'OPEX', 'CEO'): 46, ('Active', 'OPEX', 'PM'): 54,
     }

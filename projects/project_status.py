@@ -9,6 +9,13 @@ CX-B1 — THE ONE WRITER of the four project close moves on a Residential site (
 Commissioned is shown as "Completed" (CX10, A8). No other code sets Cancelled or
 Commissioned on a Project; a new path that needs to goes through here.
 
+CX-B3 adds two writers here, both on the same lock and helpers (answer Q3):
+
+    mark_completed_day_one()  Active / In Progress -> Commissioned, for the one-time
+                              day-one command only: no notification, date may be blank
+    set_completion_date()     a Completed site's missing completion date, typed on the
+                              O&M handover form (P4): no status move, so no ledger row
+
 EVERY WRITER, THE SAME SHAPE (P1, A7):
   1. the reason (or remark) is checked before anything is locked;
   2. transaction.atomic(), the project row locked with select_for_update();
@@ -43,7 +50,8 @@ from django.utils import timezone
 from django.conf import settings
 
 from .activity_codes import (PROJECT_CANCELLED_CODE, PROJECT_CANCEL_UNDONE_CODE,
-                             PROJECT_COMPLETED_CODE, PROJECT_REOPENED_CODE)
+                             PROJECT_COMPLETED_CODE, PROJECT_COMPLETED_DAY_ONE_CODE,
+                             PROJECT_COMPLETION_DATE_RECORDED_CODE, PROJECT_REOPENED_CODE)
 from .models import (APPROVAL_REJECTED, APPROVAL_WITHDRAWN, REASON_PROJECT_CANCELLED,
                      REASON_PROJECT_CANCEL_UNDONE, REASON_PROJECT_COMPLETED,
                      REASON_PROJECT_REOPENED, SUBJECT_PROJECT, ContractorBillDetail,
@@ -58,7 +66,7 @@ from .permissions import (CANCELLABLE_STATUSES, CLOSE_ACTION_PROJECT_TYPE,
                           active_finance_users, active_om_heads, active_pm_side_profiles,
                           profile_is_active_bd, user_can_cancel_project,
                           user_can_complete_project, user_can_reopen_project,
-                          user_can_undo_cancel)
+                          user_can_run_day_one, user_can_undo_cancel)
 from .receipts import UNCONFIRMED_STATUSES, receipts_live
 from .site_bd import display_name
 from .utils import record_transition
@@ -308,6 +316,107 @@ def reopen_project(project, user, reason):
                f'Reopened the site; it is {status_label(back)} again. Reason: {reason}',
                PROJECT_REOPENED_CODE, commissioned_at=None)
         _alert_reopened(locked, actor, reason)
+    return locked
+
+
+# ---------------------------------------------------------------------------
+# CX-B3: the completion date, and the day-one writer
+# ---------------------------------------------------------------------------
+
+#: P6: the ledger remark of every day-one move, word for word.
+DAY_ONE_LEDGER_REMARK = 'Day-one: marked Completed (CX-A2 answer 1)'
+DAY_ONE_NOT_ALLOWED = 'Only an active Admin can mark sites Completed with the day-one command.'
+#: P3: what a handover on a site that is not Completed is refused with (om_residential).
+MARK_COMPLETED_FIRST = 'Mark this site Completed first.'
+
+
+def completion_date_problem(project, day):
+    """The refusal text for `day` as `project`'s completion date, or None when it may be
+    stored: given, not in the future, not before the site was activated (its IST date).
+    The A4 rules complete_project() applies, stated once for the CX-B3 writers and the
+    day-one dry run. No query: reads only the row passed in, which a writer passes locked.
+    A site with no activation date has no lower bound (complete_project()'s reasoning)."""
+    if day is None:
+        return 'Give the date the site was completed.'
+    if day > timezone.localdate():
+        return 'The date completed cannot be in the future.'
+    if project.activated_at is not None:
+        activated_on = timezone.localtime(project.activated_at).date()
+        if day < activated_on:
+            return (f'The date completed cannot be before the site was activated '
+                    f'({activated_on:%d %b %Y}).')
+    return None
+
+
+def set_completion_date(locked, actor, day):
+    """Store `day` as the completion date of `locked`, a Completed site that has none
+    (CX-B3 P4): the day-one sites were marked Completed with no date, and the handover
+    form asks for it once. The caller holds the transaction and the project row lock
+    (om_residential.record_handover()), so the handover record and the site get the same
+    date in one commit. The status does not move, so no ledger row; one activity line.
+    Never overwrites a date: a site that has one gives it to the form instead. `actor` is
+    a UserProfile. Raises ProjectStatusRefused."""
+    if locked.status != PROJECT_STATUS_COMPLETED:
+        raise ProjectStatusRefused(MARK_COMPLETED_FIRST)
+    if locked.commissioned_at is not None:
+        raise ProjectStatusRefused('This site already has its completion date. Reload the '
+                                   'page.')
+    problem = completion_date_problem(locked, day)
+    if problem:
+        raise ProjectStatusRefused(problem)
+    # Race: the caller's row lock means no other writer can set or clear the date between
+    # the checks above and this write; commissioned_at__isnull=True still turns a bypassed
+    # lock into a reported no-op rather than an overwrite.
+    updated = (Project.objects.filter(pk=locked.pk, commissioned_at__isnull=True)
+               .update(commissioned_at=day))
+    if updated != 1:
+        raise ProjectStatusRefused('This site already has its completion date. Reload the '
+                                   'page.')
+    locked.commissioned_at = day
+    # Inside the caller's transaction: log_activity() writes in its own savepoint, so the
+    # line rolls back with the handover and a failed line never undoes it.
+    log_activity(locked, actor, f'Recorded the completion date: {day:%d %b %Y} (on the '
+                                f'O&M handover form).',
+                 entity_type='Project', entity_id=locked.pk,
+                 action_code=PROJECT_COMPLETION_DATE_RECORDED_CODE)
+    return day
+
+
+def mark_completed_day_one(project, user, completed_on, remark=''):
+    """Mark `project` Completed for the one-time day-one command (CX-B3 P6, CX-A2 answer
+    1): the sites already finished before Mark Completed existed.
+
+    The shape of complete_project() — lock, site check, status re-checked on the locked
+    row, then _write(): status, commissioned_at, ONE ledger row (from the current status,
+    remark DAY_ONE_LEDGER_REMARK, so reopen and undo find it, A3) and ONE activity line —
+    with three differences: the person must be an active Admin (user_can_run_day_one);
+    `completed_on` may be None (no date known: "Not recorded"), and is checked like a
+    typed date when given; and NOTHING IS SENT (no om_handover_ready: O&M already knows
+    these sites). `remark` is the command's note for the activity line (where the date
+    came from). Which sites qualify is the command's rule, re-asked under the same lock
+    by the command. Returns the locked row; raises ProjectStatusRefused."""
+    # P6: an active Admin only; see user_can_run_day_one for why the others are blocked.
+    if not user_can_run_day_one(user):
+        raise ProjectStatusRefused(DAY_ONE_NOT_ALLOWED)
+    actor = user.profile
+    with transaction.atomic():
+        locked = _lock(project)
+        _check_site(locked)
+        if locked.status not in COMPLETABLE_STATUSES:
+            raise ProjectStatusRefused(
+                f'This site is {status_label(locked.status)}; only an Active or In '
+                f'Progress site can be marked Completed.')
+        if completed_on is not None:
+            problem = completion_date_problem(locked, completed_on)
+            if problem:
+                raise ProjectStatusRefused(problem)
+        log_text = 'Marked the site Completed (day-one, CX-A2 answer 1).'
+        remark = (remark or '').strip()
+        if remark:
+            log_text = f'{log_text} {remark}'
+        _write(locked, actor, PROJECT_STATUS_COMPLETED, REASON_PROJECT_COMPLETED,
+               DAY_ONE_LEDGER_REMARK, log_text[:255], PROJECT_COMPLETED_DAY_ONE_CODE,
+               commissioned_at=completed_on)
     return locked
 
 

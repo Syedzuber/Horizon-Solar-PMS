@@ -282,9 +282,13 @@ class OverviewQueryCountTests(TestCase):
     user_can_manage_project answer (is_assigned_pm) in as can_manage. Numbers measured on
     57770aa (before BD-1b) with this same fixture, and equal after it. Each is one more
     than tests_site_bd.OverviewQueryCountTests.BEFORE because this site has a Coordinator,
-    whom the header lists."""
+    whom the header lists.
 
-    BEFORE = {'PM': 42, 'Project Coordinator': 49, 'Admin': 37, 'CEO': 37,
+    -1 since CX-B3 for those who may record a handover (the PM, the Coordinator, Admin):
+    a handover needs a Completed site (P3), so on this Active site the card no longer
+    reads the open punch count. The others never read it and are unchanged."""
+
+    BEFORE = {'PM': 41, 'Project Coordinator': 48, 'Admin': 36, 'CEO': 37,
               'Finance': 37, 'BD': 37}
 
     def test_overview_query_count_unchanged(self):

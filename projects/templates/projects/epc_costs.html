@@ -113,7 +113,7 @@
     {% if q %}<a href="{{ clear_href }}" class="btn btn-sm btn-outline-secondary">Clear search</a>{% endif %}
   </form>
 
-  <p class="meta legend"><span class="pms">₹1,89,819<span class="src">from PMS</span></span> = not saved yet, shown from PMS. Rows marked “Handed over · costs needed” come first, then the oldest site; Draft sites last. Profit is GST-inclusive.</p>
+  <p class="meta legend"><span class="pms">₹1,89,819<span class="src">from PMS</span></span> = not saved yet, shown from PMS. Rows marked “Completed · costs needed” come first, then the oldest site; Draft sites last. Profit is GST-inclusive.</p>
 
   {% if bulk %}
   <form method="post" action="{% url 'finance_epc_confirm' %}" id="bulk-confirm" class="bulk" x-data data-bulk>

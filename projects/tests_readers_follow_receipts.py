@@ -55,8 +55,10 @@ TOKEN = re.compile(r'[A-Za-z0-9]{64}')
 #: +1 since OM-R-B3a for the ticket readers only (overview_manager = the PM,
 #: overview_read = the CEO): the card's ticket line (one aggregate). Finance and BD may
 #: not read tickets and are unchanged.
+#: -1 since CX-B3 for overview_manager (the PM may record): on this Active site a handover
+#: needs a Completed site (P3), so the card no longer reads the open punch count.
 OFF_COUNTS = {
-    'overview_finance': 43, 'overview_manager': 49, 'overview_bd': 43, 'overview_read': 44,
+    'overview_finance': 43, 'overview_manager': 48, 'overview_bd': 43, 'overview_read': 44,
     'bd_dashboard': 10, 'ceo_residential': 14, 'finance_work': 13, 'task_detail': 21,
     'digest_metrics': 5,
 }

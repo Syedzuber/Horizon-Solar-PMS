@@ -72,7 +72,7 @@ from dataclasses import dataclass, field
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, Min, OuterRef, Subquery
+from django.db.models import Min, OuterRef, Subquery
 from django.utils import timezone
 
 from .models import (
@@ -82,14 +82,12 @@ from .models import (
     PaymentReceipt,
     Project,
     ResidentialHandover,
-    Task,
 )
 from .permissions import (
     user_can_confirm_epc_profit,
     user_can_enter_epc_order_amount,
     user_can_enter_epc_profit,
 )
-from .utils import applicable_tasks_q
 
 
 class EpcProfitRefused(Exception):
@@ -1049,7 +1047,7 @@ class EntryRow:
     record: object            # EpcProfitRecord or None (nothing saved yet)
     prefill: object           # Prefill or None (site out of scope, hand-added)
     pms: object               # PmsFigures or None (hand-added)
-    handover_done: bool       # F13: the site's Customer Handover task is Done (and applicable)
+    site_completed: bool      # F13 since CX-B3 (P5): the site's status is Completed (Commissioned)
     tab: str                  # a WORK_TABS value or CANCELLED_ONLY
     name: str                 # the record's name, else the pre-filled one
     figures: dict = field(default_factory=dict)   # figure -> (value, from_pms); from_pms = unsaved PMS pre-fill
@@ -1058,9 +1056,10 @@ class EntryRow:
 
     @property
     def costs_needed(self):
-        """F13: handed over, and the direct cost is not complete (or nothing saved)."""
-        return self.handover_done and (self.record is None
-                                       or not self.record.direct_cost_complete)
+        """F13: the site is Completed (CX-B3 P5; it was "Customer Handover Done"), and the
+        direct cost is not complete (or nothing saved)."""
+        return self.site_completed and (self.record is None
+                                        or not self.record.direct_cost_complete)
 
     @property
     def is_draft(self):
@@ -1116,7 +1115,7 @@ class EntryRow:
         return any(q in (t or '').casefold() for t in texts)
 
 
-def _row(key, project, record, prefill, pms, handover_done):
+def _row(key, project, record, prefill, pms, site_completed):
     figures = {}
     confirmed = record is not None and record.status == EpcProfitRecord.CONFIRMED
     for name in FIGURES:
@@ -1138,7 +1137,7 @@ def _row(key, project, record, prefill, pms, handover_done):
         name = prefill_name(project.customer_name) if project is not None else ''
     created = (project.created_at if project is not None else record.created_at)
     row = EntryRow(key=key, project=project, record=record, prefill=prefill, pms=pms,
-                   handover_done=handover_done, tab=tab_of(record, project), name=name,
+                   site_completed=site_completed, tab=tab_of(record, project), name=name,
                    figures=figures, version=record_version(record))
     # G3 and B2 ruling 2: costs needed first, then the oldest site (created_at, then pk);
     # Draft sites after every other row. Used for every tab, so a row keeps its place
@@ -1154,20 +1153,15 @@ def entry_rows():
     (F16: no record needed), and one per record whose site is not in scope (deleted, test,
     another type) or that has no site. THREE QUERIES whatever the number of sites:
 
-        1. in-scope sites, each with whether its Customer Handover task is Done (F13) as
-           an EXISTS subquery — template code CUSTOMER_HANDOVER, the stable identity
-           om_residential uses; Not Applicable tasks do not count (B2 ruling 4);
+        1. in-scope sites; whether each is Completed (F13, CX-B3 P5) is read from its own
+           status column, so no subquery;
         2. every record, with its site and confirmer joined;
         3. the confirmed-M1 receipt aggregate behind every site's advance month
            (pms_figures), shared by the pre-fill and the F6 comparison.
     """
-    handover_done = Task.objects.filter(
-        applicable_tasks_q(), phase__project=OuterRef('pk'),
-        template_task__code=ResidentialHandover.TASK_CODE, status=Task.DONE)
     projects = list(
         Project.objects.filter(project_type=SCOPE_PROJECT_TYPE, is_deleted=False,
-                               is_test=False)
-        .annotate(epc_handover_done=Exists(handover_done)))
+                               is_test=False))
     records = list(EpcProfitRecord.objects.select_related(
         'project', 'confirmed_by__user'))
     by_project = {r.project_id: r for r in records if r.project_id is not None}
@@ -1180,7 +1174,7 @@ def entry_rows():
     prefill = prefill_for_projects(projects, pms=pms)
 
     rows = [_row(f'p{p.pk}', p, by_project.get(p.pk), prefill.get(p.pk), pms[p.pk],
-                 p.epc_handover_done)
+                 p.status == COMPLETED_STATUS)
             for p in projects]
     for r in others:
         site = r.project
@@ -1293,15 +1287,17 @@ PROJECT_COLUMNS = ('Location', 'Status', 'Responsible BD', 'Completed On')
 
 #: S13: a fact PMS does not hold yet.
 NOT_SET = 'Not set'
-#: P7: the site has no active handover record, so no completion date.
+#: P7, CX-B3 P5: the site has no completion date (Project.commissioned_at).
 NOT_RECORDED = 'Not recorded'
+#: CX-B3 P5: the stored status of a Completed site. Its label ("Completed") is the Status
+#: column's text, so no separate word is kept (FIN-P-B5's "Handed over" is retired).
+COMPLETED_STATUS = 'Commissioned'
 #: P8: every project column of a customer with no site in PMS; and P5: the Responsible BD
 #: of a completed site with no BD, where "Not set" would ask for something no longer due.
 DASH = '—'
-#: P4 (changed 12 Dec): the status a completed site shows instead of its project status.
-HANDED_OVER = 'Handed over'
-#: P7: marks a handover date submitted unchanged from the form's pre-fill, which is the
-#: day someone clicked a task Done, not a date anyone confirmed.
+#: P7: marks a completion date copied from a handover record whose date was submitted
+#: unchanged from the form's pre-fill — the day someone clicked a task Done, not a date
+#: anyone confirmed. Since CX-B3 only records made before it (043) can carry the mark.
 NOT_CONFIRMED = '(not confirmed)'
 
 
@@ -1348,11 +1344,11 @@ class ProjectFacts:
     the Excel show the same words; the completion date also stays a date, so the Excel can
     write a confirmed one as a real date (P9)."""
     location: str             # P3: the site's city as typed, NOT_SET when blank
-    status: str               # P4: HANDED_OVER when completed, else the project status label
+    status: str               # P4, CX-B3 P5: the project status label ("Completed" when completed)
     bd: str                   # P5: the site BD's name; NOT_SET in progress, DASH when completed
-    completed: bool           # handover record active OR Customer Handover task Done (Zuber, 12 Dec)
-    completed_on: object      # P7: the active handover record's commissioning date, or None
-    completed_on_prefilled: bool  # P7: that date came unchanged from the form's pre-fill
+    completed: bool           # CX-B3 P5: the site's status is Completed (Commissioned)
+    completed_on: object      # CX-B3 P5: the site's completion date (commissioned_at), or None
+    completed_on_prefilled: bool  # Q4: that date equals the active record's pre-filled date
     completed_on_text: str    # '12 Mar 2026', '12 Mar 2026 (not confirmed)', NOT_RECORDED or DASH
 
 
@@ -1363,20 +1359,24 @@ NO_PROJECT_FACTS = ProjectFacts(
 
 
 def _facts_of(site):
-    """The ProjectFacts of a site read by _project_facts(). No query: the BD and the three
+    """The ProjectFacts of a site read by _project_facts(). No query: the BD and the two
     handover annotations came with the site.
 
-    COMPLETED (Zuber, 12 Dec): an active handover record, OR the Customer Handover task
-    Done. The task leg counts sites handed over before handover records existed (OM-R-B1),
-    which are Done with no record. The rule decides only WHETHER a site is done, never a
-    date: Completed On comes from the record alone (P7), never from a task's completed_at,
-    which is the time someone clicked, so a site Done with no record shows "Not recorded".
+    COMPLETED (CX-B3 P5): the site's status is Completed (Commissioned), the one finished
+    status since CX-B1. Before CX-B3 it was "an active handover record or Customer
+    Handover Done"; Completed now comes before the handover (CX9). Completed On is the
+    site's completion date (commissioned_at, CX-A2 answer 2), never a task's completed_at,
+    so a Completed site with no date shows "Not recorded". It keeps "(not confirmed)"
+    where the active handover record holds the same date and that date was pre-filled
+    (answer Q4: 043, whose date the day-one command copied from its record).
     """
-    has_record = site.epc_handover_on is not None
-    completed = has_record or site.epc_handover_done
-    if has_record:
-        on_text = day_text(site.epc_handover_on)
-        if site.epc_handover_prefilled:
+    completed = site.status == COMPLETED_STATUS
+    completed_on = site.commissioned_at
+    prefilled = bool(completed_on is not None and site.epc_handover_prefilled
+                     and site.epc_handover_on == completed_on)
+    if completed_on is not None:
+        on_text = day_text(completed_on)
+        if prefilled:
             on_text = f'{on_text} {NOT_CONFIRMED}'
     else:
         on_text = NOT_RECORDED
@@ -1388,11 +1388,11 @@ def _facts_of(site):
         # P3: as typed; no cleaning this session (the messy values are logged in
         # SECONDARY_FINDINGS). Only an empty or all-space city counts as blank.
         location=site.city if (site.city or '').strip() else NOT_SET,
-        status=HANDED_OVER if completed else site.get_status_display(),
+        status=site.get_status_display(),
         bd=bd,
         completed=completed,
-        completed_on=site.epc_handover_on,
-        completed_on_prefilled=bool(has_record and site.epc_handover_prefilled),
+        completed_on=completed_on,
+        completed_on_prefilled=prefilled,
         completed_on_text=on_text,
     )
 
@@ -1403,27 +1403,21 @@ def _project_facts(project_ids):
 
     Reads the sites by pk with NO is_deleted or scope filter, on purpose: a line whose site
     was deleted stays on the report (H5) and its facts are still read (P8). Each site comes
-    with its BD's user (select_related) and three subquery annotations on the same row:
+    with its BD's user (select_related) and two subquery annotations on the same row:
     the ACTIVE handover record's commissioning date and pre-fill flag (withdrawn rows are
-    history; at most one active row per site, a database constraint), and whether the
-    Customer Handover task is Done. That task leg is entry_rows()' F13 definition: found
-    by template code, the stable identity om_residential uses, and a Not Applicable task
-    does not count."""
+    history; at most one active row per site, a database constraint), read only for the
+    "(not confirmed)" mark (CX-B3 Q4). Completed and its date are the site's own columns."""
     if not project_ids:
         return {}
     # order_by() clears the model's default ordering, which would join the project table
     # only to sort; at most one row is active, so there is nothing to order.
     active = ResidentialHandover.objects.filter(project=OuterRef('pk'),
                                                 withdrawn_at__isnull=True).order_by()
-    handover_done = Task.objects.filter(
-        applicable_tasks_q(), phase__project=OuterRef('pk'),
-        template_task__code=ResidentialHandover.TASK_CODE, status=Task.DONE)
     sites = (Project.objects.filter(pk__in=project_ids)
              .select_related('bd__user')
              .annotate(epc_handover_on=Subquery(active.values('commissioning_date')[:1]),
                        epc_handover_prefilled=Subquery(
-                           active.values('commissioning_date_prefilled')[:1]),
-                       epc_handover_done=Exists(handover_done)))
+                           active.values('commissioning_date_prefilled')[:1])))
     return {site.pk: _facts_of(site) for site in sites}
 
 
@@ -1477,7 +1471,7 @@ class ProfitReport:
     not_shown_out_of_scope: int   # test data or no longer Residential
     # H4, as of now and for every year: B2's own tab counts.
     to_fill: int
-    to_fill_costs_needed: int     # of to_fill: handed over and the direct cost not complete
+    to_fill_costs_needed: int     # of to_fill: Completed and the direct cost not complete
     waiting: int                  # Ready to confirm: waiting for the Finance Head
     left_out: int
 

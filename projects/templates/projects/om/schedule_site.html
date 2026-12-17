@@ -10,7 +10,7 @@
    and the cancelled ones folded into <details> (no script). The "Plan out of date with the
    AMC" banner is computed on read (om_schedules.rebuild_plan); nothing changes until
    "Rebuild from AMC" is pressed (B6a-P7).
-   OM-R-B6b (T0, answers 8 and 10): on a site that is not Active a banner counts the
+   OM-R-B6b (T0, answers 8 and 10): on a site that is not Completed (CX-B3) a banner counts the
    Planned and Assigned visits still ahead ("cancel or move them"); Add schedule, Change
    schedule and Rebuild are not drawn there (the writers refuse them too). Each slot shows
    its Site Engineer and visit link; Done visits fold into their own <details>; the history
@@ -36,7 +36,7 @@
 
 {% if not_active_open %}
   <div class="alert alert-warning small" id="schedule-site-not-active">
-    Site is {{ project.status }} — {{ not_active_open }} planned or assigned visit{{ not_active_open|pluralize }} still ahead. Cancel or move {{ not_active_open|pluralize:"it,them" }}.
+    Site is {{ project.get_status_display }} — {{ not_active_open }} planned or assigned visit{{ not_active_open|pluralize }} still ahead. Cancel or move {{ not_active_open|pluralize:"it,them" }}.
   </div>
 {% endif %}
 
@@ -45,7 +45,7 @@
     <div class="fw-semibold mb-1">Plan out of date with the AMC — review</div>
     <ul class="mb-2">{% for cause in out_of_date %}<li>{{ cause }}</li>{% endfor %}</ul>
     {% if can_manage and not site_active %}
-      <div class="text-muted" id="schedule-rebuild-not-active">Site is {{ project.status }} — the plan can only be rebuilt on an Active site.</div>
+      <div class="text-muted" id="schedule-rebuild-not-active">Site is {{ project.get_status_display }} — the plan can only be rebuilt on a Completed site.</div>
     {% elif can_manage %}
       <form method="post" action="{% url 'om_schedule_rebuild' project.project_id %}" class="d-inline">
         {% csrf_token %}

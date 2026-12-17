@@ -64,6 +64,12 @@ class Project(models.Model):
     WORK_OPEN_SITE_STATUSES = LIVE_SITE_STATUSES + ('Commissioned',)
     NOT_YET_LIVE_SITE_STATUSES = ('Draft',)
     SITE_STATUSES_IN_NO_SET = ('Cancelled',)
+    # CX-B3 (P1, CX9): the statuses on which O&M works — the handover record, AMC,
+    # schedules, visits, tickets and the O&M lists (permissions.om_residential_candidate).
+    # Not a placing set like the four above: a subset of WORK_OPEN_SITE_STATUSES, which
+    # tests_cx_b3 pins. Completed comes BEFORE the handover, so a site waiting for its
+    # handover is already here.
+    OM_SITE_STATUSES = ('Commissioned',)
 
     # Widened 20 → 30 to hold the OPEX tender-based format `{short_tender_code}-{site_code}`
     # (e.g. IPGCL26-S045) alongside the legacy auto-generated HRP-{PREFIX}-{YEAR}-{NNN}.

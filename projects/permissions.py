@@ -164,7 +164,7 @@ def user_can_view_project(user, project):
       asked after the role branches so it adds to them and never replaces one.
 
       THE O&M HEAD (OM-R-B1, RR-4: UserProfile.is_om on a PM or Project Coordinator)
-      sees Residential O&M candidate sites (om_residential_candidate) the same way.
+      sees Residential O&M sites (om_residential_candidate: Completed, CX-B3) the same way.
 
     THE VIEW-ONLY GRANTS (QA/QC, and since OM-R-B1 O&M) ARE THE ROUTES THAT ARE VIEW AND
     NOTHING ELSE. Every other route
@@ -362,10 +362,9 @@ def _project_visibility(user, project, view_grants):
         # (CL-I). user_is_site_qaqc() answers any other role without a query.
         if user_is_site_qaqc(user, project):
             return True
-        # The O&M head (is_om, RR-4) sees Residential O&M candidate sites — commissioned,
-        # handed over, or with a handover on record — and no other site. Everyone without
-        # the flag pays a column read here and nothing more; a holder pays the candidate
-        # check (at most two queries) only on a site no other branch admitted.
+        # The O&M head (is_om, RR-4) sees Residential O&M sites — Completed (CX-B3), with
+        # or without a handover on record — and no other site. Everyone without the flag
+        # pays a column read here and nothing more; the O&M site check asks no query.
         if user_has_om_view_grant(user, project):
             return True
 
@@ -2784,12 +2783,6 @@ def user_can_record_cod(user, project):
 #: other role, and user_is_om() ignores a flag left on after a role change.
 OM_HOLDER_ROLES = frozenset({'PM', 'Project Coordinator'})
 
-#: The Residential template codes whose Done makes a site an O&M candidate (T3). Plant
-#: Commissioning is the real trigger; Customer Handover is listed too, so a site handed
-#: over before commissioning was ticked still appears. Matched by template code, not
-#: task name: every Residential task carries one (44 of 44 locally, 4 Dec).
-OM_CANDIDATE_TASK_CODES = ('PLANT_COMMISSIONING', 'CUSTOMER_HANDOVER')
-
 #: Who may open the O&M Residential list besides the flag holders: the Admin, who sets
 #: the flag and may record a handover on any site (B1-P1).
 OM_LIST_EXTRA_ROLES = frozenset({'Admin'})
@@ -2811,44 +2804,45 @@ def user_is_om(user):
     return profile is not None and profile.role in OM_HOLDER_ROLES
 
 
-def om_residential_candidate(project):
-    """Return True if `project` is a Residential O&M candidate (T3): Residential, not
-    deleted, Active, and Plant Commissioning or Customer Handover Done, or an active
-    ResidentialHandover. The per-site form of om_residential_candidates_q(); the two are
-    one rule and a test pins them equal — change both in the same edit.
+def _om_site_statuses():
+    """Project.OM_SITE_STATUSES, read at call time.
 
-    Not Commissioned / In Progress: Project.status's only writer is activation to Active
-    (OM-A), and O&M must never set Commissioned (handover note). At most two queries,
-    reverse relations only, keeping this module free of model imports. 'Done' is spelled
-    as the literal for the same reason (Task.DONE).
+    Imported inside the function to avoid a circular import at module level: this module
+    imports no models (see the note on its only top-level import), the same reason
+    dashboard_live_sites() imports Project at call time."""
+    from .models import Project
+    return Project.OM_SITE_STATUSES
+
+
+def om_residential_candidate(project):
+    """Return True if `project` is a Residential O&M site (CX-B3 answer 1): Residential,
+    not deleted, not a test site, and a status in Project.OM_SITE_STATUSES (Completed).
+    The per-site form of om_residential_candidates_q(); the two are one rule and a test
+    pins them equal — change both in the same edit.
+
+    THE NAME IS OLDER THAN THE RULE. It reads "O&M site", not "waiting for a handover":
+    it decides the O&M head's view grant, equipment editing and raising tickets, which
+    must keep working once the handover is recorded. "No active handover record" belongs
+    to the O&M list's tabs only (om_residential.om_residential_list).
+
+    Before CX-B3 it was Active plus Plant Commissioning / Customer Handover Done or an
+    active record. A site that is Active, In Progress, On Hold, Draft or Cancelled is not
+    an O&M site: O&M starts when the PM marks the site Completed (CX9). No query.
     """
     if (project is None or project.project_type != 'Residential' or project.is_deleted
-            or project.status != 'Active'):
+            or project.is_test):
         return False
-    if project.residential_handovers.filter(withdrawn_at__isnull=True).exists():
-        return True
-    # One filter() call, so both terms apply to the SAME task row.
-    return project.phases.filter(tasks__template_task__code__in=OM_CANDIDATE_TASK_CODES,
-                                 tasks__status='Done').exists()
+    return project.status in _om_site_statuses()
 
 
 def om_residential_candidates_q(prefix=''):
-    """The Q() selecting every Residential O&M candidate — the queryset form of
-    om_residential_candidate(), for the O&M list. CALLERS MUST .distinct(): both legs
-    traverse a reverse relation. `prefix` as in manageable_projects_q().
-
-    The handover leg names the handover's pk as well as withdrawn_at, in the same Q, so
-    the LEFT JOIN's all-NULL row of a site with no handover cannot match
-    `withdrawn_at__isnull=True` on its own.
+    """The Q() selecting every Residential O&M site — the queryset form of
+    om_residential_candidate(), for the O&M list. Columns of the project row only, so
+    no join and no .distinct() needed. `prefix` as in manageable_projects_q().
     """
     p = prefix
-    site = Q(**{f'{p}project_type': 'Residential', f'{p}is_deleted': False,
-                f'{p}status': 'Active'})
-    recorded = Q(**{f'{p}residential_handovers__pk__isnull': False,
-                    f'{p}residential_handovers__withdrawn_at__isnull': True})
-    task_done = Q(**{f'{p}phases__tasks__template_task__code__in': OM_CANDIDATE_TASK_CODES,
-                     f'{p}phases__tasks__status': 'Done'})
-    return site & (recorded | task_done)
+    return Q(**{f'{p}project_type': 'Residential', f'{p}is_deleted': False,
+                f'{p}is_test': False, f'{p}status__in': _om_site_statuses()})
 
 
 def user_has_om_view_grant(user, project):
@@ -2859,7 +2853,7 @@ def user_has_om_view_grant(user, project):
     attendance) opens on it (CL-G). Money, receipts and N/A stay management-gated.
 
     Blocked: everyone without the flag (no query), and a holder on any other site —
-    non-Residential, Draft, deleted, or Residential not yet commissioned or handed over.
+    non-Residential, deleted, a test site, or a Residential site not Completed (CX-B3).
     """
     return user_is_om(user) and om_residential_candidate(project)
 
@@ -2886,8 +2880,8 @@ def user_can_record_residential_handover(user, project):
     O&M head's starting record; field staff act on O&M work only once it is assigned to
     them (RR-4, later batches).
 
-    The site rules (Residential, Active, no active record, no open punch point, the task
-    not Not Applicable) are the writer's, re-checked under its lock.
+    The site rules (Residential, Completed — CX-B3 P3, no active record, no open punch
+    point, the task not Not Applicable) are the writer's, re-checked under its lock.
     """
     profile = _user_and_profile_active(user)
     if profile is None or project is None:
@@ -2929,10 +2923,10 @@ def user_can_edit_residential_equipment(user, project):
     here; they view only), BD, Finance, the CEO, SCM, Design, and every manager of another
     site.
 
-    THE SITE MUST BE AN O&M CANDIDATE (B2-P1: Residential, not deleted, Active, and
-    commissioned or handed over — om_residential_candidate). Anywhere else the register is
-    read-only (answer 4): a site not yet commissioned has nothing to register, and one that
-    has left Active or been deleted keeps its items as they were. The person is asked
+    THE SITE MUST BE AN O&M SITE (om_residential_candidate: Residential, not deleted, not
+    test, Completed — CX-B3). Anywhere else the register is read-only (answer 4): a site
+    not yet Completed has nothing to register, and one that has been reopened, cancelled
+    or deleted keeps its items as they were. The person is asked
     first, so a viewer who may never edit pays no candidate query.
     """
     profile = _user_and_profile_active(user)
@@ -2994,10 +2988,10 @@ def user_is_om_ticket_staff(user, project):
 
 def user_can_raise_om_ticket(user, project):
     """Return True if `user` may raise a ticket on `project` (B3a-P1, B3a-P2): O&M ticket
-    staff (user_is_om_ticket_staff) on a Residential O&M candidate (om_residential_candidate:
-    Active, not deleted, commissioned or handed over). Blocked: Site Engineers, BD,
-    Finance, SCM and the CEO in v1, and every site that is Draft, Cancelled, deleted, not
-    Residential or not yet commissioned. The person is asked first, so a refused viewer
+    staff (user_is_om_ticket_staff) on a Residential O&M site (om_residential_candidate:
+    Completed, not deleted, not test — CX-B3). Blocked: Site Engineers, BD, Finance, SCM
+    and the CEO in v1, and every site that is not Completed, deleted, a test site or not
+    Residential. The person is asked first, so a refused viewer
     pays no candidate query."""
     if project is None or project.project_type != 'Residential':
         return False
@@ -6321,6 +6315,16 @@ def _is_active_admin(user):
     System Admin is deliberately left out, as in active_admins() (ruling T-1)."""
     profile = _user_and_profile_active(user)
     return profile is not None and profile.role == 'Admin'
+
+
+def user_can_run_day_one(user):
+    """True when `user` may apply the CX-B3 day-one command (mark_finished_sites_completed,
+    P6): an active Admin, role Admin alone (CX-B1 Q1). Blocked: System Admin, the CEO, PMs
+    and everyone else — the command marks many sites Completed at once with no PM
+    involved, a release step the Admin runs; and any deactivated login or profile, so a
+    left Admin's username cannot be borrowed. Asked by the command before anything and
+    by project_status.mark_completed_day_one() for every site."""
+    return _is_active_admin(user)
 
 
 def _is_active_ceo(user):

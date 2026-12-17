@@ -45,9 +45,10 @@ cancels Assigned slots as it cancels Planned ones (the SE is cleared and a slot 
 names who lost it), never touches In progress or Done ones (answer 10). A person may move
 or cancel a Planned or Assigned slot, never an In progress one. Overdue counts Planned,
 Assigned and In progress. T0 (B6b-P10): adding or changing a schedule line, and "Rebuild
-from AMC", need the site Active; ending a line, moving, cancelling and assigning do not,
-and the site page and card show a banner when the site is not Active and visits are
-still planned.
+from AMC", need an O&M site — Completed since CX-B3 (P1, Project.OM_SITE_STATUSES; it was
+Active); ending a line, moving, cancelling and assigning do not, and the site page and
+card show a banner when the site is not Completed and visits are still planned. Planned
+visits leaves Cancelled sites out; their open slots stay as they are (CX-A answer 7).
 
 AUTHORITY (B6a-P2, RR-4): permissions.user_can_manage_om_schedules /
 user_can_manage_om_checklist (the O&M head and role Admin) and user_can_view_om_schedule
@@ -83,7 +84,8 @@ from .models import (
     UserProfile,
 )
 from .permissions import (
-    om_ticket_assignees_q, user_can_manage_om_checklist, user_can_manage_om_schedules,
+    PROJECT_STATUS_CANCELLED, om_ticket_assignees_q, user_can_manage_om_checklist,
+    user_can_manage_om_schedules,
     user_can_view_om_schedule, user_can_view_project,
 )
 from .site_pm import refuse_site_view_404
@@ -267,7 +269,8 @@ def schedule_card_context(project, user, active, *, is_staff=None, today=None):
     # and next taken from every line, ended ones too — an ended line's past-due slots
     # stay overdue (answer Q10). OM-R-B6b (answer 10): overdue and next count Planned,
     # Assigned and In progress; `assigned` is the slots an SE holds now, any date;
-    # `future_open` (Planned / Assigned from today) feeds the not-Active banner (B6b-P10).
+    # `future_open` (Planned / Assigned from today) feeds the not-Completed banner
+    # (B6b-P10; CX-B3 P1).
     line = ResidentialScheduleLine.objects.filter(project=project).aggregate(
         lines=Count('pk', filter=Q(ended_at__isnull=True), distinct=True),
         next_due=Min('slots__current_due',
@@ -277,7 +280,7 @@ def schedule_card_context(project, user, active, *, is_staff=None, today=None):
         assigned=Count('slots', filter=Q(slots__status__in=S.HELD_STATUSES)),
         future_open=Count('slots', filter=Q(slots__status__in=S.MOVABLE_STATUSES,
                                             slots__current_due__gte=today)))
-    line['site_not_active'] = project.status != 'Active'
+    line['site_not_active'] = project.status not in Project.OM_SITE_STATUSES
     return {'schedule_no_amc': False, 'schedule_line': line}
 
 
@@ -297,17 +300,18 @@ def _lock_site(project, user):
     return locked
 
 
-def _require_active(locked, what):
-    """T0 (B6b-P10): refuse a writer that plans new visits on a site that is not Active.
-    Read on the locked project row, so a status change cannot slip in before commit; the
-    status writer itself is not touched (no hook)."""
-    if locked.status != 'Active':
-        raise PlanRefused(f'Site is {locked.status} — {what}')
+def _require_om_site(locked, what):
+    """T0 (B6b-P10): refuse a writer that plans new visits on a site that is not an O&M
+    site — Completed, Project.OM_SITE_STATUSES (CX-B3 P1; it was Active). Read on the
+    locked project row, so a status change cannot slip in before commit; the status
+    writer itself is not touched (no hook)."""
+    if locked.status not in Project.OM_SITE_STATUSES:
+        raise PlanRefused(f'Site is {locked.get_status_display()} — {what}')
 
 
-#: T0 (B6b-P10): the refusals of save_line and rebuild_from_amc on a site not Active.
-NOT_ACTIVE_LINE = 'schedules can only be added on Active sites.'
-NOT_ACTIVE_REBUILD = 'the plan can only be rebuilt on an Active site.'
+#: T0 (B6b-P10): the refusals of save_line and rebuild_from_amc on a site not Completed.
+NOT_ACTIVE_LINE = 'schedules can only be added on Completed sites.'
+NOT_ACTIVE_REBUILD = 'the plan can only be rebuilt on a Completed site.'
 
 
 def _create_slots(line, dates, now):
@@ -388,7 +392,7 @@ def save_line(project, user, *, interval_months, first_due=None, visit_type_pk=N
         raise PlanRefused('The interval must be a whole number of months from 1 to 24.')
     with transaction.atomic():
         locked = _lock_site(project, user)
-        _require_active(locked, NOT_ACTIVE_LINE)
+        _require_om_site(locked, NOT_ACTIVE_LINE)
         amc = active_amc(locked)
         if amc is None:
             raise PlanRefused(NO_AMC)
@@ -484,12 +488,12 @@ def rebuild_from_amc(project, user, today=None):
     due today or later that fall outside the active AMC (all of them when there is none)
     as 'amc_changed', and create each active line's missing rule dates inside it from
     today. The only path by which an AMC change reaches the plan; B1's writers never call
-    it. Refused on a site that is not Active (T0, answer 8). Returns (created, cancelled);
+    it. Refused on a site that is not Completed (T0, answer 8; CX-B3 P1). Returns (created, cancelled);
     (0, 0) when the plan was already in date."""
     today = today or timezone.localdate()
     with transaction.atomic():
         locked = _lock_site(project, user)
-        _require_active(locked, NOT_ACTIVE_REBUILD)
+        _require_om_site(locked, NOT_ACTIVE_REBUILD)
         amc = active_amc(locked)
         lines = list(ResidentialScheduleLine.objects.select_for_update().filter(project=locked))
         slots = list(S.objects.filter(line__project=locked))
@@ -855,8 +859,9 @@ def _site_context(request, project, *, add_form=None, line_forms=None, slot_erro
     all_slots = [slot for line in lines for slot in line.slots.all()]
     cancel, create = rebuild_plan(amc, lines, all_slots, today)
     can_manage = user_can_manage_om_schedules(user)
-    # T0 (B6b-P10): no new or changed line, and no rebuild, while the site is not Active.
-    site_active = project.status == 'Active'
+    # T0 (B6b-P10): no new or changed line, and no rebuild, while the site is not
+    # Completed (CX-B3 P1).
+    site_active = project.status in Project.OM_SITE_STATUSES
     line_forms = line_forms or {}
     for line in lines:
         slots = list(line.slots.all())
@@ -1163,8 +1168,8 @@ def planned_visits(request):
     else (site managers and the CEO read each site's plan from its card).
 
     Three queries whatever the number of slots: the tab counts, the active tab's rows with
-    their site, visit type and SE, and the assign form's Site Engineers. Deleted sites are
-    left out (their slots are kept).
+    their site, visit type and SE, and the assign form's Site Engineers. Deleted and
+    Cancelled sites are left out; their slots are kept as they are (CX-A answer 7).
     """
     # B6a-P10 / B6b-P1: the O&M head's planning and assignment queue.
     if not user_can_manage_om_schedules(request.user):
@@ -1178,8 +1183,11 @@ def planned_visits(request):
         'upcoming':   Q(current_due__gte=today),
     }
     unassigned = request.GET.get('unassigned') == '1'
-    open_slots = S.objects.filter(status__in=(S.PLANNED,) if unassigned else S.OPEN_STATUSES,
-                                  line__project__is_deleted=False)
+    # CX-A answer 7: a Cancelled site's open slots stay untouched but are not listed. Only
+    # Cancelled is left out — a site reopened to Active keeps its slots on this list.
+    open_slots = (S.objects.filter(status__in=(S.PLANNED,) if unassigned else S.OPEN_STATUSES,
+                                   line__project__is_deleted=False)
+                  .exclude(line__project__status=PROJECT_STATUS_CANCELLED))
     counts = open_slots.aggregate(**{key: Count('pk', filter=q) for key, q in filters.items()})
     active_tab = request.GET.get('tab', 'overdue')
     if active_tab not in filters:

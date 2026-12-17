@@ -10,6 +10,9 @@
    and the Admin on a Residential site — om_residential.handover_record refuses everyone
    else. While the site cannot take a handover the form is not drawn and `refusal` says
    why (open punch points are named one by one). `warnings` never block (B1-P2).
+   CX-B3 (P4, Q5): the commissioning date is the site's completion date. `site_date` set:
+   shown as text, no input. Not set (a day-one site): a blank required input, never
+   pre-filled; saving stores it on the site as well.
    PRE-FILL (RR-3): `prefill` holds the IST day each task was clicked Done, or ''. The
    "date marked Done" label shows only while the box still holds that day (Alpine local
    state, no fetch, seeded through json_script — never typed text inside x-data); the
@@ -64,13 +67,17 @@
         {% csrf_token %}
         <div class="row g-3">
           <div class="col-12 col-md-6">
-            <label for="hoCommissioning" class="form-label small fw-semibold">Commissioning date <span class="text-danger">*</span></label>
-            <input type="date" name="commissioning_date" id="hoCommissioning" class="form-control form-control-sm"
-                   max="{{ today|date:'Y-m-d' }}" x-model="cd" value="{{ values.commissioning_date }}" required>
-            {% if prefill.commissioning_date %}
-              <div class="form-text text-warning-emphasis" id="hoCommissioningPrefill" x-show="cd === cdPrefill">Pre-filled: {{ prefill_label }}.</div>
+            {% if site_date %}
+              <div class="form-label small fw-semibold mb-1">Commissioning date</div>
+              <div class="fw-semibold" id="hoCommissioningSiteDate">{{ site_date|date:"d M Y" }}</div>
+              <div class="form-text">The date this site was marked Completed. To change it, reopen the site and mark it Completed again.</div>
+            {% else %}
+              <label for="hoCommissioning" class="form-label small fw-semibold">Commissioning date <span class="text-danger">*</span></label>
+              <input type="date" name="commissioning_date" id="hoCommissioning" class="form-control form-control-sm"
+                     max="{{ today|date:'Y-m-d' }}" x-model="cd" value="{{ values.commissioning_date }}" required>
+              <div class="form-text" id="hoCommissioningAsk">This site was marked Completed without a date. The date you type here is saved as its completion date too.</div>
+              {% for e in form.commissioning_date.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
             {% endif %}
-            {% for e in form.commissioning_date.errors %}<div class="text-danger small">{{ e }}</div>{% endfor %}
           </div>
           <div class="col-12 col-md-6">
             <label for="hoNetMeter" class="form-label small fw-semibold">Net-meter installation date <span class="text-danger">*</span></label>

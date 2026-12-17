@@ -117,6 +117,10 @@ class PlanFixture(OmFixture):
             start = self.amc_start if start == 'default' else start
             end = self.amc_end if end == 'default' else end
         self._paths += 1
+        # CX-B3 (P3): a handover exists only on a Completed site, so the ORM shortcut
+        # completes the site as the screens would require (project B is Active).
+        Project.objects.filter(pk=project.pk).update(status='Commissioned')
+        project.status = 'Commissioned'
         return ResidentialHandover.objects.create(
             project=project, commissioning_date=self.amc_start - timedelta(days=10),
             net_meter_date=self.amc_start - timedelta(days=5),

@@ -396,7 +396,11 @@ ACTION_CATEGORIES = (
         # labels come from the naming rule ("Project cancelled" ...): CODE_KIND_LABELS
         # must equal activity_codes.FORMERLY_BLANK_CODES, which these never were.
         'project_cancelled', 'project_cancel_undone', 'project_completed',
-        'project_reopened'}),
+        'project_reopened',
+        # CX-B3 (Q6): a person typing a Completed site's missing completion date. The
+        # day-one code 'project_completed_day_one' is listed too so a site's history
+        # files it here, though NON_ACTIVITY_CODES keeps it out of every count.
+        'project_completion_date_recorded', 'project_completed_day_one'}),
         ('site_qaqc_', 'qaqc_visit_')),
     ('Documents', frozenset({'project_file_uploaded', 'file_deleted'}), ()),
     ('Finance', frozenset(), ('milestone_',)),

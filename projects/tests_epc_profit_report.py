@@ -472,13 +472,14 @@ class FigureTests(ReportBase):
         self.customer('Ready', confirmed=False)
         left = self.customer('Left', confirmed=False)
         leave_out(self.fin.user, left, 'n')
+        # CX-B3 P5: costs needed starts at Completed; Customer Handover Done alone no more.
         handed = self.make_site('Handed over')
-        self.handover(handed)
-        self.make_site('Nothing yet')
+        Project.objects.filter(pk=handed.pk).update(status='Commissioned')
+        self.handover(self.make_site('Nothing yet'))
         report = profit_report()
         self.assertEqual((report.to_fill, report.to_fill_costs_needed, report.waiting,
                           report.left_out), (2, 1, 1, 1))
-        self.assertIn('2 to fill (1 handed over, costs needed) · 1 waiting for the Finance '
+        self.assertIn('2 to fill (1 completed, costs needed) · 1 waiting for the Finance '
                       'Head · 1 left out', self.page().content.decode())
 
     def test_no_confirmed_customers(self):
@@ -488,7 +489,7 @@ class FigureTests(ReportBase):
         self.assertNotIn('id="epc-lines"', html)
         self.assertNotIn('id="totals"', html)
         self.assertNotIn('data-excel', html)
-        self.assertIn('0 to fill (0 handed over, costs needed) · 1 waiting', html)
+        self.assertIn('0 to fill (0 completed, costs needed) · 1 waiting', html)
         _response, wb = self.workbook()
         values = [c.value for row in wb.active.iter_rows() for c in row if c.value]
         self.assertIn(epc_profit_excel.NO_LINES_TEXT, values)

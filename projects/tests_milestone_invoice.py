@@ -595,7 +595,9 @@ class ProjectPageTests(InvoiceBase):
         # +1 each since OM-R-B2: the card's equipment count line (one grouped query).
         # +1 since OM-R-B3a for the ticket readers only (PM, coordinator, CEO): the card's
         # ticket line (one aggregate). Finance and BD may not read tickets: unchanged.
-        expected = {'Finance': 46, 'PM': 50, 'Project Coordinator': 56, 'BD': 46, 'CEO': 46}
+        # -1 since CX-B3 for those who may record (PM, coordinator) on this Active site: a
+        # handover needs a Completed site (P3), so the open punch count is not read.
+        expected = {'Finance': 46, 'PM': 49, 'Project Coordinator': 55, 'BD': 46, 'CEO': 46}
         counts = {}
         for who in (self.finance, self.pm, self.coordinator, self.bd, self.ceo):
             client = _client(who)

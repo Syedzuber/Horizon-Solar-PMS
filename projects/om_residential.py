@@ -10,11 +10,18 @@ human status path refuses that task to and from Done for everyone (views rung 0c
 marking it Not Applicable (task_set_not_applicable), so the task and the record cannot
 disagree.
 
-BACKFILL (RR-3) is the same form, pre-filled: on a site with no active record the dates
-start from the Plant Commissioning and Meter Installation by DISCOM tasks' completed_at
-(the IST day someone clicked Done), labelled as such. A person must submit; no command
-writes records. The row remembers whether each date was submitted unchanged from that
-pre-fill (commissioning_date_prefilled / net_meter_date_prefilled).
+BACKFILL (RR-3) is the same form, pre-filled: on a site with no active record the
+net-meter date starts from the Meter Installation by DISCOM task's completed_at (the IST
+day someone clicked Done), labelled as such. A person must submit; no command writes
+records. The row remembers whether each date was submitted unchanged from that pre-fill
+(commissioning_date_prefilled / net_meter_date_prefilled).
+
+CX-B3: A HANDOVER NEEDS A COMPLETED SITE (P3, CX9), and the commissioning date IS the
+site's completion date (P4, CX-A2 answer 2). The form shows the site's date read only;
+a site with none (a day-one site) is asked for it once, typed and never pre-filled
+(answer Q5), and record_handover() stores it on the site through
+project_status.set_completion_date() in the same transaction. New records therefore have
+commissioning_date_prefilled False; only records made before CX-B3 (043) can be True.
 
 THE ONLY WRITERS of ResidentialHandover: record_handover() and withdraw_handover().
 
@@ -52,7 +59,7 @@ from .models import (
     REASON_HANDOVER_WITHDRAWN, Project, ResidentialHandover, Task, UserProfile, log_activity,
 )
 from .permissions import (
-    om_residential_candidates_q, user_can_edit_om_targets,
+    COMPLETABLE_STATUSES, om_residential_candidates_q, user_can_edit_om_targets,
     user_can_record_residential_handover,
     user_can_view_om_residential, user_can_view_project,
     user_can_withdraw_residential_handover,
@@ -60,6 +67,8 @@ from .permissions import (
 from .om_equipment import equipment_count_parts, equipment_counts
 from .om_tickets import open_ticket_counts, ticket_card_context
 from .om_schedules import schedule_card_context
+from .project_status import (MARK_COMPLETED_FIRST, ProjectStatusRefused,
+                             set_completion_date, status_label)
 from .punch_points import open_punch_points_for_project
 from .scheduling import schedule_site_safely, status_change_reschedules
 from .site_pm import refuse_site_view_404
@@ -313,15 +322,16 @@ def _open_point_rows(project):
 
 def record_refusal(project):
     """Raise HandoverRefused if a handover cannot be recorded on `project` now (B1-P2):
-    not Residential or deleted, not Active, a handover already on record, the Customer
-    Handover task Not Applicable, or open punch points. Asked by the screen before
-    anything is uploaded, and again by record_handover() under its lock."""
+    not Residential or deleted, not Completed (CX-B3 P3), a handover already on record,
+    the Customer Handover task Not Applicable, or open punch points. Asked by the screen
+    before anything is uploaded, and again by record_handover() under its lock."""
     if project.project_type != 'Residential' or project.is_deleted:
         raise HandoverRefused(HANDOVER_RESIDENTIAL_ONLY)
-    if project.status != 'Active':
-        article = 'an' if project.status[:1] in 'AEIOU' else 'a'
-        raise HandoverRefused(f'A handover cannot be recorded on {article} {project.status} '
-                              f'site.')
+    # CX-B3 P3 (CX9): Completed comes BEFORE the handover, so any other status — Active,
+    # In Progress, On Hold, Cancelled — is refused, naming what to do.
+    if project.status not in Project.OM_SITE_STATUSES:
+        raise HandoverRefused(f'This site is {status_label(project.status)}. '
+                              f'{MARK_COMPLETED_FIRST}')
     if ResidentialHandover.objects.filter(project=project, withdrawn_at__isnull=True).exists():
         raise HandoverRefused(HANDOVER_ALREADY_RECORDED)
     task = handover_task(project)
@@ -348,8 +358,9 @@ def handover_card_context(project, user):
     and spends nothing: it has no tasks yet and record_refusal() refuses it. Otherwise:
     the history, then ONE task query for Customer Handover, Plant Commissioning and Meter
     Installation together (the card's state and the B1-P2 warnings), then the permission
-    only when a button could be drawn (an Active site with nothing recorded, or an active
-    record to withdraw), and the open punch point count only for a viewer who may record.
+    only when a button or the CX-B3 "Mark this site Completed first" line could be drawn
+    (a Completed, Active or In Progress site with nothing recorded, or an active record to
+    withdraw), and the open punch point count only for a viewer who may record.
     OM-R-B2 (T5) adds ONE grouped query for the equipment count line, for every viewer.
     OM-R-B3a (T4) adds the ticket line for those who may read the site's tickets: ONE
     aggregate query for them, none for anyone else (om_tickets.ticket_card_context).
@@ -369,11 +380,19 @@ def handover_card_context(project, user):
                                  METER_INSTALLATION_CODE),
     ).annotate(code=F('template_task__code')).order_by('pk')}
     task = tasks.get(ResidentialHandover.TASK_CODE)
-    record_possible = (active is None and project.status == 'Active'
-                       and not (task is not None and task.is_not_applicable))
+    # CX-B3 P3: a record is possible on a Completed site. On an Active or In Progress site
+    # the same people are told to mark it Completed first, so the permission is asked on
+    # those too (the query count an Active site spent before CX-B3 is unchanged).
+    nothing_recorded = active is None and not (task is not None and task.is_not_applicable)
+    record_possible = nothing_recorded and project.status in Project.OM_SITE_STATUSES
+    record_asked = record_possible or (nothing_recorded
+                                       and project.status in COMPLETABLE_STATUSES)
     # At most one permission call per page: record is asked only while a record is
-    # possible, withdraw only while one is active, and the two never hold together.
-    may_record = record_possible and user_can_record_residential_handover(user, project)
+    # possible (or waits on Completed), withdraw only while one is active, and the two
+    # never hold together.
+    record_allowed = record_asked and user_can_record_residential_handover(user, project)
+    may_record = record_allowed and record_possible
+    needs_completion = record_allowed and not record_possible
     may_withdraw = active is not None and user_can_withdraw_residential_handover(user, project)
     warnings, open_points = [], 0
     if may_record:
@@ -387,8 +406,8 @@ def handover_card_context(project, user):
     # ticket staff on this site (the same people: Admin, the O&M head, the site's managers
     # — tests_om_r_b3a pins it), so when one of those answers was computed above it is
     # passed on and the reader check costs no second coordinator lookup.
-    if record_possible:
-        ticket_staff = may_record
+    if record_asked:
+        ticket_staff = record_allowed
     elif active is not None:
         ticket_staff = may_withdraw
     else:
@@ -410,6 +429,10 @@ def handover_card_context(project, user):
         'handover_state':         state,
         'handover_task':          task,
         'handover_can_record':    may_record,
+        # CX-B3 P3: drawn instead of the button for someone who could record once the
+        # site is Completed.
+        'handover_needs_completion': needs_completion,
+        'handover_needs_completion_text': MARK_COMPLETED_FIRST,
         'handover_can_withdraw':  may_withdraw,
         'handover_warnings':      warnings,
         'handover_open_points':   open_points,
@@ -445,8 +468,13 @@ def record_handover(project, user, request, *, cleaned, net_meter_file, signed_s
     """Record `project`'s handover and move its Customer Handover task to Done.
 
     Atomic: the project row is locked; the permission and the site rules (B1-P2) are
-    re-checked under the lock; the pre-fill is recomputed there, so the *_prefilled flags
-    compare against what the database says now; the row is inserted; the task (locked) is
+    re-checked under the lock; the pre-fill is recomputed there, so the net-meter flag
+    compares against what the database says now. ONE DATE (CX-B3 P4): the commissioning
+    date is the LOCKED site's completion date when it has one, whatever was posted; a
+    site with none (day-one) takes the typed date, stored on the site too through
+    project_status.set_completion_date(), so the record and the site cannot differ. The
+    commissioning date is never a pre-fill now, so its flag is False. The row is
+    inserted; the task (locked) is
     completed through views._apply_task_status_change(from_handover=True), which writes
     the ledger row, the activity line and the M3 "Invoice due" alert like any Done. A task
     already Done (B1-P4 backfill) is left alone; a site without the task drives nothing.
@@ -464,17 +492,24 @@ def record_handover(project, user, request, *, cleaned, net_meter_file, signed_s
                                   'the Admin can record a handover.')
         record_refusal(locked)
         prefill = handover_prefill(_prior_task_states(locked))
+        # CX-B3 P4: the site's date wins; a site without one gets the typed date stored.
+        commissioning_date = locked.commissioned_at
+        if commissioning_date is None:
+            commissioning_date = cleaned['commissioning_date']
+            try:
+                set_completion_date(locked, actor, commissioning_date)
+            except ProjectStatusRefused as exc:
+                raise HandoverRefused(str(exc))
         try:
             # A savepoint, so the backstop constraint's refusal leaves the outer
             # transaction usable for the clean rollback below.
             with transaction.atomic():
                 row = ResidentialHandover.objects.create(
                     project=locked,
-                    commissioning_date=cleaned['commissioning_date'],
+                    commissioning_date=commissioning_date,
                     net_meter_date=cleaned['net_meter_date'],
-                    commissioning_date_prefilled=(
-                        prefill['commissioning_date'] is not None
-                        and cleaned['commissioning_date'] == prefill['commissioning_date']),
+                    # CX-B3 (Q5): typed at Mark Completed or here, never a pre-fill.
+                    commissioning_date_prefilled=False,
                     net_meter_date_prefilled=(
                         prefill['net_meter_date'] is not None
                         and cleaned['net_meter_date'] == prefill['net_meter_date']),
@@ -604,6 +639,10 @@ def handover_record(request, project_id):
     while the site cannot take a handover, why not. POST records it and completes the
     Customer Handover task.
 
+    CX-B3: refused on a site that is not Completed (P3). The commissioning date is the
+    site's completion date, shown read only; on a site with none it is asked for, blank
+    (P4, answer Q5).
+
     Order on POST: validate the form (files checked, nothing stored) → pre-check the site
     rules → store both files → record_handover() (lock, re-check, write, task, after-commit
     log) → if the writer refuses after the upload, delete both orphan files.
@@ -624,7 +663,11 @@ def handover_record(request, project_id):
         return HttpResponseForbidden()
 
     states = _prior_task_states(project)
-    prefill = handover_prefill(states)
+    # CX-B3 (Q5): the commissioning date is never pre-filled — it is the site's completion
+    # date, and a task click time is not one (CX-A2 answer 2). The net-meter one stays.
+    prefill = {**handover_prefill(states), 'commissioning_date': None}
+    # P4: the site's completion date, shown read only; None asks for it.
+    site_date = project.commissioned_at
     storage_ready = bool(delivery_bucket())
 
     def page(form, refusal=None, status=200):
@@ -661,6 +704,7 @@ def handover_record(request, project_id):
             'open_points':    refusal.open_points if refusal else [],
             'storage_ready':  storage_ready,
             'today':          timezone.localdate(),
+            'site_date':      site_date,
             'amc_choices':    ResidentialHandover.AMC_TYPE_CHOICES,
             'no_task':        handover_task(project) is None,
             # A form drawn back after a POST (a field error, or storage refusing a file)
@@ -672,12 +716,12 @@ def handover_record(request, project_id):
 
     if request.method != 'POST':
         return page(ResidentialHandoverForm(initial={
-            'commissioning_date': prefill['commissioning_date'],
+            'commissioning_date': site_date,
             'net_meter_date': prefill['net_meter_date'],
             'amc_type': ResidentialHandover.AMC_NONE,
-        }))
+        }, site_date=site_date))
 
-    form = ResidentialHandoverForm(request.POST, request.FILES)
+    form = ResidentialHandoverForm(request.POST, request.FILES, site_date=site_date)
     try:
         record_refusal(project)
     except HandoverRefused as exc:
@@ -792,13 +836,15 @@ LIST_TABS = (
 @login_required
 def om_residential_list(request):
     """
-    The O&M Residential list (T5): every Residential O&M candidate in three tabs with
-    counts — handover candidates (no record, Customer Handover not Done), Done but not
-    recorded (B1-P4, the backfill queue), and handed over (with AMC type and end).
+    The O&M Residential list (T5): every Residential O&M site — Completed, CX-B3 (P2,
+    answer 1) — in three tabs with counts: handover candidates (no record, Customer
+    Handover not Done), Done but not recorded (B1-P4, the backfill queue; the day-one
+    sites land here, answer Q2), and handed over (with AMC type and end). "No active
+    handover record" is a tab rule here, never part of om_residential_candidate().
 
     Access: the O&M head and the Admin (user_can_view_om_residential); 403 for everyone
     else — site managers reach their own sites' handover card from the project page.
-    Every row is a candidate, which is exactly where the O&M head's view grant and both
+    Every row is an O&M site, which is exactly where the O&M head's view grant and both
     viewers' recording right apply, so no per-row permission query is needed.
 
     Three queries whatever the number of sites: the candidates (PM joined), their
@@ -809,8 +855,8 @@ def om_residential_list(request):
     if not user_can_view_om_residential(request.user):
         return HttpResponseForbidden()
 
-    # Every candidate site, once: the Q traverses two reverse relations, hence distinct().
-    sites = list(Project.objects.filter(om_residential_candidates_q()).distinct()
+    # Every O&M site, once: the Q reads the project row only (CX-B3), so no distinct().
+    sites = list(Project.objects.filter(om_residential_candidates_q())
                  .select_related('assigned_pm__user').order_by('project_id'))
     site_pks = [site.pk for site in sites]
     task_status = dict(

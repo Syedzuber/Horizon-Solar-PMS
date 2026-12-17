@@ -300,8 +300,9 @@ class RaiseTests(TicketFixture):
         self.assertTrue(all('/om-ticket/' in c.kwargs['path'] for c in upload.call_args_list))
 
     def test_writer_refuses_when_the_site_stops_being_a_candidate(self):
-        self.set_task(self.project_a, PC, Task.IN_PROGRESS)
-        with self.assertRaisesMessage(OT.TicketRefused, 'commissioned or handed over'):
+        # CX-B3: the site stops being an O&M site when it leaves Completed.
+        Project.objects.filter(pk=self.project_a.pk).update(status='Active')
+        with self.assertRaisesMessage(OT.TicketRefused, OT.NOT_A_CANDIDATE):
             OT.raise_ticket(self.project_a, self.sayan.user,
                             {'category': 'damage', 'priority': 'low', 'description': 'x',
                              'reported_on': self.today}, [])
@@ -806,7 +807,8 @@ class ReaderTests(TicketFixture):
 
     def test_ticket_stays_actionable_when_the_site_stops_being_a_candidate(self):
         ticket = self.assigned()
-        self.set_task(self.project_a, PC, Task.IN_PROGRESS)
+        # CX-B3: the site stops being an O&M site when it leaves Completed.
+        Project.objects.filter(pk=self.project_a.pk).update(status='Active')
         self.assertFalse(P.om_residential_candidate(Project.objects.get(pk=self.project_a.pk)))
         self.assertEqual(self.raise_().status_code, 403)
         self.assertEqual(self.ticket_act('close', self.se_t, ticket, close_remark='Done',

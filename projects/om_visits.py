@@ -301,8 +301,8 @@ def start_visit(project, user, slot_pk):
     active points are snapshotted (text, hint, order) into the new visit, the slot moves
     to In progress, and the visit date is today's IST date. Allowed on any day, before
     or after the due date (ruling of 6 Dec); several visits on one site on one day are
-    allowed. Refused while the checklist is a draft, on a site that is not Active (answer
-    7) and by anyone but the assigned SE."""
+    allowed. Refused while the checklist is a draft, on a site that is not Completed
+    (answer 7; CX-B3 P1, Project.OM_SITE_STATUSES) and by anyone but the assigned SE."""
     with transaction.atomic():
         locked, slot = _lock_slot(project, slot_pk)
         # B6b-P2: only the SE the slot is assigned to; see user_can_act_on_om_visit.
@@ -310,9 +310,9 @@ def start_visit(project, user, slot_pk):
             raise VisitRefused(ONLY_ASSIGNEE)
         if slot.status != S.ASSIGNED:
             raise VisitRefused(STALE_REFUSAL.format(status=slot.get_status_display()))
-        if locked.status != 'Active':
-            raise VisitRefused(f'Site is {locked.status} — a visit can only be started on an '
-                               f'Active site.')
+        if locked.status not in Project.OM_SITE_STATUSES:
+            raise VisitRefused(f'Site is {locked.get_status_display()} — a visit can only be '
+                               f'started on a Completed site.')
         if checklist_confirmation() is None:
             raise VisitRefused(CHECKLIST_DRAFT)
         points = list(OMChecklistPoint.objects.filter(retired_at__isnull=True)
@@ -509,9 +509,9 @@ def _visit_context(request, project, slot, *, point_errors=None, submit_form=Non
     can_start = can_act and slot.status == S.ASSIGNED
     start_block = ''
     if can_start:
-        if project.status != 'Active':
-            start_block = (f'Site is {project.status} — a visit can only be started on an '
-                           f'Active site.')
+        if project.status not in Project.OM_SITE_STATUSES:
+            start_block = (f'Site is {project.get_status_display()} — a visit can only be '
+                           f'started on a Completed site.')
         elif checklist_confirmation() is None:
             start_block = CHECKLIST_DRAFT
     can_answer = (can_act and visit is not None and visit.status == V.IN_PROGRESS
@@ -540,7 +540,7 @@ def _visit_context(request, project, slot, *, point_errors=None, submit_form=Non
         'show_schedule_link': user_can_view_om_schedule(user, project),
         # Only people who can see the site get the link to it (RR-4).
         'show_site_link': user_can_view_project(user, project),
-        'site_not_active': project.status != 'Active',
+        'site_not_active': project.status not in Project.OM_SITE_STATUSES,
         'photos_max':     POINT_PHOTOS_MAX,
         'submit_form':    submit_form or ResidentialVisitSubmitForm(),
         'note_form':      note_form or (ResidentialVisitNoteForm() if can_note else None),

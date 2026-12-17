@@ -193,9 +193,11 @@ class WarrantyStartTests(EquipmentFixture):
         self.withdraw()
         self.assertEqual(self.start(item), (None, 'none'))
 
+        # CX-B3 (P4): the first record stored its date on the site, so a re-record takes
+        # the site's date and a different typed one is ignored (one date).
         second = self.today - timedelta(days=3)
         self.record(commissioning_date=second.isoformat())
-        self.assertEqual(self.start(item), (second, 'handover'))
+        self.assertEqual(self.start(item), (first, 'handover'))
         # No write to items at any point: B2-P2's "computed, not copied".
         item.refresh_from_db()
         self.assertIsNone(item.warranty_start_override)

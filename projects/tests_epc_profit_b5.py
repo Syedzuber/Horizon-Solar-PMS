@@ -3,10 +3,11 @@ FIN-P-B5 — four project columns on the EPC report: Location, Status, Responsib
 Completed On, after Finance's columns on the page (after Lot margin %) and in the Excel.
 
 Pins: each column filled, and each "Not set" / "Not recorded" / "—" case; the completed
-rule (Zuber, 12 Dec: an active handover record OR the Customer Handover task Done) gives
-"Handed over" and a "—" BD, and decides no date; Completed On comes from the active
-handover record only (a withdrawn record is ignored, a Done task with no record gives
-"Not recorded", a pre-filled date is marked "(not confirmed)"); a customer added by hand;
+rule (CX-B3 P5: the site's status is Completed; before CX-B3 it was an active handover
+record OR the Customer Handover task Done) gives "Completed" and a "—" BD; Completed On
+is the site's completion date (commissioned_at) — "Not recorded" without one, a record
+or a Done task alone completes nothing, and the date is marked "(not confirmed)" only
+where the active record holds the same date pre-filled (Q4); a customer added by hand;
 a deleted site still read; a BD with no full name; the facts read live and never stored
 (P1); the Excel read back (header order, a filled row, a confirmed date as a real date,
 the closing rows blank in the four); the page's column order and its "From PMS" label;
@@ -23,7 +24,7 @@ from django.utils import timezone
 
 from . import epc_profit_upload as upload
 from .epc_profit import (
-    DASH, HANDED_OVER, NOT_RECORDED, NOT_SET, PROJECT_COLUMNS, REPORT_COLUMNS,
+    DASH, NOT_RECORDED, NOT_SET, PROJECT_COLUMNS, REPORT_COLUMNS,
     profit_report,
 )
 from .models import EpcProfitHistory, EpcProfitRecord, Project, ResidentialHandover, Task
@@ -49,6 +50,10 @@ class FactsBase(ReportBase):
 
     def set_site(self, rec, **fields):
         Project.objects.filter(pk=rec.project_id).update(**fields)
+
+    def complete(self, rec, day=MARCH_12):
+        """CX-B3 P5: the site marked Completed, on `day` (None: no date recorded)."""
+        self.set_site(rec, status='Commissioned', commissioned_at=day)
 
     def record_handover(self, rec, day=MARCH_12, *, prefilled=False, withdrawn=False):
         self._files += 1
@@ -153,68 +158,82 @@ class ColumnTests(FactsBase):
 # ---------------------------------------------------------------------------
 
 class CompletedTests(FactsBase):
+    """CX-B3 P5: Completed is the site's status; Completed On its commissioned_at."""
 
-    def test_an_active_record_completes_the_site_with_its_date(self):
+    def test_a_completed_site_shows_completed_with_its_date(self):
         rec = self.customer('Kapil Acharya')
-        self.record_handover(rec)
+        self.complete(rec)
         f = self.facts('Kapil Acharya')
         self.assertTrue(f.completed)
         self.assertEqual((f.status, f.bd, f.completed_on, f.completed_on_text),
-                         (HANDED_OVER, DASH, MARCH_12, '12 Mar 2026'))
+                         ('Completed', DASH, MARCH_12, '12 Mar 2026'))
         ws, r = self.excel_row(rec)
         cell = ws.cell(r, LAST_COLUMN)
         self.assertEqual(cell.value, datetime.datetime(2026, 3, 12))   # P9: a real date
         self.assertEqual(cell.number_format, 'd mmm yyyy')
 
+    def test_a_completed_site_with_no_date_is_not_recorded(self):
+        rec = self.customer('Kapil Acharya')
+        self.complete(rec, day=None)
+        f = self.facts('Kapil Acharya')
+        self.assertTrue(f.completed)
+        self.assertEqual((f.status, f.completed_on, f.completed_on_text),
+                         ('Completed', None, NOT_RECORDED))
+        ws, r = self.excel_row(rec)
+        self.assertEqual(ws.cell(r, LAST_COLUMN).value, NOT_RECORDED)
+
     def test_a_completed_site_keeps_its_bd_name(self):
         rec = self.customer('Kapil Acharya')
         self.set_site(rec, bd=self.bd)
-        self.record_handover(rec)
+        self.complete(rec)
         self.assertEqual(self.facts('Kapil Acharya').bd, 'Rp_Bd_Named Test')
 
-    def test_a_prefilled_date_is_marked_not_confirmed_and_is_text_in_the_excel(self):
+    def test_a_prefilled_record_date_is_marked_not_confirmed_and_is_text_in_the_excel(self):
+        # Q4: the day-one command copied 043's pre-filled record date to the site.
         rec = self.customer('Kapil Acharya')
+        self.complete(rec)
         self.record_handover(rec, prefilled=True)
         f = self.facts('Kapil Acharya')
         self.assertEqual(f.completed_on_text, '12 Mar 2026 (not confirmed)')
+        self.assertTrue(f.completed_on_prefilled)
         self.assertEqual(self.page_cells(rec)['completed-on'], '12 Mar 2026 (not confirmed)')
         ws, r = self.excel_row(rec)
         cell = ws.cell(r, LAST_COLUMN)
         self.assertEqual(cell.value, '12 Mar 2026 (not confirmed)')
         self.assertEqual(cell.data_type, 's')
 
-    def test_a_withdrawn_record_is_ignored(self):
+    def test_the_mark_needs_the_same_date_on_an_active_record(self):
         rec = self.customer('Kapil Acharya')
-        self.record_handover(rec, withdrawn=True)
+        self.complete(rec)
+        self.record_handover(rec, datetime.date(2026, 2, 1), prefilled=True)
+        self.assertEqual(self.facts('Kapil Acharya').completed_on_text, '12 Mar 2026')
+        ResidentialHandover.objects.all().delete()
+        self.record_handover(rec, prefilled=True, withdrawn=True)
+        self.assertEqual(self.facts('Kapil Acharya').completed_on_text, '12 Mar 2026')
+
+    def test_a_record_alone_does_not_complete_the_site(self):
+        rec = self.customer('Kapil Acharya')
+        self.record_handover(rec)
         f = self.facts('Kapil Acharya')
         self.assertFalse(f.completed)
         self.assertEqual((f.status, f.bd, f.completed_on_text), ('Active', NOT_SET, NOT_RECORDED))
 
-    def test_after_withdraw_and_record_again_the_active_date_shows(self):
+    def test_completed_on_is_the_sites_date_not_the_records(self):
         rec = self.customer('Kapil Acharya')
-        self.record_handover(rec, datetime.date(2026, 2, 1), withdrawn=True)
-        self.record_handover(rec, MARCH_12)
+        self.complete(rec)
+        self.record_handover(rec, datetime.date(2026, 2, 1))
         self.assertEqual(self.facts('Kapil Acharya').completed_on, MARCH_12)
 
-    def test_a_done_handover_task_with_no_record_is_handed_over_but_not_recorded(self):
-        # The rule decides only whether a site is done; never a task's completed_at (P7).
+    def test_a_done_handover_task_alone_does_not_complete_the_site(self):
+        # Never a task's completed_at (P7), and since CX-B3 never the task's status either.
         rec = self.customer('Kapil Acharya')
         self.handover(self.site_of(rec))
         Task.objects.filter(phase__project_id=rec.project_id).update(
             completed_at=timezone.now())
         f = self.facts('Kapil Acharya')
-        self.assertTrue(f.completed)
+        self.assertFalse(f.completed)
         self.assertEqual((f.status, f.bd, f.completed_on, f.completed_on_text),
-                         (HANDED_OVER, DASH, None, NOT_RECORDED))
-        ws, r = self.excel_row(rec)
-        self.assertEqual(ws.cell(r, LAST_COLUMN).value, NOT_RECORDED)
-
-    def test_a_not_applicable_done_task_does_not_complete_the_site(self):
-        # The same task leg as the EPC costs screen's "handed over" (F13).
-        rec = self.customer('Kapil Acharya')
-        self.handover(self.site_of(rec))
-        Task.objects.filter(phase__project_id=rec.project_id).update(is_not_applicable=True)
-        self.assertEqual(self.facts('Kapil Acharya').status, 'Active')
+                         ('Active', NOT_SET, None, NOT_RECORDED))
 
 
 # ---------------------------------------------------------------------------
@@ -234,13 +253,13 @@ class SiteTests(FactsBase):
 
     def test_a_deleted_sites_facts_are_still_read(self):
         rec = self.customer('Kapil Acharya')
-        self.record_handover(rec)
+        self.complete(rec)
         self.set_site(rec, is_deleted=True, city='Agra', bd=self.bd)
         line = next(ln for ln in profit_report().lines if ln.name == 'Kapil Acharya')
         self.assertTrue(line.project_deleted)
         self.assertEqual((line.facts.location, line.facts.status, line.facts.bd,
                           line.facts.completed_on),
-                         ('Agra', HANDED_OVER, 'Rp_Bd_Named Test', MARCH_12))
+                         ('Agra', 'Completed', 'Rp_Bd_Named Test', MARCH_12))
 
     def test_facts_are_read_live_and_never_stored(self):
         # P1: a change on the site shows at once; the record, its history and the F6
@@ -268,7 +287,7 @@ class LayoutTests(FactsBase):
     def test_excel_headers_a_filled_row_and_blank_closing_rows(self):
         kapil, ekansh = self.kapil_and_ekansh()
         self.set_site(kapil, bd=self.bd, city='Jodhpur')
-        self.record_handover(ekansh)
+        self.complete(ekansh)
         _response, wb = self.workbook()
         ws = wb.active
         self.assertEqual(tuple(ws.cell(3, c).value for c in range(1, LAST_COLUMN + 1)),
@@ -281,7 +300,7 @@ class LayoutTests(FactsBase):
         self.assertTrue(all(ws.cell(r, c).data_type == 's'
                             for c in range(FIRST_FACT_COLUMN, LAST_COLUMN + 1)))
         _ws, r = self.excel_row(ekansh)
-        self.assertEqual(ws.cell(r, FIRST_FACT_COLUMN + 1).value, HANDED_OVER)
+        self.assertEqual(ws.cell(r, FIRST_FACT_COLUMN + 1).value, 'Completed')
         total = next(r for r in range(4, ws.max_row + 1) if ws.cell(r, 2).value == 'Total')
         for row in (total, total + 1):          # Total, then "Avg gross margin per kW"
             self.assertEqual([ws.cell(row, c).value
@@ -317,6 +336,7 @@ class QueryAndAccessTests(FactsBase):
     def test_query_count_is_flat_at_1_and_20_customers(self):
         first = self.customer('Customer 0')
         self.set_site(first, bd=self.bd)
+        self.complete(first)
         self.record_handover(first)
         one = self.counts()
         for i in range(1, 20):
@@ -324,6 +344,7 @@ class QueryAndAccessTests(FactsBase):
             if i % 3 == 0:
                 self.set_site(rec, bd=self.bd)
             if i % 4 == 0:
+                self.complete(rec)
                 self.record_handover(rec, prefilled=i % 8 == 0)
             if i % 5 == 0:
                 self.handover(self.site_of(rec))

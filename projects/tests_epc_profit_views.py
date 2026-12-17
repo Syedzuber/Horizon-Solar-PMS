@@ -550,8 +550,12 @@ class RulingTests(ScreenBase):
         older = self.make_site('Older Ojha')
         newer = self.make_site('Newer Nair')
         draft = self.make_site('Draft Dutta', status='Draft')
+        # CX-B3 P5: "costs needed" starts at Completed. A site with Customer Handover Done
+        # but still Active (Done Desai) no longer gets the mark.
         handed = self.make_site('Handed Hegde')
-        self.handover(handed)
+        Project.objects.filter(pk=handed.pk).update(status='Commissioned')
+        done_active = self.make_site('Done Desai')
+        self.handover(done_active)
         na = self.make_site('NA Naidu')
         self.handover(na, not_applicable=True)
         not_done = self.make_site('Busy Bose')
@@ -568,6 +572,7 @@ class RulingTests(ScreenBase):
         self.assertIn('data-mark="costs"', self.row_html(response, f'p{handed.pk}'))
         self.assertNotIn('data-mark="costs"', self.row_html(response, f'p{na.pk}'))
         self.assertNotIn('data-mark="costs"', self.row_html(response, f'p{not_done.pk}'))
+        self.assertNotIn('data-mark="costs"', self.row_html(response, f'p{done_active.pk}'))
         self.assertIn('data-mark="draft"', self.row_html(response, f'p{draft.pk}'))
         # Costs complete: no longer "costs needed".
         self.complete(handed)

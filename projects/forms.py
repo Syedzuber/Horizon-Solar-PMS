@@ -1889,6 +1889,14 @@ class ResidentialHandoverForm(forms.Form):
     the start, exactly when the AMC type is not "none" — the model's CHECK says the same.
     Both files go through validate_dc_document (PDF, JPG or PNG, at most 20 MB, matching
     leading bytes), the challan documents' check (go-ahead answer 8).
+
+    ONE DATE (CX-B3 P4, CX-A2 answer 2): the commissioning date IS the site's completion
+    date (Project.commissioned_at). `site_date` is that date when the site has one: the
+    field is then not asked (the page shows it read only) and cleans to `site_date`
+    whatever was posted. Without one (a day-one site with no date) the field is required
+    and typed, never pre-filled (answer Q5); the writer stores it on the site as well.
+    om_residential.record_handover() re-reads the site's date under its lock, so the two
+    cannot differ even if the date changed after the page loaded.
     """
     commissioning_date = forms.DateField(label='Commissioning date')
     net_meter_date = forms.DateField(label='Net-meter installation date')
@@ -1900,6 +1908,12 @@ class ResidentialHandoverForm(forms.Form):
     amc_end = forms.DateField(label='AMC end', required=False)
     note = forms.CharField(label='Note', required=False, widget=forms.Textarea)
 
+    def __init__(self, *args, site_date=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.site_date = site_date
+        if site_date is not None:
+            self.fields['commissioning_date'].required = False
+
     def _past_or_today(self, field):
         value = _clean_typed_date(self.cleaned_data.get(field))
         if value and value > timezone.localdate():
@@ -1907,6 +1921,10 @@ class ResidentialHandoverForm(forms.Form):
         return value
 
     def clean_commissioning_date(self):
+        # P4: a site that already has its completion date gives it; a posted value is
+        # ignored rather than refused, since the page never draws an input for it.
+        if self.site_date is not None:
+            return self.site_date
         return self._past_or_today('commissioning_date')
 
     def clean_net_meter_date(self):

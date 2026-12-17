@@ -99,8 +99,7 @@ STALE_REFUSAL = ('This ticket is now {status}: someone changed it while you were
                  'Nothing was saved — the page below shows it as it is now.')
 STORAGE_OFF = ('Ticket photos cannot be stored right now: the private bills bucket is not '
                'configured. Nothing was saved.')
-NOT_A_CANDIDATE = ('Tickets can be raised only on a Residential site that is Active and '
-                   'commissioned or handed over.')
+NOT_A_CANDIDATE = 'Tickets can be raised only on a Residential site that is Completed.'
 
 #: The queue's tabs (B3a-P10, answer 8): key -> heading.
 QUEUE_TABS = (

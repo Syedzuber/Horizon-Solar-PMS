@@ -36,7 +36,7 @@
 </div>
 
 {% if site_not_active and slot.status != 'done' and slot.status != 'cancelled' %}
-  <div class="alert alert-warning small py-2" id="visit-site-not-active">Site is {{ project.status }}. {% if slot.status == 'in_progress' %}This visit can still be submitted.{% else %}A visit can only be started on an Active site; O&amp;M will end or cancel it.{% endif %}</div>
+  <div class="alert alert-warning small py-2" id="visit-site-not-active">Site is {{ project.get_status_display }}. {% if slot.status == 'in_progress' %}This visit can still be submitted.{% else %}A visit can only be started on a Completed site; O&amp;M will end or cancel it.{% endif %}</div>
 {% endif %}
 
 <div class="card shadow-sm mb-3" id="visit-facts">

@@ -190,10 +190,11 @@ def _split_messages(request, keys_on_page):
 # ---------------------------------------------------------------------------
 
 def _marks(row):
-    """The small labels after a customer's name (G11, B2 rulings 2 and 3, F13)."""
+    """The small labels after a customer's name (G11, B2 rulings 2 and 3, F13; CX-B3 P5:
+    "Completed", which starts costs needed, replaces "Handed over")."""
     marks = []
     if row.costs_needed:
-        marks.append({'text': 'Handed over · costs needed', 'tone': 'warn', 'key': 'costs'})
+        marks.append({'text': 'Completed · costs needed', 'tone': 'warn', 'key': 'costs'})
     if row.is_draft:
         marks.append({'text': 'Draft', 'tone': 'mut', 'key': 'draft'})
     if row.is_cancelled:
@@ -759,7 +760,8 @@ def _plural(n, one, many):
 
 def readiness_line(report):
     """H4, word for word: who is not in the report yet, as of now, for every year."""
-    return (f'{report.to_fill} to fill ({report.to_fill_costs_needed} handed over, costs '
+    # CX-B3 P5: "completed" replaces H4's "handed over", the one word that changed.
+    return (f'{report.to_fill} to fill ({report.to_fill_costs_needed} completed, costs '
             f'needed) · {report.waiting} waiting for the Finance Head · '
             f'{report.left_out} left out')
 

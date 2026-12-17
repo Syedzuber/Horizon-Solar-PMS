@@ -6,11 +6,11 @@ What is installed at each Residential site — panels one row per serial, invert
 net / generation meters, batteries and other items — with each item's warranty, so B3's
 warranty tickets can claim against a specific item.
 
-ANCHORED ON THE PROJECT (B2-P1). Items are added on any Residential O&M candidate
-(permissions.om_residential_candidate: Active, commissioned or handed over), before or
-after the handover record exists. Elsewhere — a site not yet commissioned, one that left
-Active — the register is read-only (answer 4); a deleted site is a 404 like every other
-site screen.
+ANCHORED ON THE PROJECT (B2-P1). Items are added on any Residential O&M site
+(permissions.om_residential_candidate: Completed, not test — CX-B3), before or after the
+handover record exists. Elsewhere — a site not yet Completed, one reopened or cancelled —
+the register is read-only (answer 4); a deleted site is a 404 like every other site
+screen.
 
 WARRANTY START IS COMPUTED (B2-P2): warranty_start() reads the item's override, else the
 ACTIVE handover's commissioning date, else none. The handover is read once per page.
@@ -111,7 +111,7 @@ CAPACITY_TOLERANCE_KWP = Decimal('0.01')
 
 STARTS_AT_HANDOVER = 'Starts at handover — not recorded yet'
 NOT_A_CANDIDATE = ('Read-only: equipment can be added or changed only while this site is '
-                   'Active and commissioned or handed over.')
+                   'Completed.')
 
 
 class EquipmentRefused(Exception):

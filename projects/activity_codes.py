@@ -102,6 +102,9 @@ NON_ACTIVITY_CODES = frozenset({
     # formula, with no site. They fall in the Reports' "Design" category by the "boq_"
     # prefix and read "BOQ formula version submitted" etc. by the naming rule.
     'boq_formula_versions_started',     # start_formula_versions --apply
+    # CX-B3 (Q6): the day-one command marks the finished sites Completed at release, a data
+    # step on ten sites at once run by the Admin, not work on any of them.
+    'project_completed_day_one',        # mark_finished_sites_completed --apply
 })
 # 'milestone_amounts_imported' is deliberately NOT 'milestone_amounts_set': the Finance
 # Head check "Amount changed after Received" reads only the latter, so Finance's first
@@ -216,3 +219,13 @@ PROJECT_CANCELLED_CODE = 'project_cancelled'
 PROJECT_CANCEL_UNDONE_CODE = 'project_cancel_undone'
 PROJECT_COMPLETED_CODE = 'project_completed'
 PROJECT_REOPENED_CODE = 'project_reopened'
+
+# CX-B3 (pre-flight answer Q6). 'project_completion_date_recorded': a person typed a
+# Completed site's missing completion date on the handover form
+# (project_status.set_completion_date) — site activity, like the four above.
+# 'project_completed_day_one': the one-time day-one command marking the sites already
+# finished (project_status.mark_completed_day_one) — in NON_ACTIVITY_CODES, so it shows
+# in each site's history but never credits the Admin running it with ten completions or
+# makes the sites "Active today" on release day.
+PROJECT_COMPLETION_DATE_RECORDED_CODE = 'project_completion_date_recorded'
+PROJECT_COMPLETED_DAY_ONE_CODE = 'project_completed_day_one'

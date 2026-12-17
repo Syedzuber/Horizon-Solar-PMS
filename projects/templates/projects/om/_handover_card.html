@@ -15,7 +15,9 @@
    every viewer when there is no paid or complimentary AMC (schedule_no_amc, no query);
    on an AMC site, for readers of the plan only, active lines, the next visit, the overdue
    count and the link to the site schedule (schedule_line, one aggregate query,
-   om_schedules.schedule_card_context).{% endcomment %}
+   om_schedules.schedule_card_context).
+   CX-B3 (P3): on an Active or In Progress site, someone who could record a handover sees
+   handover_needs_completion_text instead of the button.{% endcomment %}
 <details class="card shadow-sm mb-4" id="handover-card">
   <summary class="card-header d-flex justify-content-between align-items-center" style="cursor:pointer;">
     <span class="fw-semibold small"><i data-lucide="key-round" class="lucide-icon me-1"></i>Handover &amp; AMC</span>
@@ -64,8 +66,8 @@
         · <a href="{% url 'om_site_schedule' project.project_id %}" id="handover-card-schedule-link">Schedule</a>
       </p>
       {% if schedule_line.site_not_active and schedule_line.future_open %}
-        {# OM-R-B6b (T0, answer 10): Planned + Assigned visits still ahead on a site that is not Active. #}
-        <div class="alert alert-warning py-1 px-2 mb-2" id="handover-card-schedule-not-active">Site is {{ project.status }} — {{ schedule_line.future_open }} planned or assigned visit{{ schedule_line.future_open|pluralize }} still ahead. Cancel or move {{ schedule_line.future_open|pluralize:"it,them" }} on the schedule.</div>
+        {# OM-R-B6b (T0, answer 10): Planned + Assigned visits still ahead on a site that is not Completed (CX-B3). #}
+        <div class="alert alert-warning py-1 px-2 mb-2" id="handover-card-schedule-not-active">Site is {{ project.get_status_display }} — {{ schedule_line.future_open }} planned or assigned visit{{ schedule_line.future_open|pluralize }} still ahead. Cancel or move {{ schedule_line.future_open|pluralize:"it,them" }} on the schedule.</div>
       {% endif %}
     {% endif %}
 
@@ -82,6 +84,9 @@
       {% else %}
         <a href="{% url 'om_handover_record' project.project_id %}" class="btn btn-brand btn-sm" id="handover-record-btn">Record handover</a>
       {% endif %}
+    {% endif %}
+    {% if handover_needs_completion %}
+      <p class="text-muted mb-2" id="handover-card-needs-completion">{{ handover_needs_completion_text }} A handover is recorded once the site is Completed.</p>
     {% endif %}
     {% if handover_can_withdraw %}
       <a href="{% url 'om_handover_withdraw' project.project_id handover_active.pk %}" class="btn btn-outline-danger btn-sm mt-2" id="handover-withdraw-btn">Withdraw</a>
