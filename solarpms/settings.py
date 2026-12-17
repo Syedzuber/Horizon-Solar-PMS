@@ -48,6 +48,13 @@ SUPABASE_DELIVERY_BUCKET = config('SUPABASE_DELIVERY_BUCKET', default='')
 # projects/receipts.receipts_live(); the receipt writers do not read it.
 CLIENT_RECEIPTS_LIVE = config('CLIENT_RECEIPTS_LIVE', default=False, cast=bool)
 
+# CX-B1 (F3) — the off-switch for the four project close actions (cancel, undo, Mark
+# Completed, reopen). OFF BY DEFAULT: while False no button is shown and the four POST
+# views refuse, because main may be pushed before CX-B2 and CX-B3 (lists, readers, O&M).
+# Turned on at the CX release. Read by projects/project_status.close_actions_live(); the
+# writers, the task gate and the label do not read it.
+PROJECT_CLOSE_ACTIONS_LIVE = config('PROJECT_CLOSE_ACTIONS_LIVE', default=False, cast=bool)
+
 # GRN-V0 — THROWAWAY unboxing-video prototype (projects/video_proto.py), for a one-week
 # field test on SE phones. Delete these three lines with the prototype.
 #   VIDEO_PROTO_ENABLED  off by default; off means every prototype URL answers 404.

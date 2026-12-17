@@ -34,11 +34,14 @@ class Project(models.Model):
     ]
 
     # Lifecycle: Draft → Active → In Progress → Commissioned (or On Hold / Cancelled)
+    # CX-B1 (CX10, A8): 'Commissioned' is the one "finished" status and is SHOWN as
+    # "Completed". Only the label changed: the stored value stays 'Commissioned', so no row
+    # and no filter moves (migration 0175 is state-only). Program shares this list.
     STATUS_CHOICES = [
         ('Draft',        'Draft'),
         ('Active',       'Active'),
         ('In Progress',  'In Progress'),
-        ('Commissioned', 'Commissioned'),
+        ('Commissioned', 'Completed'),
         ('On Hold',      'On Hold'),
         ('Cancelled',    'Cancelled'),
     ]
@@ -4063,6 +4066,14 @@ REASON_DESIGN_HEAD_PASSED = 'head_passed'          # awaiting_head_qc -> awaitin
 # reason_code carries no choices=.
 REASON_HANDOVER_RECORDED  = 'handover_recorded'   # -> Done, the record was written
 REASON_HANDOVER_WITHDRAWN = 'handover_withdrawn'  # Done -> In Progress, the record was withdrawn
+# CX-B1 (A7). The four project moves projects/project_status.py writes, one value each so a
+# ledger reader can count cancellations, undos, completions and reopenings apart. The
+# person's reason (or the completion remark) goes in the row's remark. No migration, for
+# the reason stated above: reason_code carries no choices=.
+REASON_PROJECT_CANCELLED     = 'project_cancelled'      # Active / In Progress / On Hold -> Cancelled
+REASON_PROJECT_CANCEL_UNDONE = 'project_cancel_undone'  # Cancelled -> the status it was cancelled from
+REASON_PROJECT_COMPLETED     = 'project_completed'      # Active / In Progress -> Commissioned
+REASON_PROJECT_REOPENED      = 'project_reopened'       # Commissioned -> the status it was completed from
 
 # Written into actor_role_code when no human performed the change. The Zoho
 # webhook creates projects with created_by=None and no request user at all;

@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ project.project_id }} — SolarPMS{% endblock %}
 
+{# CX-B1: Alpine only for the close-action modals' reason counters, and only when one is shown. #}
+{% block extra_head %}{% if close_actions.any %}<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>{% endif %}{% endblock %}
+
 {% block content %}
 <style>
   /* ── Brand colours ─────────────────────────────────────────── */
@@ -133,6 +136,23 @@
         <a href="{% url 'project_timeline' project.project_id %}" class="btn btn-outline-secondary btn-sm">
           <i class="bi bi-calendar3 me-1"></i>Timeline
         </a>
+        {# CX-B1 (P4): each close button only for a viewer the helper allows; close_actions is None while the switch is off. #}
+        {% if close_actions.complete %}
+        <button type="button" class="btn btn-brand btn-sm" id="markCompletedBtn"
+                data-bs-toggle="modal" data-bs-target="#completeProjectModal">Mark Completed</button>
+        {% endif %}
+        {% if close_actions.cancel %}
+        <button type="button" class="btn btn-outline-danger btn-sm" id="cancelProjectBtn"
+                data-bs-toggle="modal" data-bs-target="#cancelProjectModal">Cancel project</button>
+        {% endif %}
+        {% if close_actions.undo %}
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="undoCancelBtn"
+                data-bs-toggle="modal" data-bs-target="#undoCancelModal">Undo cancel</button>
+        {% endif %}
+        {% if close_actions.reopen %}
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="reopenProjectBtn"
+                data-bs-toggle="modal" data-bs-target="#reopenProjectModal">Reopen</button>
+        {% endif %}
         {% if role == 'Admin' %}
         <button type="button" class="btn btn-outline-danger btn-sm"
                 data-bs-toggle="modal" data-bs-target="#deleteProjectModal">
@@ -1664,6 +1684,7 @@ button lives in the header stats strip, gated on is_assigned_pm + non-Draft.
 project_set_bd into #bdEditModalContent and shows it; the form inside is a plain POST that
 redirects back here, so nothing has to close the modal. Rendered only for viewers who may
 set a BD on a Residential site.{% endcomment %}
+{% if close_actions.any %}{% include 'projects/partials/_close_actions_modals.html' %}{% endif %}
 {% if show_site_bd and can_set_site_bd %}
 <div class="modal fade" id="bdEditModal" tabindex="-1" aria-hidden="true">
   <div class="modal-dialog">

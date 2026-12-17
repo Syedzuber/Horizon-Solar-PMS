@@ -125,9 +125,12 @@ class ColumnTests(FactsBase):
 
     def test_status_is_the_project_status_label(self):
         rec = self.customer('Kapil Acharya')
-        for status in ('In Progress', 'On Hold', 'Draft', 'Commissioned'):
+        # CX-B1 (A8): the stored value Commissioned is shown as "Completed"; the column
+        # follows the project's own status label, so it changes with it.
+        for status, label in (('In Progress', 'In Progress'), ('On Hold', 'On Hold'),
+                              ('Draft', 'Draft'), ('Commissioned', 'Completed')):
             self.set_site(rec, status=status)
-            self.assertEqual(self.facts('Kapil Acharya').status, status)
+            self.assertEqual(self.facts('Kapil Acharya').status, label)
 
     def test_a_bd_with_no_full_name_shows_the_username(self):
         # The pattern everywhere else (site_bd, epc_profit._person): full name, else username.

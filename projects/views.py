@@ -312,7 +312,16 @@ from .permissions import (
     # CL-L (v2.6): a coordinator may be the site's engineer; the manager arm of the
     # status and checklist gates then still refuses them on Site Engineer tasks.
     qaqc_engineer_on_site_engineer_task, qaqc_engineer_refused_task_role,
+    # CX-B1: the four close actions' "who" and the one task gate on a closed site (A5).
+    user_can_cancel_project, user_can_undo_cancel, user_can_complete_project,
+    user_can_reopen_project, site_task_write_allowed,
+    TASK_WRITE_STATUS, TASK_WRITE_APPROVAL, TASK_WRITE_NOT_APPLICABLE, TASK_WRITE_ASSIGN,
+    TASK_WRITE_DUE_DATE, TASK_WRITE_CHECKLIST, TASK_WRITE_ATTACHMENT, TASK_WRITE_ISSUE,
+    TASK_WRITE_COMMENT, TASK_WRITE_ADD, TASK_WRITE_RENAME,
 )
+# CX-B1: the one writer of Cancelled / Commissioned, its warnings and refusal wording.
+from . import project_status
+from .project_status import closed_site_task_refusal
 from .utils import (
     attach_residential_template, attach_opex_template,
     calculate_due_dates, recalculate_from_task,
@@ -4132,6 +4141,94 @@ def project_delete(request, project_id):
     return redirect('project_list')
 
 
+# ---------------------------------------------------------------------------
+# CX-B1 — the four close actions on a Residential site (P4). Each is a POST from the
+# overview's modal; the decision is projects/project_status.py's, which re-checks who may
+# act and the site's status under the project's row lock. While PROJECT_CLOSE_ACTIONS_LIVE
+# is off (F3) every one refuses with a message and writes nothing.
+# ---------------------------------------------------------------------------
+
+def _run_close_action(request, project_id, act, success):
+    """Shared body of the four close views: scope, the switch, the writer, the message.
+
+    `act(project)` calls the writer and returns the written row; `success(project)` is the
+    message for it. Always redirects back to the overview, refused or not."""
+    project = _active_project(project_id)
+    # Scope first: someone who cannot see the site gets the 0.2 refusal (404), so the
+    # site's existence is not confirmed; who may ACT is the writer's question.
+    if not user_can_view_project(request.user, project):
+        raise Http404
+    back = redirect('project_overview', project_id=project.project_id)
+    # F3: switched off, nothing is written, whoever asks.
+    if not project_status.close_actions_live():
+        messages.error(request, project_status.NOT_LIVE_MESSAGE)
+        return back
+    try:
+        written = act(project)
+    except project_status.ProjectStatusRefused as refusal:
+        messages.error(request, str(refusal))
+        return back
+    messages.success(request, success(written))
+    return back
+
+
+@login_required
+@require_POST
+def project_cancel(request, project_id):
+    """Cancel a Residential site with a mandatory reason (CX1). Access: the site's BD and
+    the PM side (assigned PM and coordinators), checked by the writer. POST only."""
+    return _run_close_action(
+        request, project_id,
+        lambda project: project_status.cancel_project(project, request.user,
+                                                      request.POST.get('reason', '')),
+        lambda project: f'{project.project_id} is cancelled.')
+
+
+@login_required
+@require_POST
+def project_undo_cancel(request, project_id):
+    """Undo a Residential site's cancellation with a mandatory reason (CX5). Access: the
+    CEO, the Admin and the PM side, checked by the writer. POST only."""
+    return _run_close_action(
+        request, project_id,
+        lambda project: project_status.undo_cancel(project, request.user,
+                                                   request.POST.get('reason', '')),
+        lambda project: (f'The cancellation of {project.project_id} is undone; it is '
+                         f'{project_status.status_label(project.status)} again.'))
+
+
+@login_required
+@require_POST
+def project_complete(request, project_id):
+    """Mark a Residential site Completed with the date completed (CX7, A4). Access: the
+    CEO, the Admin and the PM side, checked by the writer. POST only."""
+    def act(project):
+        # The typed-date range rule first (forms.check_typed_date); the writer then
+        # refuses a missing date, a future one and one before activation.
+        completed_on, error = check_typed_date(request.POST.get('completed_on', ''))
+        if error:
+            raise project_status.ProjectStatusRefused(error)
+        return project_status.complete_project(project, request.user, completed_on,
+                                               request.POST.get('remark', ''))
+    return _run_close_action(
+        request, project_id, act,
+        lambda project: (f'{project.project_id} is marked Completed. O&M has been told it '
+                         f'is ready for handover.'))
+
+
+@login_required
+@require_POST
+def project_reopen(request, project_id):
+    """Reopen a Completed Residential site with a mandatory reason (pre-flight Q3).
+    Access: the CEO, the Admin and the PM side, checked by the writer. POST only."""
+    return _run_close_action(
+        request, project_id,
+        lambda project: project_status.reopen_project(project, request.user,
+                                                      request.POST.get('reason', '')),
+        lambda project: (f'{project.project_id} is reopened; it is '
+                         f'{project_status.status_label(project.status)} again.'))
+
+
 @login_required
 @role_required(['PM', 'Project Coordinator'])
 def project_edit(request, project_id):
@@ -4682,6 +4779,14 @@ def task_add(request, project_id):
         raise Http404
 
     hx = _is_hx(request)
+
+    # CX-B1 (A5): no task is added to a Cancelled or Completed site. The Active-only rule
+    # below already refuses both; this names the reason, in the same response shape.
+    if not site_task_write_allowed(project, TASK_WRITE_ADD, user=request.user):
+        messages.warning(request, closed_site_task_refusal(project))
+        if hx:
+            return render(request, 'projects/task_add_modal.html', {'project': project, 'blocked': True})
+        return redirect('project_overview', project_id=project.project_id)
 
     if project.status != 'Active':
         messages.warning(request, 'Tasks can only be added to active projects.')
@@ -5279,6 +5384,12 @@ def task_rename_save(request, project_id, task_id):
                                                 blocked=blocked))
         messages.error(request, message)
         return redirect('project_overview', project_id=project.project_id)
+
+    # CX-B1 (A5): no rename on a Cancelled or Completed site. A BACKSTOP: _rename_target()
+    # already refuses any site that is not Active (can_rename_task), so this is reached
+    # only if that rule is ever widened.
+    if not site_task_write_allowed(project, TASK_WRITE_RENAME, user=request.user, task=task):
+        return refuse(closed_site_task_refusal(project), blocked=True)
 
     checklist_path = _checklist_link_path(task, project)
     if checklist_path == 'name':
@@ -7263,6 +7374,20 @@ def _apply_task_status_change(task, new_status, profile, request, project, *,
         )
         return _TASK_STATUS_REFUSED
 
+    # RUNG 0x — A CLOSED SITE (CX-B1, A5). Who is blocked: everyone, on a Cancelled site,
+    # except a move caused by a milestone (from_milestone: Finance invoicing and receiving
+    # go on after a cancellation, CX2) and a Finance-role task moved by an active Finance
+    # user. A Completed site allows every status move (closing paperwork, and the
+    # handover's own move), so this rung refuses nothing there. Why here: this is the one
+    # decision path every status move takes (both screens, approve, reject, the milestone
+    # sync and record_handover), so one call closes them all. Below rung 0 so a mirror
+    # keeps its own message; above every write, so a refused move writes nothing.
+    if not site_task_write_allowed(project, TASK_WRITE_STATUS, user=request.user, task=task,
+                                   from_milestone=from_milestone,
+                                   from_handover=from_handover):
+        messages.error(request, closed_site_task_refusal(project))
+        return _TASK_STATUS_REFUSED
+
     # RUNG 0a — A CONFIRMATION TASK FOLLOWS RECEIPTS (FIN-M-B5-5b, K4, FR14). Who is
     # blocked: every person, Admin included, while CLIENT_RECEIPTS_LIVE is on, on the
     # three Finance confirmation tasks of a Residential site. Why: the milestone's
@@ -8191,6 +8316,13 @@ def task_submit_for_approval(request, project_id, task_id):
     if not user_can_submit_task_for_approval(request.user, task, project):
         return HttpResponseForbidden()
 
+    # CX-B1 (A5): no submission, approval or rejection on a Cancelled site, whose tasks
+    # are closed to every write; a Completed site keeps approvals open (closing
+    # paperwork). Asked after the authority check so outsiders still get their 403.
+    if not site_task_write_allowed(project, TASK_WRITE_APPROVAL, user=request.user, task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        return _approval_response(request, project, task)
+
     if not _approval_preconditions(request, task, project):
         return _approval_response(request, project, task)
 
@@ -8399,6 +8531,13 @@ def task_approve(request, project_id, task_id):
     if not user_can_approve_task(request.user, project):
         return HttpResponseForbidden()
 
+    # CX-B1 (A5): no submission, approval or rejection on a Cancelled site, whose tasks
+    # are closed to every write; a Completed site keeps approvals open (closing
+    # paperwork). Asked after the authority check so outsiders still get their 403.
+    if not site_task_write_allowed(project, TASK_WRITE_APPROVAL, user=request.user, task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        return _approval_response(request, project, task)
+
     if not _approval_preconditions(request, task, project):
         return _approval_response(request, project, task)
 
@@ -8570,6 +8709,13 @@ def task_reject(request, project_id, task_id):
 
     if not user_can_approve_task(request.user, project):
         return HttpResponseForbidden()
+
+    # CX-B1 (A5): no submission, approval or rejection on a Cancelled site, whose tasks
+    # are closed to every write; a Completed site keeps approvals open (closing
+    # paperwork). Asked after the authority check so outsiders still get their 403.
+    if not site_task_write_allowed(project, TASK_WRITE_APPROVAL, user=request.user, task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        return _approval_response(request, project, task)
 
     if not _approval_preconditions(request, task, project):
         return _approval_response(request, project, task)
@@ -8826,6 +8972,14 @@ def task_set_not_applicable(request, project_id, task_id):
     if not user_can_mark_task_not_applicable(request.user, task, project):
         return HttpResponseForbidden()
 
+    # CX-B1 (A5): a Cancelled site's tasks are neither marked nor un-marked Not
+    # Applicable; a Completed site allows both (closing paperwork). Asked after the
+    # PM-only gate so outsiders still get their 403.
+    if not site_task_write_allowed(project, TASK_WRITE_NOT_APPLICABLE, user=request.user,
+                                   task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        return back
+
     # The direction is the caller's, not inferred from the current flag: a
     # double-submitted form would otherwise toggle twice and land back where it
     # started, having written two contradictory reasons and two log lines.
@@ -8954,6 +9108,16 @@ def task_assign(request, project_id, task_id):
     candidates = task_assignee_candidates(task.assigned_role, project)
 
     if request.method == 'POST':
+        # CX-B1 (A5): no assigning or reassigning on a Cancelled or Completed site; the
+        # row is redrawn with the message and the modal closed, as on the CL-A refusal.
+        if not site_task_write_allowed(project, TASK_WRITE_ASSIGN, user=request.user,
+                                       task=task):
+            messages.error(request, closed_site_task_refusal(project))
+            if _is_hx(request):
+                resp = _render_task_row_hx(request, project, task)
+                resp['HX-Trigger'] = 'taskAssigned'
+                return resp
+            return redirect('project_overview', project_id=project.project_id)
         prev_assignee = task.assigned_to  # captured before the update, for assignment logging
         assigned_to_id = request.POST.get('assigned_to', '').strip()
         if assigned_to_id:
@@ -9025,6 +9189,15 @@ def task_assign_design_head(request, project_id, task_id):
     candidates = UserProfile.objects.filter(role='Design', is_active=True)
 
     if request.method == 'POST':
+        # CX-B1 (A5): no assigning or reassigning on a Cancelled or Completed site, for the
+        # Design Head as for the PM. HTMX: the row is redrawn and the modal closed, with
+        # the message, as on success.
+        if not site_task_write_allowed(project, TASK_WRITE_ASSIGN, user=request.user,
+                                       task=task):
+            messages.error(request, closed_site_task_refusal(project))
+            if _is_hx(request):
+                return _render_task_assign_design_success_hx(request, project, task)
+            return redirect('project_overview', project_id=project.project_id)
         prev_assignee = task.assigned_to  # captured before the update, for assignment logging
         assigned_to_id = request.POST.get('assigned_to', '').strip()
         if assigned_to_id:
@@ -9084,6 +9257,15 @@ def task_set_due_date(request, project_id, task_id):
     # SCHED-2: the date before this request, so the anchor trigger below fires only
     # when the Civil date really changed (set, moved or cleared).
     due_before = task.due_date
+
+    # CX-B1 (A5): no due-date change on a Cancelled site, for anyone; a Completed site
+    # keeps due dates open (closing paperwork). Asked before the role branches below so
+    # the PM's cascade path is refused too, and nothing is written.
+    if not site_task_write_allowed(project, TASK_WRITE_DUE_DATE, user=request.user, task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        if _is_hx(request):
+            return _render_task_row_hx(request, project, task)
+        return redirect('project_overview', project_id=project.project_id)
 
     if not is_pm:
         # Map UserProfile.role to Task.assigned_role (BD → BD / Sales)
@@ -16083,7 +16265,36 @@ def project_overview(request, project_id):
     # template shows nothing then. One aggregate query.
     plan_summary = site_plan_summary(project)
 
+    # CX-B1 (P4, F3): the header's close buttons and their modals. Nothing at all while
+    # PROJECT_CLOSE_ACTIONS_LIVE is off, and nothing on a tender site (A9), so the page's
+    # pinned query counts are unchanged there. The four helpers read loaded rows and take
+    # this view's user_can_manage_project() answer, so they cost no query. A warning
+    # (P3: 8-9 queries to cancel, 5 to complete) is built only for a person shown that
+    # button, because the modal holds it and makes no request of its own.
+    close_actions = None
+    if project_status.close_actions_live() and project.project_type == 'Residential':
+        close_actions = {
+            'cancel':   user_can_cancel_project(request.user, project, can_manage=is_assigned_pm),
+            'undo':     user_can_undo_cancel(request.user, project, can_manage=is_assigned_pm),
+            'complete': user_can_complete_project(request.user, project,
+                                                  can_manage=is_assigned_pm),
+            'reopen':   user_can_reopen_project(request.user, project, can_manage=is_assigned_pm),
+        }
+        close_actions['any'] = any(close_actions.values())
+        if close_actions['cancel']:
+            close_actions['cancel_warning'] = project_status.cancel_warning(project)
+        if close_actions['complete']:
+            close_actions['complete_warning'] = project_status.complete_warning(project)
+            # The date input's bounds (A4): not in the future, not before activation.
+            close_actions['today'] = timezone.localdate()
+            close_actions['min_date'] = (timezone.localtime(project.activated_at).date()
+                                         if project.activated_at else None)
+        close_actions['reason_min'] = project_status.REASON_MIN_LENGTH
+        close_actions['reason_max'] = project_status.REASON_MAX_LENGTH
+
     return render(request, 'projects/project_overview.html', {
+        # CX-B1: None, or which close actions this viewer may take, with their warnings.
+        'close_actions':               close_actions,
         'project':                     project,
         'plan_summary':                plan_summary,
         'issue_draft':                 _pop_issue_draft(request, f'project:{project.project_id}'),
@@ -16708,6 +16919,14 @@ def upload_task_attachment(request, project_id, task_id):
     if task.phase.project.project_id != project_id:
         return HttpResponseForbidden()
 
+    # CX-B1 (A5): no new files on a Cancelled site's tasks; a Completed site keeps
+    # attachments open (closing paperwork such as the Commissioning Report).
+    if not site_task_write_allowed(project, TASK_WRITE_ATTACHMENT, user=request.user, task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        if _is_hx(request):
+            return _render_attachments_hx(request, project, task)
+        return redirect('task_detail', project_id=project_id, task_id=task_id)
+
     files = request.FILES.getlist('files')
     if not files:
         messages.error(request, 'No files selected.')
@@ -16809,6 +17028,14 @@ def delete_task_attachment(request, project_id, task_id, attach_pk):
     if attach.uploaded_by != profile and profile.role != 'Admin':
         return HttpResponseForbidden()
 
+    # CX-B1 (A5, Q9): a Cancelled site's task files are not deleted either — the site's
+    # record stays as it was cancelled. A Completed site allows it.
+    if not site_task_write_allowed(project, TASK_WRITE_ATTACHMENT, user=request.user, task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        if _is_hx(request):
+            return _render_attachments_hx(request, project, task)
+        return redirect('task_detail', project_id=project_id, task_id=task_id)
+
     attach.is_deleted = True
     attach.deleted_at = timezone.now()
     attach.deleted_by = profile
@@ -16893,6 +17120,11 @@ def checklist_item_complete(request, project_id, task_id, item_id):
         raise Http404
 
     task    = get_object_or_404(Task, pk=task_id, phase__project=project)
+
+    # CX-B1 (A5): no checklist answers on a Cancelled site; a Completed site keeps them
+    # open (closing paperwork). Same response shape as the refusals below.
+    if not site_task_write_allowed(project, TASK_WRITE_CHECKLIST, user=request.user, task=task):
+        return _checklist_error(request, project, task, closed_site_task_refusal(project))
 
     # The item must belong to the version this task is answering — never trust a raw
     # item_id. _checklist_for_task() resolves it: the version the task's answers are on
@@ -17318,6 +17550,13 @@ def create_task_issue(request, project_id, task_id):
         raise Http404
 
     task = get_object_or_404(Task, pk=task_id, phase__project=project)
+
+    # CX-B1 (A5, Q9): no new issue on a Cancelled site's task; a Completed site allows
+    # it. Issues raised on the site itself, and moves of existing issues, are not gated
+    # (Q9: a closed site can still be tidied).
+    if not site_task_write_allowed(project, TASK_WRITE_ISSUE, user=request.user, task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        return redirect('task_detail', project_id=project_id, task_id=task_id)
 
     title       = request.POST.get('title', '').strip()
     description = request.POST.get('description', '').strip()
@@ -17849,6 +18088,14 @@ def create_task_comment(request, project_id, task_id):
     # scope is a separate question and gets its own answer.
     if not user_can_view_project(request.user, project):
         raise Http404
+
+    # CX-B1 (A5, Q9): no new comment or reply on a Cancelled site's task; a Completed
+    # site allows them. Deleting a comment is not gated (Q9).
+    if not site_task_write_allowed(project, TASK_WRITE_COMMENT, user=request.user, task=task):
+        messages.error(request, closed_site_task_refusal(project))
+        if _is_hx(request):
+            return _render_comments_hx(request, project, task)
+        return redirect('task_detail', project_id=project_id, task_id=task_id)
 
     body = request.POST.get('body', '').strip()
     if not body:

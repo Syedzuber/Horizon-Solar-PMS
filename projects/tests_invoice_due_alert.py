@@ -25,6 +25,7 @@ Run with:
 """
 from datetime import date
 from decimal import Decimal
+from unittest import mock
 
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.db import connection
@@ -326,8 +327,17 @@ class NothingSentTests(InvoiceDueBase):
         self.assert_nothing_sent()
 
     def test_cancelled_project(self):
+        # CX-B1 (build answer 2, option A): since CX-B1 the closed-site gate (rung 0x)
+        # refuses every trigger task's Done on a Cancelled site before the alert code runs,
+        # so the gate alone would keep this test green. It is let through here, in this one
+        # test only, so the move reaches Done and only the alert's OWN Cancelled check
+        # (NOT_ACTIONABLE_STATUSES) stands between it and a send. The gate's refusal is
+        # pinned in tests_cx_b1; production code is not patched.
         Project.objects.filter(pk=self.project_a.pk).update(status='Cancelled')
-        self.complete_handover()
+        with mock.patch('projects.views.site_task_write_allowed', return_value=True):
+            self.complete_handover()
+        self.assertEqual(PaymentMilestone.objects.get(pk=self.m3.pk).status,
+                         PaymentMilestone.PENDING)
         self.assert_nothing_sent()
 
     def test_from_milestone_path(self):

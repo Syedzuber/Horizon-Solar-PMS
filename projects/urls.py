@@ -349,6 +349,13 @@ urlpatterns = [
     path('projects/create/',                                   views.project_create,        name='project_create'),       # PM only
     path('projects/<str:project_id>/',                         views.project_detail,        name='project_detail'),
     path('projects/<str:project_id>/delete/',                  views.project_delete,        name='project_delete'),        # Admin only, POST only
+    # CX-B1 — the four close actions on a Residential site, POST only, behind
+    # PROJECT_CLOSE_ACTIONS_LIVE. Cancel: the site's BD and the PM side. Undo, complete,
+    # reopen: the CEO, the Admin and the PM side. The writer decides who.
+    path('projects/<str:project_id>/cancel/',                  views.project_cancel,        name='project_cancel'),
+    path('projects/<str:project_id>/cancel/undo/',             views.project_undo_cancel,   name='project_undo_cancel'),
+    path('projects/<str:project_id>/complete/',                views.project_complete,      name='project_complete'),
+    path('projects/<str:project_id>/reopen/',                  views.project_reopen,        name='project_reopen'),
     path('projects/<str:project_id>/edit/',                    views.project_edit,          name='project_edit'),          # PM only, Draft status only
     path('projects/<str:project_id>/fields/edit/',             views.project_field_edit,    name='project_field_edit'),    # PM/Coordinator, non-Draft only — capacity/contract/target date
     path('projects/<str:project_id>/bd/',                      views.project_set_bd,        name='project_set_bd'),        # FIN-M-B5-1: CEO/Admin/System Admin, Residential only — the site's BD

@@ -208,3 +208,11 @@ BULK_MIN_SITES = 10
 # design_qc_assigned for each site in the same POST (25 Nov: 12:52:41-42, 30 sites, both
 # codes), which the per-code rule above would otherwise count twice.
 BULK_MERGE_SECONDS = 1
+
+# CX-B1 (A7) — the four project close moves, written by projects/project_status.py, one
+# ActivityLog line each. Site activity: deliberately NOT in NON_ACTIVITY_CODES (a person
+# acted on the site) and NOT in MONEY_ACTIVITY_CODES (no line carries an amount).
+PROJECT_CANCELLED_CODE = 'project_cancelled'
+PROJECT_CANCEL_UNDONE_CODE = 'project_cancel_undone'
+PROJECT_COMPLETED_CODE = 'project_completed'
+PROJECT_REOPENED_CODE = 'project_reopened'

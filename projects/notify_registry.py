@@ -630,6 +630,131 @@ NOTIFICATION_EVENTS = _build_registry([
         recipients_rule='Every active Admin.',
         default_state='active',
     ),
+    # CX-B1 (A6). The four project close moves, fired by projects/project_status.py inside
+    # its transaction through notify(), so a refused or rolled-back move sends nothing.
+    # Email starts paused and is sent from a background thread (deferred); in-app is live.
+    # No rupee amount in any text: the cancel notice says only whether money was received.
+    NotificationEvent(
+        code='project_cancelled',
+        label='Site cancelled',
+        module='Projects',
+        tier=TIER_KNOW,
+        channels=('email',),
+        variables=(
+            Variable('site_label', 'The site code, and the customer name when there is one',
+                     'HRP-RES-2026-036 (Ram Prasad)'),
+            Variable('actor_name', 'Who cancelled it', 'Rahul Verma'),
+            Variable('reason', 'Why it was cancelled', 'The customer withdrew the order.'),
+            Variable('from_status', 'The status it was cancelled from', 'Active'),
+            Variable('money_received', 'Whether client money was received: yes or no', 'yes'),
+        ),
+        in_app_text=('{{ actor_name }} cancelled {{ site_label }} (was {{ from_status }}). '
+                     'Money received: {{ money_received }}. Reason: {{ reason }}'),
+        default_subject='Site cancelled: {{ site_label }}',
+        default_body=(
+            'Hello {{ recipient_name }},\n\n'
+            '{{ actor_name }} cancelled {{ site_label }} (was {{ from_status }}).\n\n'
+            'Reason: {{ reason }}\n\n'
+            'Client money received: {{ money_received }}. If yes, Finance will need to '
+            'refund it.\n\n'
+            'The site\'s tasks can no longer be changed. The CEO, Admin or the PM side can '
+            'undo the cancellation.'
+        ),
+        button_label='Open the site',
+        recipients_rule=('Every active CEO, every active Finance Head (every active Finance '
+                         'user when there is none), the site\'s BD and the PM side (the '
+                         'assigned PM and the coordinators), active people only, except the '
+                         'person who cancelled it.'),
+        default_state='paused',
+        deferred=True,
+    ),
+    NotificationEvent(
+        code='project_cancel_undone',
+        label='Site cancellation undone',
+        module='Projects',
+        tier=TIER_KNOW,
+        channels=('email',),
+        variables=(
+            Variable('site_label', 'The site code, and the customer name when there is one',
+                     'HRP-RES-2026-036 (Ram Prasad)'),
+            Variable('actor_name', 'Who undid it', 'Rahul Verma'),
+            Variable('reason', 'Why it was undone', 'The customer confirmed the order again.'),
+            Variable('to_status', 'The status the site is back in', 'Active'),
+        ),
+        in_app_text=('{{ actor_name }} undid the cancellation of {{ site_label }}; it is '
+                     '{{ to_status }} again. Reason: {{ reason }}'),
+        default_subject='Cancellation undone: {{ site_label }}',
+        default_body=(
+            'Hello {{ recipient_name }},\n\n'
+            '{{ actor_name }} undid the cancellation of {{ site_label }}. The site is '
+            '{{ to_status }} again.\n\n'
+            'Reason: {{ reason }}'
+        ),
+        button_label='Open the site',
+        recipients_rule=('The same people as "Site cancelled": every active CEO, the Finance '
+                         'Heads (or Finance), the site\'s BD and the PM side, except the '
+                         'person who undid it.'),
+        default_state='paused',
+        deferred=True,
+    ),
+    NotificationEvent(
+        code='om_handover_ready',
+        label='Site completed, ready for O&M handover',
+        module='Projects',
+        tier=TIER_ACT,
+        channels=('email',),
+        variables=(
+            Variable('site_label', 'The site code, and the customer name when there is one',
+                     'HRP-RES-2026-036 (Ram Prasad)'),
+            Variable('actor_name', 'Who marked it Completed', 'Rahul Verma'),
+            Variable('completed_on', 'The date completed', '14 Dec 2026'),
+            Variable('remark_line', 'The remark with its label, or blank',
+                     'Remark: Net meter fitted on 12 Dec.'),
+        ),
+        in_app_text=('{{ actor_name }} marked {{ site_label }} Completed on {{ completed_on }}. '
+                     'It is ready for O&M handover. {{ remark_line }}'),
+        default_subject='Ready for O&M handover: {{ site_label }}',
+        default_body=(
+            'Hello {{ recipient_name }},\n\n'
+            '{{ actor_name }} marked {{ site_label }} Completed on {{ completed_on }}. The '
+            'site is ready for its O&M handover.\n\n'
+            '{{ remark_line }}'
+        ),
+        button_label='Open the site',
+        recipients_rule=('Every active O&M head (the O&M flag on a PM or Project '
+                         'Coordinator), except the person who marked it Completed.'),
+        default_state='paused',
+        deferred=True,
+    ),
+    NotificationEvent(
+        code='project_reopened',
+        label='Completed site reopened',
+        module='Projects',
+        tier=TIER_KNOW,
+        channels=('email',),
+        variables=(
+            Variable('site_label', 'The site code, and the customer name when there is one',
+                     'HRP-RES-2026-036 (Ram Prasad)'),
+            Variable('actor_name', 'Who reopened it', 'Rahul Verma'),
+            Variable('reason', 'Why it was reopened', 'The inverter has to be replaced.'),
+            Variable('to_status', 'The status the site is back in', 'Active'),
+        ),
+        in_app_text=('{{ actor_name }} reopened {{ site_label }}; it is {{ to_status }} '
+                     'again. Reason: {{ reason }}'),
+        default_subject='Site reopened: {{ site_label }}',
+        default_body=(
+            'Hello {{ recipient_name }},\n\n'
+            '{{ actor_name }} reopened {{ site_label }}, which had been marked Completed. '
+            'It is {{ to_status }} again.\n\n'
+            'Reason: {{ reason }}'
+        ),
+        button_label='Open the site',
+        recipients_rule=('Every active O&M head, every active CEO, the PM side and the '
+                         'site\'s BD, active people only, except the person who reopened '
+                         'it.'),
+        default_state='paused',
+        deferred=True,
+    ),
     NotificationEvent(
         code='boq_acknowledged',
         label='BOQ acknowledged by SCM',

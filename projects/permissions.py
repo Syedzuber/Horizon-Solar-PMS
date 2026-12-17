@@ -6255,3 +6255,229 @@ def user_is_active_admin_or_system_admin(user):
     """
     profile = _user_and_profile_active(user)
     return profile is not None and profile.role in ADMIN_DATA_CORRECTION_ROLES
+
+
+# ---------------------------------------------------------------------------
+# CX-B1 — closing a Residential site: cancel, undo a cancellation, Mark Completed, reopen
+#
+# Who may act (rulings CX1, CX5, CX7 and the CX-B1 pre-flight answers, 16 Dec 2026):
+#     cancel          the site's BD and the PM side (not the CEO, not the Admin: CX1)
+#     undo / reopen   the PM side, the CEO and the Admin (CX5; reopen as undo)
+#     Mark Completed  the PM side, the CEO and the Admin (CX7)
+# "PM side" is the assigned PM, while active and still a PM (F1), and the site's active
+# coordinators. "Admin" is role Admin alone; System Admin is not included (Q1).
+# Each helper also carries the site rule (Residential, not deleted, the starting status,
+# A2 and A9), so a template asks one question. projects/project_status.py, the only
+# writer of these four statuses, asks the same helper again under the project's row lock.
+# ---------------------------------------------------------------------------
+
+#: The two closed statuses. Commissioned is shown as "Completed" (CX10, A8): the stored
+#: value never changed, only its label.
+PROJECT_STATUS_CANCELLED = 'Cancelled'
+PROJECT_STATUS_COMPLETED = 'Commissioned'
+
+#: A2: the statuses a site may be cancelled from, and marked Completed from. Never Draft:
+#: an unstarted site is deleted by the Admin, as before.
+CANCELLABLE_STATUSES = ('Active', 'In Progress', 'On Hold')
+COMPLETABLE_STATUSES = ('Active', 'In Progress')
+
+#: A9: the only project type the four actions exist on. A tender site is closed by its
+#: own workflow (HOTO), which is not built here.
+CLOSE_ACTION_PROJECT_TYPE = 'Residential'
+
+
+def _is_active_admin(user):
+    """True for an active Admin (CX-B1 Q1): role Admin with an active login and profile.
+    System Admin is deliberately left out, as in active_admins() (ruling T-1)."""
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role == 'Admin'
+
+
+def _is_active_ceo(user):
+    """True for an active CEO: role CEO with an active login and profile."""
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role == 'CEO'
+
+
+def _is_active_pm_side(user, project, can_manage=None):
+    """True when `user` is on `project`'s PM side, as the four close actions read it.
+
+    Allowed: the assigned PM while their login and profile are active and their role is
+    still PM (F1: project_managers() and user_can_manage_project() do not check either,
+    so a PM who left or changed role would otherwise keep the power), and the site's
+    coordinators while active. Blocked: everyone else, including a PM of another site.
+
+    `can_manage` is the caller's user_can_manage_project() answer when it has one (the
+    overview computes it once). For a user who is not the assigned PM it can only have
+    come from the coordinator leg, so it is used as that leg's answer and costs no query.
+    """
+    profile = _user_and_profile_active(user)
+    if profile is None or project is None:
+        return False
+    is_assigned_pm = project.assigned_pm_id == profile.pk
+    if is_assigned_pm and profile.role == 'PM':
+        return True
+    if not is_assigned_pm and can_manage is not None:
+        return bool(can_manage)
+    # An assigned PM whose role changed may still sit on the site as a coordinator.
+    return project.coordinators.filter(pk=profile.pk).exists()
+
+
+def _closable_site(project):
+    """True for a Residential site that is not deleted (A9). No query."""
+    return (project is not None and not project.is_deleted
+            and project.project_type == CLOSE_ACTION_PROJECT_TYPE)
+
+
+def user_can_cancel_project(user, project, can_manage=None):
+    """True when `user` may cancel `project` now (CX1, A2, A9).
+
+    Allowed: the site's BD (user_is_site_bd: still an active BD) and the PM side
+    (_is_active_pm_side), on a Residential site that is Active, In Progress or On Hold.
+    On a site with no BD, the PM side only. Blocked, and why: the CEO and the Admin (CX1
+    names the site's BD or PM: the people who sold and run the site decide), another
+    site's BD or PM, anyone deactivated, every other role, and any other status or type.
+    The active O&M handover refusal is the writer's, asked under the lock (Q7).
+    """
+    if not _closable_site(project) or project.status not in CANCELLABLE_STATUSES:
+        return False
+    return user_is_site_bd(user, project) or _is_active_pm_side(user, project, can_manage)
+
+
+def _ceo_admin_or_pm_side(user, project, can_manage):
+    """The CX5 / CX7 people: an active CEO, an active Admin, or the PM side."""
+    return (_is_active_ceo(user) or _is_active_admin(user)
+            or _is_active_pm_side(user, project, can_manage))
+
+
+def user_can_undo_cancel(user, project, can_manage=None):
+    """True when `user` may undo `project`'s cancellation (CX5): the CEO, the Admin or
+    the PM side, on a Cancelled Residential site. Blocked: the site's BD (CX5 does not
+    name them: a cancellation is undone by the people who run the company or the site),
+    Finance, SE and everyone else, and anyone deactivated."""
+    if not _closable_site(project) or project.status != PROJECT_STATUS_CANCELLED:
+        return False
+    return _ceo_admin_or_pm_side(user, project, can_manage)
+
+
+def user_can_complete_project(user, project, can_manage=None):
+    """True when `user` may mark `project` Completed (CX7): the CEO, the Admin or the PM
+    side, on a Residential site that is Active or In Progress. Blocked: the site's BD,
+    Finance, SE and everyone else (completion is the execution side's declaration), and
+    anyone deactivated."""
+    if not _closable_site(project) or project.status not in COMPLETABLE_STATUSES:
+        return False
+    return _ceo_admin_or_pm_side(user, project, can_manage)
+
+
+def user_can_reopen_project(user, project, can_manage=None):
+    """True when `user` may reopen a Completed `project` (pre-flight Q3: the same people
+    as undo and Mark Completed): the CEO, the Admin or the PM side, on a Residential site
+    whose stored status is Commissioned. Blocked as for user_can_complete_project. The
+    active O&M handover refusal is the writer's, asked under the lock (A3)."""
+    if not _closable_site(project) or project.status != PROJECT_STATUS_COMPLETED:
+        return False
+    return _ceo_admin_or_pm_side(user, project, can_manage)
+
+
+def active_finance_heads():
+    """Active Finance Heads (CX-B1 A6, Q4): the flag AND a role in
+    FINANCE_HEAD_HOLDER_ROLES, as user_is_finance_head() reads it, so a flag left on
+    after a role change is ignored."""
+    return _active_profiles().filter(role__in=FINANCE_HEAD_HOLDER_ROLES, is_finance_head=True)
+
+
+def active_om_heads():
+    """Active O&M heads (CX-B1 A6, Q4): the flag AND a role in OM_HOLDER_ROLES, as
+    user_is_om() reads it, so a flag left on after a role change is ignored."""
+    return _active_profiles().filter(role__in=OM_HOLDER_ROLES, is_om=True)
+
+
+def active_pm_side_profiles(project):
+    """The PM side as recipients (CX-B1 A6, F1): the assigned PM only while their login
+    and profile are active and their role is PM, then the coordinators whose login and
+    profile are active. A list, PM first; user loaded with each, because notify() reads
+    user.is_active. NOT project_managers(), which keeps an inactive PM."""
+    people = []
+    pm = project.assigned_pm
+    if pm is not None and pm.is_active and pm.user.is_active and pm.role == 'PM':
+        people.append(pm)
+    seen = {p.pk for p in people}
+    # What it fetches: the site's coordinators whose profile and login are both active,
+    # with their users, in one query. A PM also listed as a coordinator is kept once.
+    for coord in (project.coordinators.filter(is_active=True, user__is_active=True)
+                  .select_related('user')):
+        if coord.pk not in seen:
+            seen.add(coord.pk)
+            people.append(coord)
+    return people
+
+
+# ---------------------------------------------------------------------------
+# CX-B1 (A5) — task writes on a closed site
+#
+# ONE GATE for every task write path. A live site (any status but Cancelled and
+# Commissioned) is unchanged. A Cancelled site refuses every task write, except the
+# Finance flows that must keep working after a cancellation (refunds and receipts, CX2):
+# a move caused by a milestone (from_milestone), and a Finance-role task moved by an
+# active Finance user. receipts.follow_confirmation_task() never comes here: it is
+# exempt by construction (its own writer, apply_confirmation_task_status). A Completed
+# site keeps its closing paperwork open (status moves, approvals, N/A, due dates,
+# checklists, attachments, issues, comments) but takes no new tasks, renames or
+# assignments; the handover's own move (from_handover) is a status move and so allowed.
+# ---------------------------------------------------------------------------
+
+TASK_WRITE_STATUS = 'status'
+TASK_WRITE_APPROVAL = 'approval'            # submit, approve, reject
+TASK_WRITE_NOT_APPLICABLE = 'not_applicable'
+TASK_WRITE_ASSIGN = 'assign'
+TASK_WRITE_DUE_DATE = 'due_date'
+TASK_WRITE_CHECKLIST = 'checklist'
+TASK_WRITE_ATTACHMENT = 'attachment'        # upload and delete
+TASK_WRITE_ISSUE = 'issue'                  # raising an issue on a task (Q9)
+TASK_WRITE_COMMENT = 'comment'              # a comment or reply on a task (Q9)
+TASK_WRITE_ADD = 'add'
+TASK_WRITE_RENAME = 'rename'
+TASK_WRITE_KINDS = frozenset({
+    TASK_WRITE_STATUS, TASK_WRITE_APPROVAL, TASK_WRITE_NOT_APPLICABLE, TASK_WRITE_ASSIGN,
+    TASK_WRITE_DUE_DATE, TASK_WRITE_CHECKLIST, TASK_WRITE_ATTACHMENT, TASK_WRITE_ISSUE,
+    TASK_WRITE_COMMENT, TASK_WRITE_ADD, TASK_WRITE_RENAME,
+})
+#: A5: what a Completed site refuses. Everything else stays open for closing paperwork.
+COMPLETED_SITE_REFUSED_KINDS = frozenset({TASK_WRITE_ADD, TASK_WRITE_RENAME, TASK_WRITE_ASSIGN})
+#: Task.assigned_role of a Finance task. Written as the literal: this module imports no
+#: models (see the note at the top).
+FINANCE_TASK_ROLE = 'Finance'
+
+
+def site_task_write_allowed(project, kind, *, user=None, task=None, from_milestone=False,
+                            from_handover=False):
+    """True when a task write of `kind` may happen on `project` (CX-B1 A5).
+
+    Reads the project's status only, so it answers the same whatever the type. Asks no
+    query: `user`'s profile and `task` are already loaded by every caller.
+
+      * live site (not Cancelled, not Commissioned): always True.
+      * Cancelled: False, except `from_milestone` (Finance invoicing and receiving after
+        a cancellation, CX2) and a status move of a Finance-role `task` by an active
+        Finance `user`. `from_handover` is not an exception: no handover is recorded on
+        a cancelled site.
+      * Commissioned (shown as Completed): False only for adding, renaming and assigning;
+        `from_handover` is a status move and so allowed.
+
+    Raises ValueError for an unknown `kind`: a programming error, never a person's.
+    """
+    if kind not in TASK_WRITE_KINDS:
+        raise ValueError(f'site_task_write_allowed(): unknown kind {kind!r}')
+    status = getattr(project, 'status', None)
+    if status == PROJECT_STATUS_CANCELLED:
+        if from_milestone:
+            return True
+        if kind == TASK_WRITE_STATUS and task is not None \
+                and task.assigned_role == FINANCE_TASK_ROLE:
+            profile = _user_and_profile_active(user)
+            return profile is not None and profile.role == FINANCE_TASK_ROLE
+        return False
+    if status == PROJECT_STATUS_COMPLETED:
+        return kind not in COMPLETED_SITE_REFUSED_KINDS
+    return True

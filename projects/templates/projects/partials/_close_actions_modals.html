@@ -1,0 +1,134 @@
+{% comment %}
+CX-B1 (P3, P4): the four close actions' modals on a Residential site's overview. Included
+only when close_actions.any (PROJECT_CLOSE_ACTIONS_LIVE on and the viewer may take at least
+one action), and each modal only for the action the viewer may take. Every modal is a
+plain POST form with the CSRF token; the view redirects back here with a message. Alpine
+holds only the reason's length (local state, no request). The warning is the one the view
+built (project_status.cancel_warning / complete_warning): shown, never stored, blocking
+nothing. modal-fullscreen-sm-down keeps each form usable at 390 px.
+{% endcomment %}
+
+{% if close_actions.cancel %}
+<div class="modal fade" id="cancelProjectModal" tabindex="-1" aria-labelledby="cancelProjectTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-scrollable modal-fullscreen-sm-down">
+    <form method="post" action="{% url 'project_cancel' project.project_id %}" class="modal-content"
+          x-data="{ reason: '' }">
+      {% csrf_token %}
+      <div class="modal-header">
+        <h5 class="modal-title" id="cancelProjectTitle">Cancel {{ project.project_id }}</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <h6 class="fw-semibold">{{ close_actions.cancel_warning.title }}</h6>
+        {% if close_actions.cancel_warning.lines %}
+          <ul class="small mb-2" id="cancelWarningLines">
+            {% for line in close_actions.cancel_warning.lines %}<li>{{ line }}</li>{% endfor %}
+          </ul>
+        {% else %}
+          <p class="small mb-2">{{ close_actions.cancel_warning.empty }}</p>
+        {% endif %}
+        <p class="small text-muted">{{ close_actions.cancel_warning.footer }}</p>
+        <label class="form-label" for="cancelReason">Reason <span class="text-muted small">({{ close_actions.reason_min }}–{{ close_actions.reason_max }} characters)</span></label>
+        <textarea id="cancelReason" name="reason" class="form-control" rows="3" required
+                  minlength="{{ close_actions.reason_min }}" maxlength="{{ close_actions.reason_max }}"
+                  x-model="reason"></textarea>
+        <div class="form-text" x-text="reason.trim().length + ' / {{ close_actions.reason_max }}'"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Keep the site</button>
+        <button type="submit" class="btn btn-danger" :disabled="reason.trim().length < {{ close_actions.reason_min }}">Cancel the site</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% if close_actions.undo %}
+<div class="modal fade" id="undoCancelModal" tabindex="-1" aria-labelledby="undoCancelTitle" aria-hidden="true">
+  <div class="modal-dialog modal-fullscreen-sm-down">
+    <form method="post" action="{% url 'project_undo_cancel' project.project_id %}" class="modal-content"
+          x-data="{ reason: '' }">
+      {% csrf_token %}
+      <div class="modal-header">
+        <h5 class="modal-title" id="undoCancelTitle">Undo the cancellation of {{ project.project_id }}</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small">The site goes back to the status it was cancelled from, and its tasks can be changed again.</p>
+        <label class="form-label" for="undoCancelReason">Reason <span class="text-muted small">({{ close_actions.reason_min }}–{{ close_actions.reason_max }} characters)</span></label>
+        <textarea id="undoCancelReason" name="reason" class="form-control" rows="3" required
+                  minlength="{{ close_actions.reason_min }}" maxlength="{{ close_actions.reason_max }}"
+                  x-model="reason"></textarea>
+        <div class="form-text" x-text="reason.trim().length + ' / {{ close_actions.reason_max }}'"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        <button type="submit" class="btn btn-brand" :disabled="reason.trim().length < {{ close_actions.reason_min }}">Undo the cancellation</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% if close_actions.complete %}
+<div class="modal fade" id="completeProjectModal" tabindex="-1" aria-labelledby="completeProjectTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-scrollable modal-fullscreen-sm-down">
+    <form method="post" action="{% url 'project_complete' project.project_id %}" class="modal-content">
+      {% csrf_token %}
+      <div class="modal-header">
+        <h5 class="modal-title" id="completeProjectTitle">Mark {{ project.project_id }} Completed</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <h6 class="fw-semibold">{{ close_actions.complete_warning.title }}</h6>
+        {% if close_actions.complete_warning.lines %}
+          <ul class="small mb-2" id="completeWarningLines">
+            {% for line in close_actions.complete_warning.lines %}<li>{{ line }}</li>{% endfor %}
+          </ul>
+        {% else %}
+          <p class="small mb-2">{{ close_actions.complete_warning.empty }}</p>
+        {% endif %}
+        <p class="small text-muted">{{ close_actions.complete_warning.footer }}</p>
+        <label class="form-label" for="completedOn">Date completed</label>
+        <input type="date" id="completedOn" name="completed_on" class="form-control mb-2" required
+               value="{{ close_actions.today|date:'Y-m-d' }}" max="{{ close_actions.today|date:'Y-m-d' }}"
+               {% if close_actions.min_date %}min="{{ close_actions.min_date|date:'Y-m-d' }}"{% endif %}>
+        <label class="form-label" for="completeRemark">Remark <span class="text-muted small">(optional)</span></label>
+        <textarea id="completeRemark" name="remark" class="form-control" rows="2"
+                  maxlength="{{ close_actions.reason_max }}"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        <button type="submit" class="btn btn-brand">Mark Completed</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% if close_actions.reopen %}
+<div class="modal fade" id="reopenProjectModal" tabindex="-1" aria-labelledby="reopenProjectTitle" aria-hidden="true">
+  <div class="modal-dialog modal-fullscreen-sm-down">
+    <form method="post" action="{% url 'project_reopen' project.project_id %}" class="modal-content"
+          x-data="{ reason: '' }">
+      {% csrf_token %}
+      <div class="modal-header">
+        <h5 class="modal-title" id="reopenProjectTitle">Reopen {{ project.project_id }}</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small">The site goes back to the status it was completed from and its date completed is cleared. A site with an O&amp;M handover record cannot be reopened until the record is withdrawn.</p>
+        <label class="form-label" for="reopenReason">Reason <span class="text-muted small">({{ close_actions.reason_min }}–{{ close_actions.reason_max }} characters)</span></label>
+        <textarea id="reopenReason" name="reason" class="form-control" rows="3" required
+                  minlength="{{ close_actions.reason_min }}" maxlength="{{ close_actions.reason_max }}"
+                  x-model="reason"></textarea>
+        <div class="form-text" x-text="reason.trim().length + ' / {{ close_actions.reason_max }}'"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        <button type="submit" class="btn btn-brand" :disabled="reason.trim().length < {{ close_actions.reason_min }}">Reopen the site</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}

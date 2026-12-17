@@ -384,7 +384,12 @@ ACTION_CATEGORIES = (
     ('Issues', frozenset(), ('issue_',)),
     ('Site setup', frozenset({
         'opex_site_created', 'project_activated', 'project_created_from_zoho',
-        'pm_assigned', 'project_coordinators_updated', 'project_fields_edited'}),
+        'pm_assigned', 'project_coordinators_updated', 'project_fields_edited',
+        # CX-B1 (pre-flight answer Q6): the four close moves of project_status.py. Their
+        # labels come from the naming rule ("Project cancelled" ...): CODE_KIND_LABELS
+        # must equal activity_codes.FORMERLY_BLANK_CODES, which these never were.
+        'project_cancelled', 'project_cancel_undone', 'project_completed',
+        'project_reopened'}),
         ('site_qaqc_', 'qaqc_visit_')),
     ('Documents', frozenset({'project_file_uploaded', 'file_deleted'}), ()),
     ('Finance', frozenset(), ('milestone_',)),
