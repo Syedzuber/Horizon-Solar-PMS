@@ -12,7 +12,8 @@ WHO (O3): permissions.user_can_view_finance_type_pages — Finance (the Finance 
 included), CEO, Admin and System Admin with an active login and profile. The contract
 value is shown only where permissions.user_can_see_contract_value allows (R12).
 
-SCOPE (D23): permissions.dashboard_live_sites() (not deleted, not test, not Cancelled),
+SCOPE (D23): permissions.dashboard_not_cancelled_sites() (not deleted, not test, not
+Cancelled; a money scope that keeps Completed sites, CX-B2 answer 7),
 CAPEX. "In execution" (the default chip) is every one of those not in Draft — the
 dashboard CAPEX card's own count (views_finance_dashboard._site_figures), so the card and
 the chip always show the same number. "All" adds the Drafts, each with a Draft pill, as on
@@ -33,7 +34,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
 from .decorators import _forbidden, login_required
-from .permissions import (dashboard_live_sites, user_can_see_contract_value,
+from .permissions import (dashboard_not_cancelled_sites, user_can_see_contract_value,
                           user_can_view_finance_type_pages)
 from .site_bd import display_name
 # _header is the Residential page's header rule (back link and crumb), shared so the
@@ -90,11 +91,11 @@ def _date_text(value):
 
 
 def _sites():
-    """Query 1. Every live CAPEX site (D23: permissions.dashboard_live_sites(), the
+    """Query 1. Every live CAPEX site (D23: permissions.dashboard_not_cancelled_sites(), the
     dashboard card's own scope), Draft included — the view splits them by chip — with the
     PM and the PM's login in the same query, so a row's name costs nothing more. Ordered
     by project id (answer 2)."""
-    return list(dashboard_live_sites()
+    return list(dashboard_not_cancelled_sites()
                 .filter(project_type=CAPEX)
                 .select_related('assigned_pm__user')
                 .order_by('project_id'))

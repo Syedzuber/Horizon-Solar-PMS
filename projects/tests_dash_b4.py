@@ -520,7 +520,8 @@ class CardAdditionTests(B4Fixture):
         self.assertContains(page, 'data-past-target')
         self.assertFalse(view.clear)
         self.assertIsNone(self._view_of(self.pm, ok)[1].past_target)
-        self.assertIsNone(self._view_of(self.pm, done)[1].past_target)
+        # CX-B2: a Completed site has left the Live list, so it has no card to flag.
+        self.assertNotIn(done.pk, [v.card.id for v in self._get(self.pm).context['cards']])
 
     def test_past_target_when_the_forecast_finish_is_past_it(self):
         site = self._site(civil_due=date(2026, 11, 10))

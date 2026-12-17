@@ -52,7 +52,7 @@ from django.views.decorators.http import require_safe
 
 from .decorators import _forbidden, login_required
 from .models import PaymentRequest
-from .permissions import (dashboard_live_sites, user_can_enter_epc_profit,
+from .permissions import (dashboard_not_cancelled_sites, user_can_enter_epc_profit,
                           user_can_view_epc_profit, user_can_view_finance_dashboard,
                           user_can_view_finance_head_page,
                           user_can_view_finance_type_pages, user_can_view_finance_work,
@@ -115,7 +115,9 @@ def _card(key, count, title, context, button, href, tone):
 
 def _site_figures():
     """The project-type cards' site counts, ONE aggregate over
-    permissions.dashboard_live_sites() (D9: not deleted, not a test site, not Cancelled):
+    permissions.dashboard_not_cancelled_sites() (not deleted, not a test site, not
+    Cancelled; CX-B2 answer 7: a money scope, so a Completed site stays counted and the
+    Residential card still equals the Finance Head's booked-sites count):
 
         residential        live Residential sites that are not Draft (activated: Active,
                            In Progress, Commissioned, On Hold — finance_head's
@@ -132,7 +134,7 @@ def _site_figures():
         capex              CAPEX sites in execution, the RESCO rule (answer 6)
     """
     in_execution = ~Q(status=DRAFT)
-    return dashboard_live_sites().aggregate(
+    return dashboard_not_cancelled_sites().aggregate(
         residential=Count('pk', filter=Q(project_type='Residential') & in_execution),
         residential_draft=Count('pk', filter=Q(project_type='Residential', status=DRAFT)),
         resco=Count('pk', filter=Q(project_type='OPEX') & in_execution),

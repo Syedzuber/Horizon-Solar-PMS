@@ -197,9 +197,17 @@ class Command(BaseCommand):
         # Mirrors excluded (R-20). This is not only a wrong number if they are in:
         # has_open_work below GATES THE SEND on it, so a mirror could flip somebody
         # from "no digest" to "digest" and email them about work they cannot do.
+        #
+        # CX-B2: only tasks on a not soft-deleted, work-open or Draft site (answer 4).
+        # Before this the metric had no site filter at all, so open tasks on deleted and
+        # Cancelled sites counted and could send somebody a digest about work nobody will
+        # ever do. A Completed site's open tasks still count: A5 keeps them workable.
         assigned_map = dict(
             Task.objects
-            .filter(assigned_to__in=recipient_pks)
+            .filter(assigned_to__in=recipient_pks,
+                    phase__project__is_deleted=False,
+                    phase__project__status__in=(Project.WORK_OPEN_SITE_STATUSES
+                                                + Project.NOT_YET_LIVE_SITE_STATUSES))
             .filter(human_owned_tasks_q())
             .filter(applicable_tasks_q())
             .exclude(status=Task.DONE)
@@ -253,12 +261,14 @@ class Command(BaseCommand):
                 project__is_deleted=False,
                 project__activated_at__isnull=False,
             )
-            # Projects you coordinate — distinct projects per coordinator.
+            # Projects you coordinate — distinct projects per coordinator. A site count, so
+            # live sites only (CX-B2 P2): a Completed or Cancelled site is not one you are
+            # running any more.
             proj_rows = (
                 Project.objects
                 .filter(coordinators__in=coord_pks, is_deleted=False,
-                        activated_at__isnull=False)
-                .exclude(status='Cancelled')
+                        activated_at__isnull=False,
+                        status__in=Project.LIVE_SITE_STATUSES)
                 .values_list('coordinators')
                 .annotate(c=Count('id', distinct=True))
             )
@@ -268,14 +278,16 @@ class Command(BaseCommand):
             # Open tasks across coordinated active projects (status != Done).
             # The worst of the three: this counter has NO assignment term at all, so
             # every mirror on every coordinated site counts. Also a send gate (R-20).
+            # CX-B2: work-open sites, the set the per-person rows use; with activated_at
+            # set this is exactly the old "not Cancelled" (Draft is never activated).
             task_rows = (
                 Task.objects
                 .filter(phase__project__coordinators__in=coord_pks,
                         phase__project__is_deleted=False,
-                        phase__project__activated_at__isnull=False)
+                        phase__project__activated_at__isnull=False,
+                        phase__project__status__in=Project.WORK_OPEN_SITE_STATUSES)
                 .filter(human_owned_tasks_q())
                 .filter(applicable_tasks_q())
-                .exclude(phase__project__status='Cancelled')
                 .exclude(status=Task.DONE)
                 .values_list('phase__project__coordinators')
                 .annotate(c=Count('id', distinct=True))
@@ -284,10 +296,11 @@ class Command(BaseCommand):
                 if cpk in coord_pks:
                     coord_tasks_map[cpk] = c
             # Open (unresolved) issues across coordinated active projects.
+            # CX-B2: work-open, as the open tasks above (same result as "not Cancelled").
             issue_rows = (
                 Issue.objects
-                .filter(project__coordinators__in=coord_pks, **active_proj)
-                .exclude(project__status='Cancelled')
+                .filter(project__coordinators__in=coord_pks,
+                        project__status__in=Project.WORK_OPEN_SITE_STATUSES, **active_proj)
                 .exclude(status__in=UNRESOLVED)
                 .values_list('project__coordinators')
                 .annotate(c=Count('id', distinct=True))
@@ -422,15 +435,19 @@ class Command(BaseCommand):
 
     def _company_totals(self, today):
         """Company-wide totals — every user's activity counts, no actor filter."""
-        from projects.models import Task, ActivityLog
+        from projects.models import Task, ActivityLog, Project
         from projects.utils import human_owned_tasks_q, applicable_tasks_q
 
         # Metric 1: open assigned tasks across active (not soft-deleted) projects.
         # Mirrors excluded (R-20) — the company total must agree with the per-user
-        # rows above it, which exclude them.
+        # rows above it, which exclude them. For the same reason it reads the same site
+        # set (CX-B2 answer 3): work-open or Draft, so a Cancelled site's tasks leave and a
+        # Completed site's stay.
         assigned = (
             Task.objects
-            .filter(assigned_to__isnull=False, phase__project__is_deleted=False)
+            .filter(assigned_to__isnull=False, phase__project__is_deleted=False,
+                    phase__project__status__in=(Project.WORK_OPEN_SITE_STATUSES
+                                                + Project.NOT_YET_LIVE_SITE_STATUSES))
             .filter(human_owned_tasks_q())
             .filter(applicable_tasks_q())
             .exclude(status=Task.DONE)

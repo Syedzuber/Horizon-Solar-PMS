@@ -205,7 +205,8 @@ MOST_ACTIVE_SHOWN = 25
 GONE_QUIET_SHOWN = 30
 TOP_KINDS_SHOWN = 15
 
-#: How a site's stage reads in a table. Cancelled sites never reach these reports' rows.
+#: How a site's stage reads in a table. Cancelled and Completed sites never reach these
+#: reports' rows (report_activity.CREDIT_ONLY_STAGES).
 STAGE_LABELS = {STAGE_EXECUTION: 'Execution', STAGE_DESIGN: 'Design'}
 
 

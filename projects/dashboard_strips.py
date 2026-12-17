@@ -55,14 +55,18 @@ def pm_awaiting_reverification(profile):
     not record the latest rectify round themselves (Q5). The re-verify endpoint asks both
     again; this only decides whether the row says "Re-verify" or "Open".
 
-    The managed sites are manageable_projects_q() over every status, the same set the old
-    dashboard passed (it applied no status filter either). One query for the ids, then
+    The managed sites are manageable_projects_q() over the work-open and not-yet-live
+    statuses (CX-B2 P2): a Completed site's Rectified point is still the PM's to
+    re-verify (A5); a Cancelled site's is nobody's. Before CX-B2 every status counted, as
+    on the old dashboard. One query for the ids, then
     punch_points.awaiting_reverification()'s three.
     """
     # The sites this PM or coordinator manages, as pks: assigned PM or coordinator, the
     # queryset form of user_can_manage_project(). distinct() because the coordinators leg
     # is an M2M join that can repeat a project.
     managed = list(Project.objects.filter(manageable_projects_q(profile))
+                   .filter(status__in=Project.WORK_OPEN_SITE_STATUSES
+                           + Project.NOT_YET_LIVE_SITE_STATUSES)
                    .values_list('pk', flat=True).distinct())
     points = awaiting_reverification(managed)
     for point in points:
@@ -82,8 +86,11 @@ def scm_tile_counts(today):
     """The SCM dashboard's three header tiles, moved from views.dashboard_scm with its
     default (no context) scope, so the numbers match what SCM saw there:
 
-        boq_awaiting      BOQs Submitted and not yet acknowledged, any project (the old
-                          query carried no project filter at all, and is kept as it was)
+        boq_awaiting      BOQs Submitted and not yet acknowledged, on a live or Draft
+                          site that is not soft-deleted (CX-B2: the old query carried no
+                          project filter at all, so deleted, Completed and Cancelled
+                          sites' BOQs counted; RESCO BOQs sit on Draft sites, so Draft
+                          stays)
         deliveries_today  DCs expected today and not fully received, on Active / In
                           Progress projects that are not soft-deleted
         overdue_dcs       DCs past their expected date and still Expected, Partial or
@@ -91,7 +98,10 @@ def scm_tile_counts(today):
 
     Three COUNT queries.
     """
-    boq_awaiting = BOQ.objects.filter(status='Submitted').count()
+    boq_awaiting = BOQ.objects.filter(
+        status='Submitted', project__is_deleted=False,
+        project__status__in=Project.LIVE_SITE_STATUSES + Project.NOT_YET_LIVE_SITE_STATUSES,
+    ).count()
     # project__is_deleted=False: a soft-deleted project keeps its status (often Active),
     # so the status filter alone would count its challans.
     live_challans = DeliveryChallan.objects.filter(
@@ -264,8 +274,9 @@ def scm_open_delivery_issues():
 
 def milestones_awaiting_count():
     """The Finance "Milestones awaiting" tile on the Site Dashboard: Pending client payment
-    milestones on Active or In Progress projects that are Residential and not soft-deleted.
-    One COUNT query.
+    milestones on work-open projects (live or Completed, CX-B2 answer 7: a Completed site's
+    last milestone is still owed) that are Residential and not soft-deleted. A Cancelled
+    site's Pending milestones are nobody's to act on (H26). One COUNT query.
 
     FIN-M-B1 narrowed it from the retired Finance dashboard's rule (rulings R2, R3), which
     counted OPEX/CAPEX and deleted projects too. Residential only is Zuber's ruling R2; the
@@ -275,7 +286,7 @@ def milestones_awaiting_count():
     there is no manager that drops it.
     The retired views.dashboard_finance copy keeps the old, wider rule until it is deleted."""
     return PaymentMilestone.objects.filter(
-        project__status__in=_LIVE_STATUSES,
+        project__status__in=Project.WORK_OPEN_SITE_STATUSES,
         project__project_type='Residential',
         project__is_deleted=False,
         status=PaymentMilestone.PENDING,

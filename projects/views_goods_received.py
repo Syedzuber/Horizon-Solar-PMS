@@ -1,8 +1,8 @@
 """
 GR-B1 — the Goods received page (/deliveries/received/), read only.
 
-Every delivery challan on a live site (dashboard_live_sites(): no test, deleted or
-Cancelled site; Drafts shown), one project type per tab, grouped tender → site →
+Every delivery challan on a not-cancelled site (dashboard_not_cancelled_sites(): no
+test, deleted or Cancelled site; Drafts and Completed sites shown), one project type per tab, grouped tender → site →
 challan, with each challan's goods receipts (GRNs): received and damaged quantities, the
 documents attached at receipt, the damage Issue, and a link to the receipt on the challan
 page. Finance reconciles vendor payments from it; SCM, CEO, Admin and System Admin read
@@ -49,7 +49,7 @@ from .models import (DCLineDamagePhoto, DCLineItem, DeliveryChallan,
                      DeliveryChallanAttachment, GoodsReceipt, GoodsReceiptLine,
                      GOODS_RECEIPT_IMPORTED, RECEIPT_DOCUMENT_LR, RECEIPT_DOCUMENT_OTHER,
                      RECEIPT_DOCUMENT_PHOTO, RECEIPT_DOCUMENT_SIGNED_DC)
-from .permissions import (dashboard_live_sites, user_can_manage_dc_documents,
+from .permissions import (dashboard_not_cancelled_sites, user_can_manage_dc_documents,
                           user_can_view_goods_received, user_has_dc_read_role)
 from .site_breakdown import DC_TO_CONFIRM_STATUSES
 
@@ -384,8 +384,10 @@ def goods_received_context(user, data, today):
     """Everything the page renders, for `user` and the GET query `data`. Split from the
     view so tests can count its queries and read its rows without the base template's
     context processors."""
-    # Every challan on a live site (B3: test, deleted, Cancelled out; Draft in).
-    live = DeliveryChallan.objects.filter(project__in=dashboard_live_sites())
+    # Every challan on a site that is not test, deleted or Cancelled (B3); Draft in.
+    # CX-B2 answer 7: work-open, so a Completed site's deliveries stay on the register
+    # (goods can still arrive and be received there, A5).
+    live = DeliveryChallan.objects.filter(project__in=dashboard_not_cancelled_sites())
 
     # Q1 — every tab's count in one statement; CAPEX is drawn only when it has rows.
     counts = live.aggregate(**{value: Count('pk', filter=Q(project__project_type=value))

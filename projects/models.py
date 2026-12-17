@@ -46,6 +46,25 @@ class Project(models.Model):
         ('Cancelled',    'Cancelled'),
     ]
 
+    # CX-B2 (P1): the named status sets readers use instead of spelling statuses out.
+    # Every status above sits in one of them or in SITE_STATUSES_IN_NO_SET, and
+    # tests_cx_b2 fails when a new status is added without being placed.
+    #   LIVE_SITE_STATUSES          a site being worked on: lists, counts, tiles, urgency,
+    #                               "gone quiet", breakdowns, digest site totals
+    #   WORK_OPEN_SITE_STATUSES     live + Completed: where a person must still act on an
+    #                               open task, which A5 allows on a Completed site (task
+    #                               lists, reminders, digests, the BD home)
+    #   NOT_YET_LIVE_SITE_STATUSES  Draft: not activated. RESCO sites wait here with real
+    #                               work, so a reader that shows Draft today adds this set
+    #                               to the one it uses (CX-B2 answer, Draft correction).
+    # Cancelled is in no set: money readers keep their own rule for it (P4).
+    # Readers that still spell 'Active', 'In Progress' are left as they were on purpose
+    # (CX-B2 answer on On Hold); SECONDARY_FINDINGS lists them for review.
+    LIVE_SITE_STATUSES = ('Active', 'In Progress', 'On Hold')
+    WORK_OPEN_SITE_STATUSES = LIVE_SITE_STATUSES + ('Commissioned',)
+    NOT_YET_LIVE_SITE_STATUSES = ('Draft',)
+    SITE_STATUSES_IN_NO_SET = ('Cancelled',)
+
     # Widened 20 → 30 to hold the OPEX tender-based format `{short_tender_code}-{site_code}`
     # (e.g. IPGCL26-S045) alongside the legacy auto-generated HRP-{PREFIX}-{YEAR}-{NNN}.
     # Additive/safe — nothing depends on the old width. Two formats coexist by design.

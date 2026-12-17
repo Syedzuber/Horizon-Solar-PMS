@@ -32,16 +32,19 @@ THE FIGURES, defined ONCE below by name (ruling 2):
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from django.db.models import (BooleanField, Case, Count, F, Max, Min, OuterRef, Q,
+from django.db.models import (BooleanField, Case, Count, Exists, F, Max, Min, OuterRef, Q,
                               Subquery, Sum, Value, When, Window)
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 
 from .activity_codes import MONEY_ACTIVITY_CODES, NON_ACTIVITY_CODES
-from .models import (ActivityLog, ContractorAttendance, DeliveryChallan, Issue,
-                     PaymentRequest, Project, ProjectPhase, ScheduleBlockTask,
-                     StatusTransition, Task, effective_amount_sum)
-from .permissions import (manageable_projects_q, sites_visible_on_dashboard,
+from .models import (SUBJECT_PROJECT, ActivityLog, ContractorAttendance, DeliveryChallan,
+                     Issue, PaymentMilestone, PaymentRequest, Project, ProjectPhase,
+                     ResidentialHandover, ScheduleBlockTask, StatusTransition, Task,
+                     UserProfile, effective_amount_sum)
+from .permissions import (CLOSE_ACTION_PROJECT_TYPE, PROJECT_STATUS_CANCELLED,
+                          PROJECT_STATUS_COMPLETED, manageable_projects_q,
+                          sites_visible_on_dashboard,
                           user_sees_money_activity_on_dashboard, user_sees_payment_totals)
 from .scheduling import (ANCHOR_TASK_CODE, ELIGIBLE_PROJECT_TYPE, ELIGIBLE_STATUSES,
                          REASON_EXCLUDED, REASON_NEEDS_ANCHOR, REASON_NEEDS_CAPACITY,
@@ -796,3 +799,160 @@ def programs_on_cards(cards):
         if card.program_id is not None and card.program_id not in seen:
             seen[card.program_id] = (card.program_id, card.program_code, card.program_name)
     return list(seen.values())
+
+
+# ---------------------------------------------------------------------------
+# CX-B2 — the Completed and Cancelled tabs
+# ---------------------------------------------------------------------------
+
+#: The closed tabs, as (URL value, stored status). Commissioned is shown as "Completed"
+#: (CX10, A8). The Live tab is the cards above; it has no entry here.
+CLOSED_TABS = {'completed': PROJECT_STATUS_COMPLETED, 'cancelled': PROJECT_STATUS_CANCELLED}
+
+#: The Completed tab lists Residential sites only until tender ruling G59 decides whether
+#: HOTO sets Completed (CX-A2 Q1). The Cancelled tab lists every type.
+COMPLETED_TAB_PROJECT_TYPE = CLOSE_ACTION_PROJECT_TYPE
+
+#: How much of a cancellation reason a row shows; the whole text opens on tap.
+REASON_SHORT_LEN = 120
+
+
+@dataclass
+class ClosedRow:
+    """One site on a closed tab. `closed_on` is a date or None: the typed completion date
+    (commissioned_at) on Completed, the ledger row's IST day on Cancelled."""
+    tab: str                   # 'completed' or 'cancelled'
+    id: int
+    project_id: str
+    code: str
+    site_name: str
+    customer_name: str
+    project_type: str
+    city: str
+    pm_name: str
+    closed_on: object
+    closed_at: object          # the ledger row's moment (aware), for the sort; None if none
+    closed_by: str             # '' when no ledger row names a person
+    reason: str
+    handover: bool             # Completed: an active O&M handover record exists
+    money_received: object     # Cancelled: confirmed money received (Decimal) or None
+
+    @property
+    def money_to_return(self):
+        """True on a Cancelled row whose site has confirmed money received."""
+        return self.money_received is not None and self.money_received > 0
+
+    @property
+    def needs_action(self):
+        """What the Most urgent order puts first: money to return on a Cancelled site, no
+        O&M handover recorded on a Completed one."""
+        return self.money_to_return if self.tab == 'cancelled' else not self.handover
+
+    @property
+    def reason_short(self):
+        return self.reason[:REASON_SHORT_LEN]
+
+    @property
+    def reason_cut(self):
+        return len(self.reason) > REASON_SHORT_LEN
+
+
+def build_closed_site_rows(user, tab, receipts_on=False):
+    """The rows of a closed tab ('completed' or 'cancelled', CLOSED_TABS) for `user`, in no
+    particular order — pass them to sort_closed_rows().
+
+    WHO SEES WHICH SITE does not change between tabs: sites_visible_on_dashboard() decides
+    by role first (a PM sees the sites they manage), then the tab's status filters
+    (CX-B2 P3). The Completed tab is Residential only (COMPLETED_TAB_PROJECT_TYPE).
+
+    The date, the person and the reason come from the LATEST ledger row into the tab's
+    status (StatusTransition, subject 'project'), so after cancel, undo and cancel again
+    the second reason shows. Each is a correlated subquery column on the one site query,
+    and the people are read in one more query: three queries whatever the number of sites
+    (the sites, the people, and nothing per row). `receipts_on` decides "money received"
+    the way the Finance Residential page does: every milestone's confirmed amount with
+    CLIENT_RECEIPTS_LIVE on, the Received milestones' only with it off.
+    """
+    status = CLOSED_TABS[tab]
+    visible = sites_visible_on_dashboard(user, statuses=(status,))
+    if tab == 'completed':
+        visible = visible.filter(project_type=COMPLETED_TAB_PROJECT_TYPE)
+
+    # The newest ledger row that moved this site into the tab's status.
+    latest = (StatusTransition.objects
+              .filter(subject_type=SUBJECT_PROJECT, subject_id=OuterRef('pk'),
+                      to_status=status)
+              .order_by('-occurred_at', '-pk'))
+    qs = visible.select_related('assigned_pm__user').annotate(
+        closed_at=Subquery(latest.values('occurred_at')[:1]),
+        closed_actor=Subquery(latest.values('actor')[:1]),
+        closed_remark=Subquery(latest.values('remark')[:1]),
+    )
+    if tab == 'completed':
+        qs = qs.annotate(handover=Exists(ResidentialHandover.objects.filter(
+            project=OuterRef('pk'), withdrawn_at__isnull=True)))
+    else:
+        # Confirmed money received, as the Finance Residential page's row.received: owed
+        # back to the customer until the refund record exists (CX-A answer 5).
+        money = PaymentMilestone.objects.filter(project=OuterRef('pk'))
+        if not receipts_on:
+            money = money.filter(status=PaymentMilestone.RECEIVED)
+        qs = qs.annotate(money_received=Subquery(
+            money.order_by().values('project').annotate(t=Sum('amount_received'))
+            .values('t')[:1]))
+    sites = list(qs)
+
+    # The people who closed the sites, in one query (no per-row lookup).
+    actor_ids = {s.closed_actor for s in sites if s.closed_actor is not None}
+    people = ({p.pk: p for p in UserProfile.objects.filter(pk__in=actor_ids)
+               .select_related('user')} if actor_ids else {})
+
+    rows = []
+    for s in sites:
+        if tab == 'completed':
+            closed_on = s.commissioned_at
+        else:
+            closed_on = timezone.localdate(s.closed_at) if s.closed_at else None
+        actor = people.get(s.closed_actor)
+        rows.append(ClosedRow(
+            tab=tab, id=s.pk, project_id=s.project_id, code=s.site_code or s.project_id,
+            site_name=s.site_name or '', customer_name=s.customer_name or '',
+            project_type=s.project_type, city=s.city or '',
+            pm_name=_person_name(s.assigned_pm) if s.assigned_pm_id else '',
+            closed_on=closed_on, closed_at=s.closed_at,
+            closed_by=_person_name(actor) if actor is not None else '',
+            reason=s.closed_remark or '',
+            handover=bool(getattr(s, 'handover', False)),
+            money_received=getattr(s, 'money_received', None)))
+    return rows
+
+
+def closed_row_matches(row, q):
+    """The search box on a closed tab: case-insensitive over what the row shows."""
+    if not q:
+        return True
+    haystack = ' '.join((row.code, row.project_id, row.site_name, row.customer_name,
+                         row.city, row.pm_name)).lower()
+    return q.lower() in haystack
+
+
+def sort_closed_rows(rows, order):
+    """A closed tab in D7's two orders. ORDER_LATEST: most recently closed first.
+    ORDER_URGENT: what still needs someone first (a Cancelled site with money to return,
+    a Completed site with no handover recorded), then most recently closed. A row with no
+    ledger moment goes last; ties fall to project_id so the order is stable."""
+    if order not in ORDERS:
+        raise ValueError(f'unknown order {order!r}; expected one of {ORDERS}')
+
+    def moment(row):
+        when = row.closed_at
+        if when is None and row.closed_on is not None:
+            when = timezone.make_aware(datetime.combine(row.closed_on, datetime.min.time()))
+        return _newest_first(when)
+
+    def key(row):
+        if order == ORDER_URGENT:
+            return (0 if row.needs_action else 1, moment(row), row.project_id)
+        return (moment(row), row.project_id)
+
+    return sorted(rows, key=key)

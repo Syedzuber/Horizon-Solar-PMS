@@ -84,6 +84,20 @@
   .gantt-tbd { font-size:.6rem; color:#adb5bd; margin-left:.25rem; }
 </style>
 
+{% comment %}CX-B2 P5: the closed-site banner, from the view's closed_banner (one ledger query
+   on a Cancelled site, none on a Completed one). No amounts.{% endcomment %}
+{% if closed_banner %}
+  {% if closed_banner.kind == 'cancelled' %}
+  <div class="alert alert-danger mb-3" role="status" data-closed-banner="cancelled">
+    Cancelled{% if closed_banner.date %} on {{ closed_banner.date|date:"j M Y" }}{% endif %}{% if closed_banner.by %} by {{ closed_banner.by }}{% endif %}.{% if closed_banner.reason %} Reason: {{ closed_banner.reason }}{% endif %}
+  </div>
+  {% else %}
+  <div class="alert alert-success mb-3" role="status" data-closed-banner="completed">
+    {% if closed_banner.date %}Completed on {{ closed_banner.date|date:"j M Y" }}.{% else %}Completion date not recorded.{% endif %}
+  </div>
+  {% endif %}
+{% endif %}
+
 {# ── 1. Compact project info card ──────────────────────────────────────── #}
 <div class="card shadow-sm mb-3">
   <div class="card-body px-4 py-3">
@@ -96,9 +110,9 @@
         {% if project.status == 'Draft' %}<span class="badge bg-secondary">Draft</span>
         {% elif project.status == 'Active' %}<span class="badge" style="background:var(--hz-green)">Active</span>
         {% elif project.status == 'In Progress' %}<span class="badge bg-primary">In Progress</span>
-        {% elif project.status == 'Commissioned' %}<span class="badge bg-info text-dark">Commissioned</span>
+        {% elif project.status == 'Commissioned' %}<span class="badge bg-success" data-status-badge>{{ project.get_status_display }}</span>{# CX-B2 P5: the label, "Completed" #}
         {% elif project.status == 'On Hold' %}<span class="badge bg-warning text-dark">On Hold</span>
-        {% elif project.status == 'Cancelled' %}<span class="badge bg-danger">Cancelled</span>
+        {% elif project.status == 'Cancelled' %}<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" data-status-badge>{{ project.get_status_display }}</span>
         {% else %}<span class="badge bg-secondary">{{ project.status }}</span>{% endif %}
         {# Closeout 4b: COD is shown from the active record, never by changing the status. cod_active is set on OPEX sites only (cod_card_context). #}
         {% if cod_active %}<a href="#cod-card" class="badge rounded-pill bg-info text-dark text-decoration-none" id="cod-recorded-pill">COD recorded {{ cod_active.cod_date|date:"d M Y" }}</a>{% endif %}

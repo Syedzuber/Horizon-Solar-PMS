@@ -94,10 +94,13 @@ class ScopeTests(BdScopeBase):
         self.assertEqual(self.visible(self.bd1), set())
 
     def test_site_outside_the_status_filter_is_hidden(self):
-        for status in ('Draft', 'Completed', 'On Hold', 'Cancelled'):
+        # CX-B2: BD home reads the work-open set, so a Completed site (stored
+        # 'Commissioned') and an On Hold site stay; Draft and Cancelled are hidden.
+        for status in ('Draft', 'Cancelled'):
             self.site(bd=self.bd1, status=status)
-        in_progress = self.site(bd=self.bd1, status='In Progress')
-        self.assertEqual(self.visible(self.bd1), {in_progress.pk})
+        kept = {self.site(bd=self.bd1, status=status).pk
+                for status in ('In Progress', 'Commissioned', 'On Hold')}
+        self.assertEqual(self.visible(self.bd1), kept)
 
     def test_test_site_stays_listed_as_before(self):
         """Ruling Q4: is_test sites were on the list before BD-1 and stay."""

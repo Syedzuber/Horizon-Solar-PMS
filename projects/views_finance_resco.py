@@ -26,7 +26,8 @@ order's amount (models.VendorOrderProgram / VendorOrderSite). So:
       exactly one site (O4, answer 3).
 
 SCOPE (D11, D23)
-    sites        permissions.dashboard_live_sites() (not deleted, not test, not Cancelled),
+    sites        permissions.dashboard_not_cancelled_sites() (not deleted, not test, not
+                 Cancelled; a money scope that keeps Completed sites, CX-B2 answer 7),
                  RESCO — the dashboard card's own count. Listed: sites in execution (not
                  Draft, TB-1), grouped by tender; a site with no tender, or on a deleted
                  tender, is listed in a last "No tender" group (Zuber, 15 Dec), so the
@@ -76,7 +77,7 @@ from .models import (APPROVAL_APPROVED, APPROVAL_KIND_CONTRACTOR_BILL,
                      GoodsReceipt, PaymentRequest, VendorOrderProgram, VendorOrderSite,
                      effective_amount_sum)
 from .payments import payment_type_q
-from .permissions import (dashboard_live_sites, user_can_view_approval_list,
+from .permissions import (dashboard_not_cancelled_sites, user_can_view_approval_list,
                           user_can_view_finance_head_page, user_can_view_finance_type_pages)
 from .receipts import receipts_live
 from .site_breakdown import site_breakdown
@@ -181,10 +182,10 @@ def _queue(**params):
 # ---------------------------------------------------------------------------
 
 def _sites_qs():
-    """Live RESCO sites (D9 via dashboard_live_sites), Draft included, whatever their
+    """Live RESCO sites (via dashboard_not_cancelled_sites), Draft included, whatever their
     tender: one with no tender or a deleted tender is listed under "No tender" (Zuber,
     15 Dec), so this is the Finance dashboard RESCO card's own site scope."""
-    return dashboard_live_sites().filter(project_type=RESCO)
+    return dashboard_not_cancelled_sites().filter(project_type=RESCO)
 
 
 def _sites():

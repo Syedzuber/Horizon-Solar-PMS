@@ -25,6 +25,19 @@
   /* Controls */
   .sd .listhead { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
   .sd .ctrl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-width: 0; }
+
+  /* CX-B2: the Live / Completed / Cancelled tabs, and a closed tab's rows. The rows stack
+     into one column on a phone so nothing scrolls sideways. */
+  .sd .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .sd .tabs a { padding: 4px 14px; border: 1px solid var(--sd-line); border-radius: 99px; text-decoration: none;
+    color: var(--sd-muted); background: var(--sd-surface); font-size: 13px; font-weight: 500; }
+  .sd .tabs a[aria-current="page"] { background: var(--sd-brand); color: #fff; border-color: transparent; }
+  .sd .closedrow { display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.7fr); gap: 14px;
+    padding: 10px 16px; background: var(--sd-surface); border: 1px solid var(--sd-line); border-radius: 10px; margin-bottom: 8px; }
+  .sd .closedrow a.code { color: var(--sd-brand); text-decoration: none; font-weight: 600; }
+  .sd .closedrow .why { font-size: 12.5px; color: var(--sd-muted); overflow-wrap: anywhere; }
+  .sd .closedrow button.more-why { border: 0; background: none; padding: 0; color: var(--sd-brand); font-size: 12px; }
+  @media (max-width: 640px) { .sd .closedrow { grid-template-columns: minmax(0,1fr); gap: 6px; } }
   .sd .ctrl .form-control, .sd .ctrl .form-select { width: auto; min-width: 0; }
   .sd .ctrl input[type=search] { width: 220px; }
   .sd .seg { display: inline-flex; border: 1px solid var(--sd-line); border-radius: 8px; overflow: hidden; background: var(--sd-surface); }
@@ -155,8 +168,79 @@
     <div class="eyebrow">{{ scope_label }}</div>
     <h1>Site Dashboard <a href="{% url 'tenders_gantt' %}" class="btn btn-sm btn-outline-secondary align-middle ms-2" style="font-size:.8rem;">Tenders Gantt</a></h1>{# DASH-B3 link: same audience as this page #}
     <p class="sub"{% if dates_as_of.stale %} style="color: var(--sd-warn); font-weight: 600;"{% endif %} data-dates-as-of>{{ dates_as_of.text }}</p>{# SCHED-R: last daily schedule_sites run, IST; amber when not today #}
+    {% if closed_tab %}
+    <p class="sub">{% if params.sort == 'urgent' %}{% if closed_tab == 'cancelled' %}Sites with money to return first{% else %}Sites with no O&amp;M handover recorded first{% endif %}, then most recently closed.{% else %}Most recently closed first.{% endif %}{% if closed_tab == 'completed' %} Residential sites only.{% endif %}</p>
+    {% else %}
     <p class="sub">{% if params.sort == 'urgent' %}Most behind plan first, then most open problems.{% else %}Most recent update first.{% endif %} Drafts sit at the bottom. Click a site for detail.</p>
+    {% endif %}
   </div>
+
+  {% comment %}CX-B2 P3: the tabs, only while PROJECT_CLOSE_ACTIONS_LIVE is on (tabs is []
+     otherwise). Live is the default and carries no ?tab=. Each tab keeps the search and
+     the sort.{% endcomment %}
+  {% if tabs %}
+  <nav class="tabs" aria-label="Site status">
+    {% for t in tabs %}<a href="{{ t.href }}" data-tab="{{ t.key }}"{% if t.active %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}
+  </nav>
+  {% endif %}
+
+  {% if closed_tab %}
+  {% comment %}CX-B2 P3: a closed tab. One row per closed site the viewer may see, with the
+     date, the person and (Cancelled) the reason from the latest ledger row. No tiles: the
+     KPI tiles count the Live tab only.{% endcomment %}
+  <div class="listhead">
+    <form method="get" class="ctrl" role="search" aria-label="Search closed sites">
+      <input type="hidden" name="tab" value="{{ closed_tab }}">
+      <input type="search" name="q" value="{{ params.q }}" class="form-control form-control-sm"
+             placeholder="Search code, name, city, PM" aria-label="Search sites" maxlength="100">
+      {% if params.sort != 'latest' %}<input type="hidden" name="sort" value="{{ params.sort }}">{% endif %}
+      <button type="submit" class="btn btn-sm btn-brand">Search</button>
+      {% if filtered %}<a href="{{ clear_href }}" class="btn btn-sm btn-outline-secondary">Clear</a>{% endif %}
+    </form>
+    <div class="ctrl">
+      <span class="eyebrow">Sort</span>
+      <div class="seg" role="group" aria-label="Sort order">
+        {% for s in sort_links %}<a href="{{ s.href }}" aria-current="{% if s.active %}true{% else %}false{% endif %}">{{ s.label }}</a>{% endfor %}
+      </div>
+    </div>
+  </div>
+
+  <div class="sites" id="closed-sites" data-closed-tab="{{ closed_tab }}">
+    {% for v in closed_rows %}
+      <div class="closedrow" data-closed-row="{{ v.row.project_id }}">
+        <div>
+          <a class="code" href="{% url 'project_overview' v.row.project_id %}">{{ v.row.code }}</a> <span class="tag">{{ v.type_label }}</span>
+          <span class="meta">{{ v.row.customer_name }}{% if v.row.site_name and v.row.site_name != v.row.customer_name %} · {{ v.row.site_name }}{% endif %}</span>
+          {% if v.row.pm_name %}<span class="meta">PM {{ v.row.pm_name }}</span>{% endif %}
+        </div>
+        <div>
+          {% if closed_tab == 'completed' %}
+            <span class="meta" data-closed-on>{% if v.row.closed_on %}Completed {{ v.row.closed_on|date:"j M Y" }}{% else %}Completed · Not recorded{% endif %}</span>
+          {% else %}
+            <span class="meta" data-closed-on>{% if v.row.closed_on %}Cancelled {{ v.row.closed_on|date:"j M Y" }}{% else %}Cancelled · date not recorded{% endif %}</span>
+          {% endif %}
+          <span class="meta" data-closed-by>{% if v.row.closed_by %}by {{ v.row.closed_by }}{% else %}by —{% endif %}</span>
+        </div>
+        <div>
+          {% if closed_tab == 'completed' %}
+            <span class="pill {% if v.row.handover %}ok{% else %}warn{% endif %}" data-handover>O&amp;M handover: {% if v.row.handover %}Yes{% else %}No{% endif %}</span>
+          {% else %}
+            {% if v.money_text %}<span class="pill warn" data-money-pill>{{ v.money_text }}</span>{% endif %}
+            {% if v.row.reason %}
+              <div class="why" x-data="{ full: false }" data-reason>
+                <span x-show="!full">{{ v.row.reason_short }}{% if v.row.reason_cut %}…{% endif %}</span>
+                <span x-show="full" x-cloak>{{ v.row.reason }}</span>
+                {% if v.row.reason_cut %}<button type="button" class="more-why" @click="full = !full" x-text="full ? 'Less' : 'More'">More</button>{% endif %}
+              </div>
+            {% endif %}
+          {% endif %}
+        </div>
+      </div>
+    {% empty %}
+      <div class="empty">{% if filtered %}No {{ closed_tab }} sites match this search.{% else %}No {{ closed_tab }} sites to show.{% endif %}</div>
+    {% endfor %}
+  </div>
+  {% else %}
 
   {% comment %}KPI strip (E5). Counted from the same cards the list below is cut from. A filter
      tile is a link that adds ?filter=; on the active tile the link removes it again.{% endcomment %}
@@ -339,6 +423,7 @@
     </div>
   </div>
   {% endif %}
+  {% endif %}{# CX-B2: end of the Live tab #}
 </div>
 <script>
   // Draw the Lucide icons once; Alpine only toggles visibility, so nothing is re-rendered.

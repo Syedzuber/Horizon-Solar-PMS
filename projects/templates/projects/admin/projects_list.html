@@ -14,13 +14,27 @@
   </a>
 </div>
 
-<div class="flex items-center gap-2 mb-4" data-testid="project-type-filter">
+{% comment %}CX-B2 P3: the status chips, only while PROJECT_CLOSE_ACTIONS_LIVE is on. Live is
+   the default and carries no ?tab=; each chip keeps the type filter, and each type chip
+   keeps the status chip.{% endcomment %}
+{% if status_tabs %}
+<div class="flex flex-wrap items-center gap-2 mb-3" data-testid="project-status-filter">
+  {% for t in status_tabs %}
+  <a href="?{% if t.key %}tab={{ t.key }}{% endif %}{% if selected_type %}{% if t.key %}&amp;{% endif %}type={{ selected_type|urlencode }}{% endif %}"
+     data-tab="{{ t.key|default:'live' }}"
+     class="px-3 py-1.5 rounded-lg text-sm font-medium border {% if t.active %}border-transparent text-white{% else %}border-gray-200 bg-white text-gray-600 hover:bg-gray-50{% endif %}"
+     {% if t.active %}style="background:#1a7a4a;" aria-current="page"{% endif %}>{{ t.label }}</a>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="flex flex-wrap items-center gap-2 mb-4" data-testid="project-type-filter">
   <i data-lucide="filter" class="w-4 h-4 text-gray-400"></i>
-  <a href="?"
+  <a href="?{% if selected_tab %}tab={{ selected_tab }}{% endif %}"
      class="px-3 py-1.5 rounded-lg text-sm font-medium border {% if not selected_type %}border-transparent text-white{% else %}border-gray-200 bg-white text-gray-600 hover:bg-gray-50{% endif %}"
      {% if not selected_type %}style="background:#1a7a4a;"{% endif %}>All</a>
   {% for value, label in type_choices %}
-  <a href="?type={{ value|urlencode }}"
+  <a href="?type={{ value|urlencode }}{% if selected_tab %}&amp;tab={{ selected_tab }}{% endif %}"
      class="px-3 py-1.5 rounded-lg text-sm font-medium border {% if selected_type == value %}border-transparent text-white{% else %}border-gray-200 bg-white text-gray-600 hover:bg-gray-50{% endif %}"
      {% if selected_type == value %}style="background:#1a7a4a;"{% endif %}>{{ label }}</a>
   {% endfor %}
@@ -65,12 +79,12 @@
             <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">Active</span>
           {% elif project.status == 'In Progress' %}
             <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">In Progress</span>
-          {% elif project.status == 'Commissioned' %}
-            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-teal-100 text-teal-800">Commissioned</span>
+          {% elif project.status == 'Commissioned' %}{# CX-B2 P5: the status label, "Completed"; green as a finished site #}
+            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800" data-status-badge>{{ project.get_status_display }}</span>
           {% elif project.status == 'On Hold' %}
             <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">On Hold</span>
           {% elif project.status == 'Cancelled' %}
-            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">Cancelled</span>
+            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800" data-status-badge>{{ project.get_status_display }}</span>
           {% else %}
             <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700">{{ project.status }}</span>
           {% endif %}

@@ -209,8 +209,9 @@ class DueTests(FinanceHeadFixture):
         self.assertEqual((r['not_due']['count'], r['not_due']['sum']), (1, D('16')))
         # Missing and N/A triggers have no date to count from.
         self.assertEqual(r['due']['undated_count'], 2)
-        # Coverage still counts the Draft and Cancelled sites' milestones.
-        self.assertEqual(r['coverage']['total'], 9)
+        # Coverage still counts the Draft site's milestones; the Cancelled site
+        # has no money in play, so it drops out (CX-B2, as on the Residential page).
+        self.assertEqual(r['coverage']['total'], 7)
 
     def test_oldest_due_since_is_the_trigger_done_date_or_activation(self):
         s1 = self.site(activated_at=self.ago(40))

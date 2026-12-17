@@ -101,11 +101,12 @@ from django.utils import timezone
 from .client_money import money_in, owed
 from .milestone_queries import annotate_trigger_done
 from .models import (APPROVAL_APPROVED, APPROVAL_KIND_CONTRACTOR_BILL,
-                     ContractorBillDetail, PaymentMilestone, PaymentRequest,
+                     ContractorBillDetail, PaymentMilestone, PaymentReceipt, PaymentRequest,
                      PaymentRequestHold, Project, Task, VendorOrderSite,
                      effective_amount_sum)
 from .payments import (committed_total_subquery, exclude_test_site_payments,
                        payment_type_q)
+from .permissions import PROJECT_STATUS_CANCELLED
 
 RESIDENTIAL = 'Residential'
 TYPES = ('Residential', 'OPEX', 'CAPEX')
@@ -115,6 +116,8 @@ TYPES = ('Residential', 'OPEX', 'CAPEX')
 ACTIVATED_STATUSES = ('Active', 'In Progress', 'Commissioned', 'On Hold')
 # H26: Pending milestones on these sites are nobody's to act on (as on Finance work).
 NOT_ACTIONABLE_STATUSES = ('Draft', 'Cancelled')
+# CX-B2: the closed status, from the one place it is named (permissions, CX-B1).
+CANCELLED = PROJECT_STATUS_CANCELLED
 
 PERIODS = ('month', '30d', 'fy')
 BUCKETS = ('0-30', '31-60', '61-90', '90+', 'unknown')
@@ -224,15 +227,42 @@ def live_residential_milestones():
 
 
 def _milestone_rows():
-    """Every milestone on a live Residential site, all statuses, with the site's status
-    and activation time and the R8 trigger state. ONE query: annotate_trigger_done adds
-    three correlated subqueries, not queries. order_by() clears Meta.ordering, which
-    this read does not need."""
-    qs = annotate_trigger_done(live_residential_milestones())
+    """Every milestone on a live Residential site, all statuses, with the site, its status
+    and activation time, the R8 trigger state and whether a receipt waits on it. ONE
+    query: annotate_trigger_done adds three correlated subqueries and receipt_waiting one
+    more (an EXISTS, CX-B2), not queries. order_by() clears Meta.ordering, which this read
+    does not need."""
+    # receipt_waiting: a receipt recorded or queried and not yet confirmed — the
+    # "waiting" the Finance Residential page uses to keep a Cancelled site listed.
+    waiting = PaymentReceipt.objects.filter(
+        milestone=OuterRef('pk'),
+        status__in=(PaymentReceipt.RECORDED, PaymentReceipt.QUERIED))
+    qs = annotate_trigger_done(live_residential_milestones()).annotate(
+        receipt_waiting=Exists(waiting))
     return qs.order_by().values(
         'milestone_name', 'status', 'amount', 'amount_received', 'invoice_amount',
-        'invoice_date', 'received_date', 'project__status', 'project__activated_at',
-        'trigger_status', 'trigger_na', 'trigger_done_at')
+        'invoice_date', 'received_date', 'project', 'project__status',
+        'project__activated_at', 'trigger_status', 'trigger_na', 'trigger_done_at',
+        'receipt_waiting')
+
+
+def cancelled_sites_with_money_in_play(rows, receipts_on):
+    """The pks of the Cancelled sites among `rows` (_milestone_rows() dicts) whose money is
+    still in play, by the Finance Residential page's rule (CX-A answers 5 and 6, CX-B2
+    pre-flight answer 10): an Invoiced milestone, a receipt waiting for Finance (switch on
+    only, as that page reads receipts only then), or confirmed money received (switch on:
+    every milestone's amount_received; off: Received milestones' only, answer 13), which is
+    owed back until the refund record exists. No query."""
+    in_play, received = set(), {}
+    for row in rows:
+        if row['project__status'] != CANCELLED:
+            continue
+        site = row['project']
+        if row['status'] == PaymentMilestone.INVOICED or (receipts_on and row['receipt_waiting']):
+            in_play.add(site)
+        if receipts_on or row['status'] == PaymentMilestone.RECEIVED:
+            received[site] = received.get(site, ZERO) + (row['amount_received'] or ZERO)
+    return in_play | {site for site, total in received.items() if total > ZERO}
 
 
 def due_state(row):
@@ -282,10 +312,18 @@ def _incoming(today, start, receipts_on=False):
     ageing = {'buckets': _buckets(),
               'basis': {'invoice_date': 0, 'trigger_date': 0, 'unknown': 0}}
 
-    for row in _milestone_rows():
+    rows = list(_milestone_rows())
+    cancelled_in_play = cancelled_sites_with_money_in_play(rows, receipts_on)
+    for row in rows:
         amount = row['amount']
-        coverage['total'] += 1
-        coverage['with_amount' if amount is not None else 'without_amount'] += 1
+        # CX-B2 (pre-flight answer 10): a Cancelled site's milestones count towards
+        # coverage only while its money is in play, as that site is listed on the Finance
+        # Residential page only then. Coverage alone: the money figures below follow
+        # their own rules (H26 already drops a Cancelled site's Pending milestones).
+        if not (row['project__status'] == CANCELLED
+                and row['project'] not in cancelled_in_play):
+            coverage['total'] += 1
+            coverage['with_amount' if amount is not None else 'without_amount'] += 1
         status = row['status']
 
         if status == PaymentMilestone.PENDING:

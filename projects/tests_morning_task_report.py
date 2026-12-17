@@ -217,11 +217,18 @@ class ScopeExclusionTests(_Dates, TestCase):
         for kwargs in ({'is_test': True}, {'is_deleted': True},
                        {'status': 'Draft', 'activated': False},
                        {'status': 'Active', 'activated': False},
-                       {'status': 'On Hold'}, {'status': 'Commissioned'},
                        {'status': 'Cancelled'}):
             _, phase = _project(f'Out {kwargs}', **kwargs)
             _task(phase, self.se, due=self.yesterday)
         self.assertEqual(self._se_counts(), (0, 0, 0))
+
+    def test_on_hold_and_completed_projects_are_counted(self):
+        # CX-B2: the report reads work-open sites; a Completed site's open
+        # tasks still have to be done by the person holding them.
+        for status in ('On Hold', 'Commissioned'):
+            _, phase = _project(f'Open {status}', status=status)
+            _task(phase, self.se, due=self.yesterday)
+        self.assertEqual(self._se_counts(), (2, 0, 0))
 
     def test_in_progress_project_is_counted(self):
         _, phase = _project('Busy', status='In Progress')

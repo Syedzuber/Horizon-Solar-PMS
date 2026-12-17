@@ -4994,8 +4994,9 @@ ATTENDANCE_LOGGER_ROLES = frozenset({'Site Engineer'})
 #: deliberately excluded.
 ATTENDANCE_PHOTO_ROLES = frozenset({'SCM', 'Admin', 'CEO'})
 
-#: The Project.status values attendance may be written in — the site is live. A fourth
-#: copy of the pair (SE dashboard, COD_RECORDABLE_STATUSES, REPORT_PROJECT_STATUSES):
+#: The Project.status values attendance may be written in — the site is live. A copy of
+#: the pair (COD_RECORDABLE_STATUSES, scheduling.ELIGIBLE_STATUSES; CX-B2 left these
+#: write gates spelled out, see SECONDARY_FINDINGS):
 #: there is no single "site is live" rule to call (SECONDARY_FINDINGS, ATT-B1).
 ATTENDANCE_SITE_STATUSES = ('Active', 'In Progress')
 
@@ -5552,25 +5553,55 @@ DASHBOARD_MANAGER_ROLES = frozenset({'PM', 'Project Coordinator'})
 
 
 def dashboard_live_sites():
-    """Return every Project the Site Dashboard can ever count, for no one in particular:
-    rule D9, not soft-deleted, not a test site, not Cancelled. Drafts are included.
+    """Return every Project the Site Dashboard's Live list can ever count, for no one in
+    particular: rule D9, not soft-deleted, not a test site, and (CX-B2 P2) a live status
+    or Draft — Project.LIVE_SITE_STATUSES + NOT_YET_LIVE_SITE_STATUSES. Completed and
+    Cancelled sites are not live: they have their own tabs. Drafts are included.
 
     THE ONE PLACE D9 is written. sites_visible_on_dashboard() narrows this by role, and
     site_breakdown.site_breakdown() (TB-1) reads it for a tender's sites with no viewer, so
     the tender page's "Sites in execution" and the dashboard tile cannot disagree. Pure
     queryset, no role test: who may see a figure built on it is the caller's question.
+    A caller that must keep Completed sites (money pages, task holders) reads
+    dashboard_not_cancelled_sites() instead.
     """
     # Import inside the function to avoid a circular import at module level: this module
     # imports no models (see the note on its only top-level import), the same reason
     # sites_visible_on_dashboard() imports Project at call time.
     from .models import Project
 
-    return (Project.objects.filter(is_deleted=False, is_test=False)
-            .exclude(status='Cancelled'))
+    return Project.objects.filter(
+        is_deleted=False, is_test=False,
+        status__in=Project.LIVE_SITE_STATUSES + Project.NOT_YET_LIVE_SITE_STATUSES)
 
 
-def sites_visible_on_dashboard(user):
+def dashboard_not_cancelled_sites():
+    """Return every not soft-deleted, non-test Project except a Cancelled one: the work-open
+    and not-yet-live statuses (Project.WORK_OPEN_SITE_STATUSES + NOT_YET_LIVE_SITE_STATUSES).
+    This is the scope dashboard_live_sites() had before CX-B2.
+
+    For the readers that keep a Completed site (CX-B2 answer 7): the Finance dashboard's
+    type cards and the CAPEX and RESCO pages (a money scope, so the Residential card still
+    equals the Finance Head's booked-sites count), the goods-received register and the
+    Activity report's open tasks per person (work-open: tasks and deliveries can still
+    move on a Completed site, A5). Pure queryset, no role test.
+    """
+    # Import inside the function to avoid a circular import at module level: this module
+    # imports no models (see the note on its only top-level import).
+    from .models import Project
+
+    return Project.objects.filter(
+        is_deleted=False, is_test=False,
+        status__in=Project.WORK_OPEN_SITE_STATUSES + Project.NOT_YET_LIVE_SITE_STATUSES)
+
+
+def sites_visible_on_dashboard(user, statuses=None):
     """Return the Project queryset the common Site Dashboard shows `user` (DASH-B1).
+
+    `statuses` (CX-B2 P3): None for the Live tab, dashboard_live_sites(); a tuple of
+    statuses for a closed tab (Completed or Cancelled), applied to the same not deleted,
+    non-test base. Who sees which site does not change between tabs: the role rule below
+    runs first, then the tab's status filter.
 
     THE ONE PLACE the dashboard's site scope is decided; the data layer
     (site_dashboard.build_site_cards) starts from this and filters nothing by role itself.
@@ -5581,8 +5612,8 @@ def sites_visible_on_dashboard(user):
         anyone else               none (Site Engineer, Design, BD, no profile)
 
     THEN D9, applied here once for every role through dashboard_live_sites(): test sites
-    (is_test), soft-deleted sites and Cancelled sites never appear. Drafts DO appear, at
-    the bottom of every sort.
+    (is_test), soft-deleted sites, and Completed and Cancelled sites (CX-B2) never appear
+    on the Live tab. Drafts DO appear, at the bottom of every sort.
 
     A QA/QC ENGINEER'S SITES ARE NOT ADDED. A PM who is the QA/QC engineer on a site
     someone else manages does not see that site here (ruling 4, 9 Nov); QA/QC grants
@@ -5604,7 +5635,10 @@ def sites_visible_on_dashboard(user):
     if profile is None:
         return Project.objects.none()
 
-    live = dashboard_live_sites()
+    if statuses is None:
+        live = dashboard_live_sites()
+    else:
+        live = Project.objects.filter(is_deleted=False, is_test=False, status__in=statuses)
 
     # Portfolio roles and the Design Head see every live site: their remit is the whole
     # portfolio, exactly as user_can_view_project() already answers for them. Design Head
@@ -5821,17 +5855,13 @@ def user_can_set_site_bd_on(user, project, can_manage=None):
     return bool(can_manage)
 
 
-#: The statuses the BD home lists — the same pair dashboard_bd filtered on before BD-1,
-#: kept as it was by ruling BD1 ("same status filter as today").
-BD_DASHBOARD_STATUSES = ('Active', 'In Progress')
-
-
 def sites_visible_on_bd_dashboard(user):
     """The sites on `user`'s BD home (dashboard_bd): list and tiles (BD-1, ruling BD1,
     9 Dec 2026).
 
-    Who sees what: a BD sees the non-deleted Residential sites in BD_DASHBOARD_STATUSES
-    where they are the site's BD (Project.bd) OR hold any task — any status, Not
+    Who sees what: a BD sees the non-deleted Residential sites in
+    Project.WORK_OPEN_SITE_STATUSES (CX-B2 P4: a Completed site still owes money and
+    still has open tasks, so it stays on the BD home; a Cancelled one leaves) where they are the site's BD (Project.bd) OR hold any task — any status, Not
     Applicable included, because holding the row is the working relationship. Two BDs
     on one site both see it. Test sites stay listed, as before BD-1 (ruling Q4).
 
@@ -5861,7 +5891,7 @@ def sites_visible_on_bd_dashboard(user):
     # The held-task leg: any Task on the outer site assigned to this profile.
     holds_task = Task.objects.filter(phase__project=OuterRef('pk'), assigned_to=profile)
     return (Project.objects
-            .filter(is_deleted=False, status__in=BD_DASHBOARD_STATUSES,
+            .filter(is_deleted=False, status__in=Project.WORK_OPEN_SITE_STATUSES,
                     project_type='Residential')
             .filter(Q(bd=profile) | Q(Exists(holds_task))))
 

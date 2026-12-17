@@ -181,11 +181,14 @@ class ScopeTests(B3aFixture):
     def test_cancelled_is_listed_only_while_money_is_owed(self):
         quiet = self.site(status='Cancelled')
         self.m1_due(quiet)                       # Pending on Cancelled: not owed (H26)
-        self.received(quiet, 'M2')
+        refund = self.site(status='Cancelled')
+        self.received(refund, 'M2')              # CX-B2: money received stays, to return
         owing = self.site(status='Cancelled')
         self.invoiced(owing)
         rows = self.rows()
         self.assertNotIn(quiet.project_id, rows)
+        self.assertEqual(rows[refund.project_id].site_pill,
+                         'Cancelled · money to return ₹25,000')
         self.assertEqual(rows[owing.project_id].site_pill, 'Cancelled')
         self.assertIn('awaiting', rows[owing.project_id].chips)
 

@@ -66,6 +66,7 @@ from .dashboard_strips import (milestones_awaiting_count, pm_awaiting_reverifica
 from .decorators import _forbidden, login_required
 from .design_views import scm_opex_tender_rows
 from .models import DesignAssignment, PaymentRequest, SystemSettings
+from .money_format import format_rupees
 from .payments import payment_counts
 from .permissions import (DASHBOARD_MANAGER_ROLES, user_can_map_attendance,
                           user_can_raise_group_order, user_can_view_ceo_dashboard_lists,
@@ -78,16 +79,19 @@ from .permissions import (DASHBOARD_MANAGER_ROLES, user_can_map_attendance,
                           user_can_view_payment_queue, user_can_view_site_dashboard,
                           user_can_view_reports,  # RPT-B2a: the More row's CEO link
                           user_can_view_vendor_attendance, user_sees_payment_totals)
+from .project_status import close_actions_live
 from .punch_points import open_punch_point_counts
 from .qaqc_views import last_visit_lines, qaqc_engineer_dashboard_context
+from .receipts import receipts_live
 from .scheduling import (BAND_LABELS, ELIGIBLE_PROJECT_TYPE, REASON_EXCLUDED,
                          REASON_NEEDS_ANCHOR, REASON_NEEDS_CAPACITY, REASON_NOT_ELIGIBLE)
 # TB-2: the tender page's activated-site breakdown, drawn here over the tile's own sites.
 from .site_breakdown import site_breakdown
-from .site_dashboard import (EXECUTION_LANE_NAME, LANE_DONE, LANE_EMPTY, LANE_IN_PROGRESS,
-                             ORDER_LATEST, ORDER_URGENT, ORDERS, QUIET_DAYS,
-                             REASON_SCHEDULED, build_site_cards, capacity_totals,
-                             programs_on_cards, sort_cards)
+from .site_dashboard import (CLOSED_TABS, EXECUTION_LANE_NAME, LANE_DONE, LANE_EMPTY,
+                             LANE_IN_PROGRESS, ORDER_LATEST, ORDER_URGENT, ORDERS,
+                             QUIET_DAYS, REASON_SCHEDULED, build_closed_site_rows,
+                             build_site_cards, capacity_totals, closed_row_matches,
+                             programs_on_cards, sort_cards, sort_closed_rows)
 # QUIET_DAYS ("Gone quiet", E5) now lives in site_dashboard beside the rule that uses it
 # (RPT-B2b D3), so the Reports read it from the data layer. Imported here unchanged, so
 # views_tenders_gantt and the tests keep reading views_site_dashboard.QUIET_DAYS.
@@ -564,6 +568,71 @@ def _query(params, **changes):
     return '?' + urlencode({k: v for k, v in merged.items() if v not in ('', None)})
 
 
+#: CX-B2 P3: the tabs, in order, as (URL value, label). '' is Live, the default, and is
+#: never written into the URL.
+TABS = (('', 'Live'), ('completed', 'Completed'), ('cancelled', 'Cancelled'))
+
+
+def _tab(request):
+    """The ?tab= value: 'completed', 'cancelled' or '' (Live). Read only while
+    PROJECT_CLOSE_ACTIONS_LIVE is on (CX-B2 P3): with the switch off there are no tabs and
+    the page is the Live list whatever the URL says. Anything unknown is Live."""
+    if not close_actions_live():
+        return ''
+    tab = request.GET.get('tab', '')
+    return tab if tab in CLOSED_TABS else ''
+
+
+def _tab_links(tab, q, sort):
+    """The tab row, or [] with the switch off. Switching tab keeps the search and the sort
+    (search and sort work inside each tab) and drops the Live-only filters."""
+    if not close_actions_live():
+        return []
+    return [{'key': key or 'live', 'label': label, 'active': key == tab,
+             'href': _query({'q': q, 'sort': sort}, tab=key)} for key, label in TABS]
+
+
+def _closed_view(row, sees_payments):
+    """What a closed-tab row prints. The money figure only for a viewer who may see
+    payment totals (user_sees_payment_totals); everyone else sees the pill without it."""
+    money_text = ''
+    if row.money_to_return:
+        money_text = ('Money to return ' + format_rupees(row.money_received)
+                      if sees_payments else 'Money to return')
+    return {'row': row, 'type_label': TYPE_LABELS.get(row.project_type, row.project_type),
+            'money_text': money_text}
+
+
+def _closed_tab(request, tab, now, sees_payments):
+    """The Completed or Cancelled tab (CX-B2 P3): one row per closed site the viewer may
+    see, with the date, the person and (Cancelled) the reason from the latest ledger row.
+    Search and sort apply inside the tab; the KPI tiles, strips and groups belong to the
+    Live tab and are not drawn. A fixed number of queries whatever the number of sites
+    (site_dashboard.build_closed_site_rows, plus "Dates as of")."""
+    sort = request.GET.get('sort', ORDER_LATEST)
+    if sort not in ORDERS:
+        sort = ORDER_LATEST
+    q = request.GET.get('q', '').strip()[:SEARCH_MAX]
+    params = {'sort': sort, 'q': q, 'tab': tab}
+    rows = [r for r in build_closed_site_rows(request.user, tab, receipts_on=receipts_live())
+            if closed_row_matches(r, q)]
+    profile = request.user.profile
+    return render(request, 'projects/site_dashboard.html', {
+        'closed_tab': tab,
+        'closed_rows': [_closed_view(r, sees_payments) for r in sort_closed_rows(rows, sort)],
+        'tabs': _tab_links(tab, q, sort),
+        'params': params,
+        'sort_links': [{'label': SORT_LABELS[order], 'active': sort == order,
+                        'href': _query(params, sort=order)} for order in ORDERS],
+        'clear_href': _query(params, q=''),
+        'filtered': bool(q),
+        'sees_payments': sees_payments,
+        'dates_as_of': _dates_as_of(now),
+        'scope_label': ('Sites you manage' if profile.role in DASHBOARD_MANAGER_ROLES
+                        else 'All sites'),
+    })
+
+
 def _matches(card, params):
     """The search, type and tender filters, on one card. Search is case-insensitive over
     what the card shows: code, project ID, name, city, PM and tender."""
@@ -971,6 +1040,11 @@ def site_dashboard(request):
     now = timezone.now()
     sees_payments = user_sees_payment_totals(request.user)
 
+    # CX-B2 P3: a closed tab is its own small page; the Live tab below is unchanged.
+    tab = _tab(request)
+    if tab:
+        return _closed_tab(request, tab, now, sees_payments)
+
     cards = build_site_cards(request.user, today=today)
     programs = programs_on_cards(cards)
     params = _params(request, {p[0] for p in programs})
@@ -1015,6 +1089,7 @@ def site_dashboard(request):
         'more_groups': _more_links(request.user, profile),
         **strips,
         'params': params,
+        'tabs': _tab_links('', params['q'], params['sort']),
         'programs': programs,
         'type_labels': TYPE_LABELS,
         'sort_links': [{'label': SORT_LABELS[order], 'active': params['sort'] == order,

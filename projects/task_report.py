@@ -19,10 +19,13 @@ WHICH TASKS (report_tasks_q):
     (utils.human_owned_tasks_q); SECONDARY_FINDINGS records that difference.
   - Internal AND External: a DISCOM follow-up is still somebody's task this morning.
     The email says this makes the counts higher than the CEO Tasks card's (Internal).
-  - on a project that is live: not deleted, activated, status Active or In Progress,
-    not is_test. Active / In Progress is the stat blocks' and tasks_drill_down's
-    predicate, which is the page the email's link opens. It is deliberately NOT
-    reports._active_project_filter, which also admits On Hold and Commissioned.
+  - on a project where the work is still open: not deleted, activated, not is_test, and
+    status in Project.WORK_OPEN_SITE_STATUSES (Active, In Progress, On Hold, Completed).
+    CX-B2 (answers, 17 Dec 2026): this report is a reminder to the person holding the
+    task, and an open task on a Completed site is still workable (A5), so it stays in
+    the report until someone does it or marks it Not Applicable. A Cancelled site's
+    tasks are nobody's to do and leave. The same set as tasks_drill_down, the page the
+    email's link opens, so the counts and that list agree.
 
 THE THREE COUNTS:
   Delayed       task_health.overdue_q(report_date): due date strictly before today
@@ -50,7 +53,7 @@ from django.db.models import Count, Q
 from django.urls import reverse
 
 from .forms import TYPED_DATE_FLOOR
-from .models import Task, UserProfile
+from .models import Project, Task, UserProfile
 from .permissions import managed_project_ids_by_profile
 from .task_health import OPEN_STATUSES, days_overdue, is_overdue, overdue_q
 from .utils import applicable_tasks_q
@@ -67,8 +70,8 @@ ALL_PROJECTS_ROLES = frozenset({'CEO', 'Admin', 'System Admin'})
 #: management's "all active projects". The stored UserProfile.ROLE_CHOICES value.
 MORNING_REPORT_EXCLUDED_ROLES = frozenset({'System Admin'})
 
-#: The project statuses a task must be on. The stat blocks' and tasks_drill_down's set.
-REPORT_PROJECT_STATUSES = ('Active', 'In Progress')
+#: The project statuses a task must be on: work-open (CX-B2), tasks_drill_down's set.
+REPORT_PROJECT_STATUSES = Project.WORK_OPEN_SITE_STATUSES
 
 SCOPE_ALL = 'all active projects'
 #: A manager's scope: the projects they manage, and their own tasks anywhere else. The

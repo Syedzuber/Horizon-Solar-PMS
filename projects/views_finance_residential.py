@@ -234,7 +234,7 @@ class SiteRow:
     state: str = 'nothing'
     state_label: str = ''
     tone: str = 'mut'
-    site_pill: str = ''       # 'Draft' or 'Cancelled'
+    site_pill: str = ''       # 'Draft', 'Cancelled' or 'Cancelled · money to return ₹x' (CX-B2)
     chips: set = field(default_factory=set)
     has_due: bool = False     # something is due from Finance or the client (sort group 1)
     since: object = None      # the oldest date that due thing waits from
@@ -482,11 +482,18 @@ def _build_rows(user, sites, rows, items, receipts, receipts_on):
         tiles['to_collect'] += sum((f['owed'] for f in invoiced if f['owed'] is not None),
                                    ZERO)
 
-        # Answers 5 and 6: a Cancelled site is listed only while money is in play.
-        if project.status == CANCELLED and not (invoiced or waiting):
+        # Answers 5 and 6: a Cancelled site is listed only while money is in play. CX-B2
+        # (CX-A answer 5, pre-flight answer 10): confirmed money received counts as in
+        # play too, since it is owed back to the customer, until the refund record exists.
+        # row.received is that confirmed money (answer 13 above), so "money to return" is
+        # the same figure the row already shows.
+        money_back = project.status == CANCELLED and row.received > ZERO
+        if project.status == CANCELLED and not (invoiced or waiting or money_back):
             continue
         if project.status in (DRAFT, CANCELLED):
             row.site_pill = project.status
+        if money_back:
+            row.site_pill = f'Cancelled · money to return {rupees(row.received)}'
 
         # The chips (answer 7). A Draft site is under "All" only (answer 6).
         row.chips.add('all')

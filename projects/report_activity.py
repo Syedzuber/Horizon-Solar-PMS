@@ -44,7 +44,7 @@ DEFINITIONS (decisions D4-D11 and Zuber's pre-flight rulings 1-7, 28 Nov 2026)
                     "opened the app": sessions last two weeks, so a returning user writes no
                     login row (RPT-A T2).
     active site     a live site (permissions.dashboard_live_sites(): not deleted, not test,
-                    not Cancelled) with a non-bulk ActivityLog human activity row in the
+                    not Completed or Cancelled) with a non-bulk ActivityLog human activity row in the
                     period — the rule site_breakdown()'s "Active today" applies, over a
                     longer window, through the same human_activity_between(). Attendance
                     never makes a site active (5 Nov rule). Rows with no actor count for the
@@ -111,7 +111,8 @@ from django.utils import timezone
 from .activity_codes import BULK_BATCH_GAP_SECONDS, BULK_MERGE_SECONDS, BULK_MIN_SITES
 from .models import (ActivityLog, ContractorAttendance, Project, StatusTransition, Task,
                      TaskTemplate, TaskTemplatePhase, UserProfile)
-from .permissions import dashboard_live_sites
+from .permissions import (PROJECT_STATUS_COMPLETED, dashboard_live_sites,
+                          dashboard_not_cancelled_sites)
 from .site_breakdown import DRAFT_STATUS
 from .site_dashboard import (QUIET_DAYS, card_overdue_q, human_activity_between,
                              human_activity_q, latest_activity_feeds, quiet_days)
@@ -134,13 +135,19 @@ PAIR_WINDOW = timedelta(seconds=5)
 #: be a 300-row batch, far longer than any seen.
 BATCH_LOOKAROUND = timedelta(minutes=10)
 
-#: The Project status dashboard_live_sites() leaves out. A Cancelled site's actions still
-#: credit the person who did them (B1 answer 2); the site is never an active site.
+#: The Project statuses dashboard_live_sites() leaves out. A Cancelled or Completed site's
+#: actions still credit the person who did them (B1 answer 2; CX-B2 for Completed, so the
+#: completion itself shows in the period it happened); the site is never an active site.
 CANCELLED_STATUS = 'Cancelled'
+COMPLETED_STATUS = PROJECT_STATUS_COMPLETED   # 'Commissioned', shown as "Completed" (A8)
 
 STAGE_EXECUTION = 'execution'
 STAGE_DESIGN = 'design'
 STAGE_CANCELLED = 'cancelled'   # credits users only; never counted as an active site
+STAGE_COMPLETED = 'completed'   # CX-B2: credits users only; never counted as an active site
+
+#: The stages whose actions credit people but never make the site active.
+CREDIT_ONLY_STAGES = frozenset({STAGE_CANCELLED, STAGE_COMPLETED})
 
 SOURCE_LOG = 'log'        # a bulk batch of ActivityLog rows
 SOURCE_LEDGER = 'ledger'  # a bulk batch of unpaired StatusTransition rows
@@ -460,7 +467,7 @@ class SiteInfo:
     project_type: str          # stored value: 'OPEX' is shown as RESCO by the page
     program_id: Optional[int]
     program_label: Optional[str]
-    stage: str                 # STAGE_EXECUTION / STAGE_DESIGN / STAGE_CANCELLED, from the status NOW
+    stage: str                 # STAGE_EXECUTION / _DESIGN / _CANCELLED / _COMPLETED, from the status NOW
     program_name: Optional[str] = None   # the tender's label on a report (D5); defaulted, last, so B1's field order holds
 
 
@@ -637,11 +644,12 @@ class Compared:
 # ---------------------------------------------------------------------------
 
 def _credited_sites():
-    """The sites whose actions credit a user: dashboard_live_sites() (not deleted, not test,
-    not Cancelled) plus the Cancelled ones (B1 answer 2). Built as that union rather than
-    restating D9's filters, so a change to the live set reaches this too."""
-    return dashboard_live_sites() | Project.objects.filter(
-        status=CANCELLED_STATUS, is_deleted=False, is_test=False)
+    """The sites whose actions credit a user: every site that is not deleted and not a
+    test site, in ANY status (CX-B2 P2: a report of what happened in a period keeps any
+    site where it happened). Before CX-B2 this was dashboard_live_sites() plus Cancelled;
+    once the live set dropped Completed sites, that union would have lost a Completed
+    site's period activity, the completion itself included."""
+    return Project.objects.filter(is_deleted=False, is_test=False)
 
 
 def _credited_or_no_site_q(prefix=''):
@@ -668,6 +676,7 @@ def _site_info(p):
         # Edge case 5: the status NOW decides, so a site activated between the two
         # periods is "in execution" in both. Its status on a past day is not stored.
         stage=(STAGE_CANCELLED if p.status == CANCELLED_STATUS
+               else STAGE_COMPLETED if p.status == COMPLETED_STATUS
                else STAGE_DESIGN if p.status == DRAFT_STATUS else STAGE_EXECUTION),
         program_name=program.name if program else None)
 
@@ -735,10 +744,12 @@ def _fetch(lo, hi, lo_date, hi_date, today):
                       .values_list('actor_id', 'timestamp'))
 
     # 5. Open tasks per holder, AS OF NOW (D9): any type, not Done, human-owned, not N/A,
-    #    on a live site. Overdue inside the same grouped count, by the PM card's rule.
+    #    on a site where the work is still open. Overdue inside the same grouped count, by
+    #    the PM card's rule. CX-B2: dashboard_not_cancelled_sites(), not the live set, so
+    #    an open task on a Completed site still counts for the person holding it (A5).
     task_rows = list(Task.objects
                      .filter(assigned_to__isnull=False, status__in=OPEN_STATUSES,
-                             phase__project__in=dashboard_live_sites())
+                             phase__project__in=dashboard_not_cancelled_sites())
                      .filter(human_owned_tasks_q() & applicable_tasks_q())
                      .values('assigned_to')
                      .annotate(open=Count('id'), overdue=Count('id', filter=card_overdue_q(today)))
@@ -935,8 +946,9 @@ def _period_activity(period, log_rows, ledger_rows, merged_batches,
             continue
         kind = action_kind_label(code, entity_type)
         act(actor if actor in profiles else None, site_id, moment, kind)
-        # A Cancelled site credits the user (act() above) but is never an active site.
-        if site_id is not None and sites[site_id].stage != STAGE_CANCELLED:
+        # A Cancelled or Completed site credits the user (act() above) but is never an
+        # active site.
+        if site_id is not None and sites[site_id].stage not in CREDIT_ONLY_STAGES:
             site_actions[site_id] += 1
             if actor in profiles:
                 site_people[site_id].add(actor)
@@ -962,7 +974,8 @@ def _period_activity(period, log_rows, ledger_rows, merged_batches,
 
     # Attendance: an action for whoever recorded it, on its date, timed by recorded_at.
     # For the SITE it is counted apart (ruling 4), whoever recorded it: a crew was there
-    # even if the recorder's account has since been closed. Cancelled sites are left out.
+    # even if the recorder's account has since been closed. Cancelled and Completed sites
+    # are left out.
     site_entries = defaultdict(int)
     site_man_days = defaultdict(int)
     site_contractors = defaultdict(set)
@@ -971,7 +984,7 @@ def _period_activity(period, log_rows, ledger_rows, merged_batches,
             continue
         if actor in profiles:
             act(actor, site_id, recorded_at, ATTENDANCE_KIND)
-        if sites[site_id].stage != STAGE_CANCELLED:
+        if sites[site_id].stage not in CREDIT_ONLY_STAGES:
             site_entries[site_id] += 1
             site_man_days[site_id] += headcount
             if vendor or typed:
@@ -1039,7 +1052,7 @@ def _period_activity(period, log_rows, ledger_rows, merged_batches,
         in_design=sum(1 for r in site_rows if r.site.stage == STAGE_DESIGN),
         bulk_only_site_ids=by_label(
             {pk for pk in batch_sites - set(site_actions)
-             if pk in sites and sites[pk].stage != STAGE_CANCELLED}))
+             if pk in sites and sites[pk].stage not in CREDIT_ONLY_STAGES}))
 
     bulk.sort(key=lambda b: (b.started_at, b.actor_name))
     return PeriodActivity(period=period, active_users=active_users,
@@ -1146,7 +1159,7 @@ def accounts_by_role():
 
 def site_roster(today=None):
     """Every live site AS OF NOW (permissions.dashboard_live_sites(): not deleted, not
-    test, not Cancelled; Drafts included), by label, each with its PM and its Gone quiet
+    test, not Completed or Cancelled; Drafts included), by label, each with its PM and its Gone quiet
     figure computed exactly as the Site Dashboard computes it (D3). Two queries, whatever
     the number of sites: the sites, and site_dashboard.latest_activity_feeds(limit=1).
 

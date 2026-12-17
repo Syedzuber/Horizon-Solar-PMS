@@ -31,6 +31,8 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .models import (
     UserProfile, Project, ProjectPhase, Task, DueDateChangeLog, ProjectFieldEditLog,
+    # CX-B2 P5: the closed-site banner reads the project's ledger rows.
+    StatusTransition, SUBJECT_PROJECT,
     Vendor, VendorCategory, VendorBrand,
     BOQ, BOQItem, BOQItemMaster, BOQRevision, Notification, get_standard_boq_items,
     # Session B - the per-row reviewer correction record. Append-only audit; nothing
@@ -315,6 +317,8 @@ from .permissions import (
     # CX-B1: the four close actions' "who" and the one task gate on a closed site (A5).
     user_can_cancel_project, user_can_undo_cancel, user_can_complete_project,
     user_can_reopen_project, site_task_write_allowed,
+    # CX-B2: the closed statuses the admin list's chips filter on.
+    PROJECT_STATUS_CANCELLED, PROJECT_STATUS_COMPLETED,
     TASK_WRITE_STATUS, TASK_WRITE_APPROVAL, TASK_WRITE_NOT_APPLICABLE, TASK_WRITE_ASSIGN,
     TASK_WRITE_DUE_DATE, TASK_WRITE_CHECKLIST, TASK_WRITE_ATTACHMENT, TASK_WRITE_ISSUE,
     TASK_WRITE_COMMENT, TASK_WRITE_ADD, TASK_WRITE_RENAME,
@@ -895,9 +899,12 @@ def tasks_drill_down(request, filter_type):
     # is the drill-through for the four dashboard stat blocks (_pm/_se/_design/_scm
     # task bases), so it must exclude mirrors for the same reason they do — otherwise
     # the card says 3 and the page it links to lists 4.
+    # CX-B2: work-open sites (Project.WORK_OPEN_SITE_STATUSES), so an open task on a
+    # Completed site stays on the list of the person who must still do it (A5); a
+    # Cancelled site's tasks are nobody's to do.
     base_qs = Task.objects.filter(
         phase__project__is_deleted=False,
-        phase__project__status__in=['Active', 'In Progress'],
+        phase__project__status__in=Project.WORK_OPEN_SITE_STATUSES,
         due_date__isnull=False,
     ).filter(human_owned_tasks_q()).filter(applicable_tasks_q()).select_related('phase__project')
 
@@ -1452,9 +1459,11 @@ def dashboard_site_engineer(request):
     # blocked_count: tasks assigned to SE with status='Blocked' (no is_blocked field — verified).
     # pending_grn_count: DCs for this project with status='Expected' (no GRN confirmed yet).
     # issue_count: open issues on this project (Open or In Progress).
+    # CX-B2: work-open sites, so a Completed site with this SE's open tasks stays here
+    # (A5: its tasks are still workable); a Cancelled site leaves.
     projects = Project.objects.filter(
         is_deleted=False,
-        status__in=['Active', 'In Progress'],
+        status__in=Project.WORK_OPEN_SITE_STATUSES,
         phases__tasks__assigned_to=se_profile,
     ).distinct().prefetch_related(
         # Added by B21 for get_current_phase() in the loop below (R-21) — see the
@@ -1609,10 +1618,12 @@ def dashboard_site_engineer(request):
     total_urgent      = sum(p['urgency_count'] for p in projects_data)
 
     # Due-today / due-soon / overdue stat block — drills through to tasks_drill_down.
+    # CX-B2: work-open, as the project cards above and tasks_drill_down, which this
+    # block links to, so the count and the list it opens agree.
     _se_task_base = Task.objects.filter(
         assigned_to=se_profile,
         phase__project__is_deleted=False,
-        phase__project__status__in=['Active', 'In Progress'],
+        phase__project__status__in=Project.WORK_OPEN_SITE_STATUSES,
         due_date__isnull=False,
     ).filter(human_owned_tasks_q()).filter(applicable_tasks_q())
     _se_active = [Task.NOT_STARTED, Task.IN_PROGRESS, Task.BLOCKED]
@@ -1682,11 +1693,14 @@ def dashboard_design(request):
     # from the designer doing it (5 of 5 allocated sites invisible). Residential
     # behaviour is unchanged — Draft Residential projects are still excluded, exactly
     # as before; the exemption is scoped to project_type='OPEX' and nothing else.
+    # CX-B2: live sites (Project.LIVE_SITE_STATUSES), plus Draft for OPEX only, so a
+    # Completed or Cancelled site of either type leaves this list.
     projects_qs = (
         Project.objects.filter(
             Q(assigned_design=design_profile) |
             Q(phases__tasks__assigned_to=design_profile),
-            Q(status__in=['Active', 'In Progress']) | Q(project_type='OPEX'),
+            Q(status__in=Project.LIVE_SITE_STATUSES)
+            | Q(project_type='OPEX', status__in=Project.NOT_YET_LIVE_SITE_STATUSES),
             is_deleted=False,
         )
         .select_related('program', 'design_assignment', 'design_assignment__assigned_to__user')
@@ -1703,7 +1717,9 @@ def dashboard_design(request):
     total_revisions = BOQ.objects.filter(
         Q(project__assigned_design=design_profile) |
         Q(project__phases__tasks__assigned_to=design_profile),
-        Q(project__status__in=['Active', 'In Progress']) | Q(project__project_type='OPEX'),
+        Q(project__status__in=Project.LIVE_SITE_STATUSES)
+        | Q(project__project_type='OPEX',
+            project__status__in=Project.NOT_YET_LIVE_SITE_STATUSES),
         status='Revision Requested',
     ).distinct().count()
 
@@ -3375,9 +3391,13 @@ def _get_ceo_dashboard_context(context=None):
     # n older milestones with no amount recorded"), from the same single query. Part-paid
     # Pending milestones stay out (J3). Switch off: the query below, unchanged (J1).
     fin_client_payment_older = 0
+    # CX-B2 (P4, CX-A answer 6, pre-flight answer 9): money still owed. A Completed site
+    # (work-open) keeps every owed milestone; a Cancelled site counts only an Invoiced
+    # milestone, which is still "to collect" until it is received. Draft has nothing owed.
     _client_owed_scope = PaymentMilestone.objects.filter(
+        Q(project__status__in=Project.WORK_OPEN_SITE_STATUSES)
+        | Q(project__status=PROJECT_STATUS_CANCELLED, status='Invoiced'),
         project__is_deleted=False,
-        project__status__in=['Active', 'In Progress'],
         status__in=['Invoiced', 'Received'],
         amount__isnull=False,
         **_ceo_context_filter(context, 'project__'),
@@ -3444,10 +3464,14 @@ def _get_ceo_dashboard_context(context=None):
     # Mirrors excluded (R-20): a Design mirror reaching Done writes completed_at like
     # any other task, and crediting that completion to its nominal owner attributes
     # another team's finished work to them.
+    #
+    # CX-B2 (pre-flight answer 8): ANY project status. This counts what happened in a
+    # period, so work finished on a site that has since been completed or cancelled still
+    # credits the person who did it. Not deleted here; test sites are left out by
+    # _ceo_context_filter below.
     top_completed = list(
         Task.objects.filter(
             phase__project__is_deleted=False,
-            phase__project__status__in=active_statuses,
             assigned_to__isnull=False,
             assigned_to__is_active=True,
             status=Task.DONE,
@@ -15126,9 +15150,11 @@ def dashboard_bd(request):
     # Trigger 5: No orc_status field on Project model — derived from BD task completion.
     # Task with assigned_role='BD / Sales' in "Sales & Documentation" phase represents ORC.
     # One batch query across all active projects avoids N+1 in the loop below.
+    # CX-B2: the BD home's own statuses (permissions.sites_visible_on_bd_dashboard:
+    # work-open), so a Completed site on the list keeps its paperwork tick.
     orc_done_project_ids = set(
         Task.objects.filter(
-            phase__project__status__in=['Active', 'In Progress'],
+            phase__project__status__in=Project.WORK_OPEN_SITE_STATUSES,
             assigned_role=Task.BD,  # = 'BD / Sales'
             status=Task.DONE,
         ).values_list('phase__project_id', flat=True).distinct()
@@ -16292,9 +16318,31 @@ def project_overview(request, project_id):
         close_actions['reason_min'] = project_status.REASON_MIN_LENGTH
         close_actions['reason_max'] = project_status.REASON_MAX_LENGTH
 
+    # CX-B2 P5: the banner on a closed site. Completed reads the typed completion date
+    # (commissioned_at) and costs no query; Cancelled reads the LATEST ledger row into
+    # Cancelled (after cancel, undo and cancel again, the second one): one query, the
+    # person joined. No amounts here, whoever is reading.
+    closed_banner = None
+    if project.status == PROJECT_STATUS_COMPLETED:
+        closed_banner = {'kind': 'completed', 'date': project.commissioned_at}
+    elif project.status == PROJECT_STATUS_CANCELLED:
+        latest = (StatusTransition.objects
+                  .filter(subject_type=SUBJECT_PROJECT, subject_id=project.pk,
+                          to_status=PROJECT_STATUS_CANCELLED)
+                  .select_related('actor__user').order_by('-occurred_at', '-pk').first())
+        closed_banner = {
+            'kind': 'cancelled',
+            'date': timezone.localdate(latest.occurred_at) if latest else None,
+            'by': ((latest.actor.user.get_full_name() or latest.actor.user.username)
+                   if latest and latest.actor_id else ''),
+            'reason': latest.remark if latest else '',
+        }
+
     return render(request, 'projects/project_overview.html', {
         # CX-B1: None, or which close actions this viewer may take, with their warnings.
         'close_actions':               close_actions,
+        # CX-B2: None, or what the closed-site banner says.
+        'closed_banner':               closed_banner,
         'project':                     project,
         'plan_summary':                plan_summary,
         'issue_draft':                 _pop_issue_draft(request, f'project:{project.project_id}'),
@@ -20495,7 +20543,13 @@ def admin_audit_log(request):
 @login_required
 @role_required(['Admin'])
 def admin_project_list(request):
-    """All projects table inside the Admin Panel. Admin only."""
+    """All projects table inside the Admin Panel. Admin only.
+
+    CX-B2 P3: while PROJECT_CLOSE_ACTIONS_LIVE is on, status chips split the table the way
+    the Site Dashboard's tabs do: Live (the default: live and Draft sites), Completed and
+    Cancelled, held in ?tab= beside ?type=. With the switch off there are no chips and
+    every status is listed, as before.
+    """
     # ?type= carries the STORED project_type ('OPEX', not its 'RESCO' label).
     # Anything else falls back to All.
     type_choices = Project.PROJECT_TYPE_CHOICES
@@ -20503,7 +20557,26 @@ def admin_project_list(request):
     if selected_type not in dict(type_choices):
         selected_type = ''
 
+    # The status chips (CX-B2): ?tab= is read only with the switch on; anything unknown
+    # is Live. Each chip is one status filter on the same not-deleted list.
+    status_tabs = []
+    selected_tab = ''
+    if project_status.close_actions_live():
+        status_filters = {
+            '': Project.LIVE_SITE_STATUSES + Project.NOT_YET_LIVE_SITE_STATUSES,
+            'completed': (PROJECT_STATUS_COMPLETED,),
+            'cancelled': (PROJECT_STATUS_CANCELLED,),
+        }
+        selected_tab = request.GET.get('tab', '')
+        if selected_tab not in status_filters:
+            selected_tab = ''
+        status_tabs = [{'key': key, 'label': label, 'active': key == selected_tab}
+                       for key, label in (('', 'Live'), ('completed', 'Completed'),
+                                          ('cancelled', 'Cancelled'))]
+
     projects = Project.objects.filter(is_deleted=False)
+    if status_tabs:
+        projects = projects.filter(status__in=status_filters[selected_tab])
     if selected_type:
         projects = projects.filter(project_type=selected_type)
     projects = (
@@ -20533,6 +20606,8 @@ def admin_project_list(request):
         'pm_users': pm_users,
         'type_choices': type_choices,
         'selected_type': selected_type,
+        'status_tabs': status_tabs,     # CX-B2: [] while the switch is off
+        'selected_tab': selected_tab,
     })
 
 
