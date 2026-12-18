@@ -138,9 +138,17 @@ class ReceiptFormBase(TestCase):
         return f'href="{self.url(milestone)}"'
 
     def record(self, who, milestone, amount='50000', date=None, **kw):
-        """A receipt recorded straight through the writer, for set-up."""
-        return record_receipt(who.user, milestone, amount,
-                              date or timezone.localdate(), PaymentReceipt.UPI, **kw).receipt
+        """A receipt recorded straight through the writer, for set-up.
+
+        MSR-B2 (ruling 18 Dec): the FR45 state check is switched off HERE, in test code
+        only. Set-up here records several receipts on one milestone in a row, often as the
+        PM side, which FR45 would refuse while one waits; the tests using it are about
+        other things. The state rule is pinned in tests_receipt_record_state. The role
+        check (D6) still runs."""
+        with mock.patch.object(receipts_module, 'receipt_record_state',
+                               return_value=receipts_module.RecordState(True)):
+            return record_receipt(who.user, milestone, amount, date or timezone.localdate(),
+                                  PaymentReceipt.UPI, **kw).receipt
 
 
 # ===========================================================================
@@ -403,8 +411,20 @@ class WarningTests(ReceiptFormBase):
         data.update(record_anyway='on', warning_key=key)
         return self.client_for(who or self.pm).post(self.url(milestone or self.m1), data)
 
+    def confirmed(self, amount, agreed='1000000', **kw):
+        """MSR-B2 (FR45): an earlier receipt on M1 that Finance recorded and ANOTHER
+        Finance user confirmed (FR11), with M1's agreed amount above it — part received,
+        the state in which the PM side may still record, so the PM's POST reaches the E4
+        warnings. Before FR45 these tests used a receipt still waiting for Finance; that
+        state now refuses the PM's save before any warning (FR53), which
+        tests_receipt_record_state pins."""
+        PaymentMilestone.objects.filter(pk=self.m1.pk).update(amount=Decimal(agreed))
+        receipt = self.record(self.fin, self.m1, amount=amount, **kw)
+        confirm_receipt(self.fin_b.user, receipt)
+        return receipt
+
     def test_duplicate_warns_then_tick_saves(self):
-        self.record(self.fin, self.m1, amount='50000')
+        self.confirmed('50000')
         before = self.counts()
         response = self.first_tap(amount='50000')
         self.assertContains(response, 'This may already be on record.')
@@ -418,7 +438,7 @@ class WarningTests(ReceiptFormBase):
         self.assertEqual(PaymentReceipt.objects.count(), 2)
 
     def test_same_reference_warns(self):
-        self.record(self.fin, self.m1, amount='1000', reference='UTR-55')
+        self.confirmed('1000', reference='UTR-55')
         response = self.first_tap(amount='2000', reference='utr-55')
         self.assertContains(response, 'ref UTR-55')
 
@@ -429,8 +449,7 @@ class WarningTests(ReceiptFormBase):
         self.assertEqual(response.status_code, 302)
 
     def test_overpayment_warns_then_tick_saves(self):
-        PaymentMilestone.objects.filter(pk=self.m1.pk).update(amount=Decimal('100000.00'))
-        self.record(self.fin, self.m1, amount='60000', date=datetime.date(2026, 11, 1))
+        self.confirmed('60000', agreed='100000', date=datetime.date(2026, 11, 1))
         response = self.first_tap(amount='50000')
         self.assertContains(response, 'With this receipt, receipts on M1 total ₹1,10,000')
         self.assertEqual(PaymentReceipt.objects.count(), 1)
@@ -442,8 +461,7 @@ class WarningTests(ReceiptFormBase):
         self.assertEqual([m.level_tag for m in saved.context['messages']], ['success'])
 
     def test_exactly_equal_does_not_warn(self):
-        PaymentMilestone.objects.filter(pk=self.m1.pk).update(amount=Decimal('100000.00'))
-        self.record(self.fin, self.m1, amount='60000', date=datetime.date(2026, 11, 1))
+        self.confirmed('60000', agreed='100000', date=datetime.date(2026, 11, 1))
         response = self.client_for(self.pm).post(self.url(self.m1), self.data(amount='40000'))
         self.assertEqual(response.status_code, 302)
 
@@ -453,10 +471,12 @@ class WarningTests(ReceiptFormBase):
         self.assertEqual(PaymentReceipt.objects.count(), 1)
 
     def test_tick_is_not_trusted_when_the_warnings_changed(self):
-        self.record(self.fin, self.m1, amount='50000')
+        self.confirmed('50000')
         key = self.first_tap(amount='50000').context['warning_key']
-        # Another identical receipt is recorded before the second tap.
-        self.record(self.coord, self.m1, amount='50000')
+        # Another identical receipt is recorded before the second tap — and confirmed, so
+        # nothing waits and FR45 still lets the PM save (MSR-B2); the change of warnings
+        # is what this test is about.
+        confirm_receipt(self.fin_b.user, self.record(self.fin, self.m1, amount='50000'))
         response = self.second_tap(key, amount='50000')
         self.assertEqual(response.status_code, 200)
         self.assertNotEqual(response.context['warning_key'], key)
@@ -464,11 +484,14 @@ class WarningTests(ReceiptFormBase):
         self.assertEqual(PaymentReceipt.objects.count(), 2)
 
     def test_double_tap_of_record_anyway_saves_once(self):
-        self.record(self.fin, self.m1, amount='50000')
+        self.confirmed('50000')
         key = self.first_tap(amount='50000').context['warning_key']
         self.assertEqual(self.second_tap(key, amount='50000').status_code, 302)
-        # The same POST again: the first save is now a new duplicate, so it re-renders.
-        self.assertEqual(self.second_tap(key, amount='50000').status_code, 200)
+        # The same POST again: the first save now waits for Finance, so FR45 refuses the
+        # repeat outright (MSR-B2; before, it re-rendered as a new duplicate). Still once.
+        again = self.second_tap(key, amount='50000')
+        self.assertEqual(again.status_code, 200)
+        self.assertContains(again, '₹50,000 waiting for Finance confirmation. Nothing was saved.')
         self.assertEqual(PaymentReceipt.objects.count(), 2)
 
     def test_warning_appearing_only_under_the_lock_shows_under_success(self):
@@ -482,7 +505,7 @@ class WarningTests(ReceiptFormBase):
         self.assertIn('more than the agreed amount of ₹100, by ₹400', tags[1][1])
 
     def test_reattach_notice_when_a_file_was_chosen(self):
-        self.record(self.fin, self.m1, amount='50000')
+        self.confirmed('50000')
         data = self.data(amount='50000')
         data['proof'] = _pdf()
         with mock.patch.object(receipts_module, 'store_receipt_proof') as store:

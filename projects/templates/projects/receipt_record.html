@@ -45,7 +45,7 @@
       {% if agreed %}
         <div>Agreed amount: <strong>{{ agreed }}</strong></div>
       {% else %}
-        <div class="text-muted">No agreed amount yet. You can still record what was received.</div>
+        <div class="text-muted">No agreed amount yet.{% if record_state.show_button %} You can still record what was received.{% endif %}</div>
       {% endif %}
       <div class="d-flex flex-wrap gap-3 mt-2 small">
         <div>Confirmed so far: <strong>{{ confirmed_total }}</strong></div>
@@ -57,9 +57,23 @@
     </div>
   </div>
 
-  {# The form (E3, E4, E7). #}
+  {% comment %}The form (E3, E4, E7). MSR-B2 (FR45, FR52): drawn only while the milestone's
+     receipt state shows the button for this person (always for Finance). Otherwise the
+     reason stands in its place — or, after a refused save, the refusal with
+     "Nothing was saved." — and the receipt list below stays. A state that shows the
+     button with a sentence (part received, an old record) puts it above the form.{% endcomment %}
   <div class="card shadow-sm mb-3" id="rr-form">
     <div class="card-body">
+      {% if not record_state.show_button %}
+        {% if refusal %}
+          <div class="alert alert-danger small mb-0" role="alert" data-record-refusal>{{ refusal }}</div>
+        {% else %}
+          <div class="alert alert-secondary small mb-0" role="status" data-record-reason>{{ record_state.line }}</div>
+        {% endif %}
+      {% else %}
+      {% if record_state.line %}
+        <div class="small text-muted mb-2" data-record-line>{{ record_state.line }}</div>
+      {% endif %}
       {% if form.non_field_errors %}
         <div class="alert alert-danger small" role="alert">{% for e in form.non_field_errors %}{{ e }} {% endfor %}</div>
       {% endif %}
@@ -160,6 +174,7 @@
           <span x-show="!submitting">Record receipt</span><span x-show="submitting" style="display:none">Saving…</span>
         </button>
       </form>
+      {% endif %}
     </div>
   </div>
 

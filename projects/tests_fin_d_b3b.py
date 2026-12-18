@@ -37,7 +37,7 @@ from django.utils import timezone
 
 from . import views_receipts
 from .models import ActivityLog, Notification, PaymentMilestone, PaymentReceipt, StatusTransition
-from .receipts import ReceiptRefused, confirm_receipt
+from .receipts import ReceiptRefused, confirm_receipt, record_receipt, reject_receipt
 from .tests_fin_d_b3a import B3aFixture
 from .tests_finance_dashboard import ON
 from .tests_receipt_form import LIVE, SAVED, ReceiptFormBase
@@ -221,6 +221,11 @@ class FallbackTests(B3bBase):
                     response = self.save(who, marker=marker, amount=str(2000 + 10 * n + m))
                     self.assertRedirects(response, self.card_landing(),
                                          fetch_redirect_response=False)
+                    # MSR-B2 (FR45): the receipt just saved waits for Finance, which would
+                    # hide the next BD/PM-side form on M1. Another Finance user rejects it,
+                    # so every round starts from "only rejected receipts" — form back.
+                    reject_receipt(self.fin_b.user, PaymentReceipt.objects.latest('pk'),
+                                   'test round')
                     self.assertEqual(_messages(response), [('success', SAVED)])
 
 
@@ -366,8 +371,18 @@ class CardLinkTests(B3bBase):
                     self.assertNotIn('?', link)
 
     def confirmed_six(self):
+        """Six confirmed receipts on M2, recorded by the PM straight through the writer.
+
+        MSR-B2 (FR45): held under the state rule rather than around it — M2's agreed
+        amount is the six together (₹6,015), so each PM record comes while the milestone
+        is part received (button shown) and the last confirmation makes it fully received:
+        the PM's button is then hidden, yet "+ 1 more" must still reach the list."""
+        PaymentMilestone.objects.filter(pk=self.m2.pk).update(amount=Decimal('6015'))
+        self.m2.refresh_from_db()
         for n in range(6):
-            receipt = self.record(self.pm, self.m2, amount=str(1000 + n), reference=f'C{n}')
+            receipt = record_receipt(self.pm.user, self.m2, str(1000 + n),
+                                     timezone.localdate(), PaymentReceipt.UPI,
+                                     reference=f'C{n}').receipt
             confirm_receipt(self.fin.user, receipt)
 
     def test_more_link_carries_the_marker_only_when_the_page_had_one(self):
@@ -378,8 +393,12 @@ class CardLinkTests(B3bBase):
         self.assertEqual(parse_qs(urlparse(html.unescape(with_marker[0])).query),
                          {'return': ['finance_residential'], 'rq': [RS_RQ_IN]})
         self.assertEqual(more.findall(self.overview_page(self.fin)), [self.url(self.m2)])
-        self.assertEqual(more.findall(self.overview_page(self.pm, RS_MARKER)),
-                         [self.url(self.m2)])
+        pm_page = self.overview_page(self.pm, RS_MARKER)
+        self.assertEqual(more.findall(pm_page), [self.url(self.m2)])
+        # MSR-B2: M2 is fully received, so the PM has no button there — only the list link.
+        self.assertIn('data-record-line>Fully received<', pm_page)
+        button = rf'href="{re.escape(self.url(self.m2))}"\s+class="btn'
+        self.assertIsNone(re.search(button, pm_page))
 
 
 # ---------------------------------------------------------------------------
@@ -427,6 +446,13 @@ class QueryCountTests(B3bBase):
             response = fn()
         return response.status_code, len(ctx.captured_queries)
 
+    def reject_waiting(self):
+        """MSR-B2 (FR45): a saved receipt waits for Finance, which hides the next
+        BD/PM-side form on M1. Another Finance user rejects what waits, between the
+        measured requests, so every row below measures the same page with the form."""
+        for receipt in PaymentReceipt.objects.filter(status=PaymentReceipt.RECORDED):
+            reject_receipt(self.fin_b.user, receipt, 'test round')
+
     def test_the_pre_flight_table(self):
         fw = '?return=finance_work&rq=focus%3Dmilestones%26kind%3Dadvance'
         rs = '?return=finance_residential&rq=chip%3Dall%26page%3D2'
@@ -444,15 +470,21 @@ class QueryCountTests(B3bBase):
             seq += 1
             got[name, 'POST save'] = self.n(lambda: c.post(
                 url, self.data(amount=f'1{seq}', reference=f'R{seq}')))
+            self.reject_waiting()
             seq += 1
             got[name, 'POST save +marker'] = self.n(lambda: c.post(
                 url, {**self.data(amount=f'2{seq}', reference=f'S{seq}'),
                       'return': 'finance_residential', 'rq': 'chip=all'}))
+            self.reject_waiting()
         reads = {'Finance': 11, 'PM': 9, 'BD': 11}
         expected = {}
         for name, read in reads.items():
             for what in ('GET plain', 'GET fw marker', 'GET res marker', 'POST error',
                          'POST error +marker'):
                 expected[name, what] = (200, read)
-            expected[name, 'POST save'] = expected[name, 'POST save +marker'] = (302, 19)
+            # MSR-B2 (FR45): 19 -> 21. M1 has no agreed amount here, so before FR45 neither
+            # the page nor the writer read a sum; now the page reads the totals once for
+            # the state check (shared with the warning and the writer's pre-upload check)
+            # and the writer reads them again under the milestone lock (the race check).
+            expected[name, 'POST save'] = expected[name, 'POST save +marker'] = (302, 21)
         self.assertEqual(got, expected)

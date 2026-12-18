@@ -80,7 +80,7 @@ from .money_format import format_rupees
 from .permissions import (
     user_can_answer_receipt_query, user_can_complete_receipt_amount,
     user_can_confirm_receipt, user_can_query_receipt, user_can_record_receipt,
-    user_can_reject_receipt, user_can_unconfirm_receipt,
+    user_can_reject_receipt, user_can_unconfirm_receipt, user_is_receipt_finance,
 )
 from . import receipt_alerts
 from .receipt_storage import discard_receipt_proof, store_receipt_proof
@@ -145,6 +145,111 @@ class ReceiptTotals:
     confirmed: Decimal = Decimal('0.00')
     unconfirmed: Decimal = Decimal('0.00')
     amount_needed: int = 0
+
+    @property
+    def awaiting(self):
+        """The unconfirmed sum under client_money.MilestoneMoney's name for it, so
+        receipt_record_state() reads either kind of figures the same way (MSR-B2)."""
+        return self.unconfirmed
+
+
+# ---------------------------------------------------------------------------
+# MSR-B2 — whether the BD and PM side may record now (FR45, FR51–FR54)
+# ---------------------------------------------------------------------------
+
+#: The FR45 rows, by name: what the card, the record page and the writer branch on.
+STATE_WAITING = 'waiting'
+STATE_NOT_APPLICABLE = 'not_applicable'
+STATE_SET_AMOUNT = 'set_amount'
+STATE_FULLY_RECEIVED = 'fully_received'
+STATE_PART_RECEIVED = 'part_received'
+STATE_OLD_RECORD = 'old_record'
+
+#: Added to the row's line when a save is refused (ruling FR45: "the same line +
+#: ' Nothing was saved.'").
+NOTHING_SAVED = 'Nothing was saved.'
+
+
+@dataclass(frozen=True)
+class RecordState:
+    """What the "Record receipt" button does for one person on one milestone (FR45).
+
+    `line` is the row's sentence, '' when the row has none; `refusal` is what a refused
+    save says, '' while saving is allowed; `kind` names the row (STATE_*), '' for none."""
+    show_button: bool
+    line: str = ''
+    refusal: str = ''
+    kind: str = ''
+
+
+def _hidden(kind, line):
+    """A row that hides the button: the save is refused with the line and NOTHING_SAVED.
+    A line without a closing full stop gets one, so the two sentences read apart."""
+    sentence = line if line.endswith('.') else line + '.'
+    return RecordState(False, line, f'{sentence} {NOTHING_SAVED}', kind)
+
+
+# FR45/FR51–FR54 (18 Dec)
+def receipt_record_state(user, milestone, money, can_record):
+    """May `user` record on `milestone` NOW, given its money? A RecordState.
+
+    `can_record` is user_can_record_receipt(user, milestone) as the caller already has
+    it: who may record at all (FR44) stays in permissions.py and is never asked here.
+    This is a second, STATE check on top of it, kept out of user_can_record_receipt on
+    purpose — answering a queried receipt and opening the receipt page ask that helper,
+    and both must keep working while a receipt waits (MSR-A).
+
+    `money` is the milestone's figures, read the same way from either source: a
+    client_money.MilestoneMoney (the card, loaded already) or a ReceiptTotals (the record
+    page and the writer). Both carry `confirmed`, `awaiting` (recorded + queried) and
+    `amount_needed` (a count). The agreed amount and the legacy fields come from
+    `milestone`. No query.
+
+    Who sees what:
+      * cannot record at all -> no button and no line (the FR45 lines are for the people
+        who could press it; B4 words the rest);
+      * Finance (user_is_receipt_finance, no query) -> always the button, no line: Finance
+        checks every receipt and keeps every way in, whatever the state;
+      * the BD and PM side -> the FR45 table, first matching row wins.
+    """
+    if not can_record:
+        return RecordState(False)
+    if user_is_receipt_finance(user):
+        return RecordState(True)
+    confirmed = money.confirmed
+    agreed = milestone.amount
+    # FR53: anything waiting for Finance — recorded, queried, or an old row still needing
+    # its amount — stops a second record of what may be the same payment.
+    if money.awaiting > 0:
+        return _hidden(STATE_WAITING,
+                       f'{format_rupees(money.awaiting)} waiting for Finance confirmation')
+    if money.amount_needed:
+        # Ruling 18 Dec: an old amount_needed row has no amount to show as "₹x".
+        return _hidden(STATE_WAITING, 'An old receipt is waiting for Finance to add its amount.')
+    # FR54: BD set ₹0 — the milestone does not apply.
+    if agreed is not None and agreed == 0:
+        return _hidden(STATE_NOT_APPLICABLE, 'Not applicable — no payment due')
+    # Money is confirmed but there is nothing to measure it against yet.
+    if agreed is None and confirmed > 0:
+        return _hidden(STATE_SET_AMOUNT, 'Set the agreed amount to record more')
+    if agreed is not None and confirmed >= agreed:
+        return _hidden(STATE_FULLY_RECEIVED, 'Fully received')
+    if confirmed > 0:
+        return RecordState(True, f'{format_rupees(confirmed)} of {format_rupees(agreed)} '
+                                 f'received', kind=STATE_PART_RECEIVED)
+    # FR51: an old "received before receipts" milestone with no confirmed receipt keeps
+    # the button, so the money can be put on record for Finance to confirm. Confirmed is
+    # 0 here (the rows above caught anything else), which is "no confirmed receipt": a
+    # receipt is never below ₹0.01.
+    if milestone.received_before_receipts:
+        if milestone.legacy_amount_received is not None:
+            line = (f'Old record {format_rupees(milestone.legacy_amount_received)} — record '
+                    f'the receipt so Finance can confirm it.')
+        else:
+            line = 'Old record — record the receipt so Finance can confirm it.'
+        return RecordState(True, line, kind=STATE_OLD_RECORD)
+    # Nothing yet, or only rejected receipts (they count nowhere, FR19).
+    return RecordState(True)
 
 
 # ---------------------------------------------------------------------------
@@ -247,10 +352,16 @@ def _sum_amounts(milestone, statuses, exclude_pk=None):
     return receipts.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
 
 
-def overpayment_warnings(milestone, adding, exclude_pk=None):
+def overpayment_warnings(milestone, adding, exclude_pk=None, live_total=None):
     """FR20 / D10 on recording: a warning, never a refusal, when the milestone's live
     receipts (recorded, queried, confirmed — Q10) plus `adding` exceed its agreed amount.
     Empty while the agreed amount is blank (FR24): there is nothing to exceed.
+
+    MSR-B2: `live_total` is that live sum when the caller has already read it — a
+    ReceiptTotals' confirmed + unconfirmed, which is exactly recorded + queried +
+    confirmed — so the sum is not read twice (the writer under its lock, the record page
+    on POST). Same answer as reading it here; it cannot be combined with `exclude_pk`
+    (the totals include every receipt).
 
     THE ONE PLACE THE RULE LIVES (B5-3, E5). The record page asks it BEFORE saving, to
     decide whether the person must tick "Record anyway"; the writers ask it again under
@@ -258,9 +369,13 @@ def overpayment_warnings(milestone, adding, exclude_pk=None):
     only — one aggregate query, no lock, no write — so a page may call it freely. The
     wording reads true both before and after the save ("with this receipt"), because the
     same text is shown in both places."""
+    if live_total is not None and exclude_pk is not None:
+        raise ValueError('live_total already includes every receipt; exclude_pk cannot apply')
     if milestone.amount is None:
         return ()
-    total = _sum_amounts(milestone, LIVE_STATUSES, exclude_pk=exclude_pk) + adding
+    if live_total is None:
+        live_total = _sum_amounts(milestone, LIVE_STATUSES, exclude_pk=exclude_pk)
+    total = live_total + adding
     if total <= milestone.amount:
         return ()
     # FIN-M-B5-4a: amounts in Indian grouping (money_format, the one formatter).
@@ -313,13 +428,21 @@ def _received_words(receipt):
 # ---------------------------------------------------------------------------
 
 def record_receipt(actor, milestone, amount, date_received, mode, reference='', note='',
-                   proof=None):
+                   proof=None, totals=None):
     """Record a client payment received on `milestone`: '' -> recorded (FR1, FR3, D6, D9).
 
     `actor` is an auth User; `proof` an optional uploaded file (FR17). Returns a
     ReceiptResult whose warnings carry the FR20 overpayment warning (D10) — recording
     still succeeds. Raises ReceiptRefused when the actor may not record here or the
     figures are wrong; nothing is written then.
+
+    MSR-B2 (FR45): the BD and PM side are also refused while the milestone's state hides
+    the button (receipt_record_state), with the row's line + " Nothing was saved.".
+    Asked twice: before the upload, so a refused file is never stored, and again under
+    the milestone lock, which is what stops two saves racing (the second sees the
+    first's receipt waiting). `totals` is the milestone's ReceiptTotals when the caller
+    has just read them (the record page) and only spares the first read; the check
+    under the lock always reads afresh, so no argument can skip it.
 
     THE PROOF IS UPLOADED BEFORE THE TRANSACTION (no network call while a row is locked)
     and removed again if the save is refused or the transaction rolls back, so a refused
@@ -331,6 +454,13 @@ def record_receipt(actor, milestone, amount, date_received, mode, reference='', 
         raise ReceiptRefused(NOT_ALLOWED)
     figures = _clean_figures(amount, date_received, mode, reference, note)
     profile = _profile(actor)
+    # FR45 before the upload (MSR-B2): a person the state refuses never stores a file.
+    # can_record=True because the D6 check above has just admitted the actor.
+    if totals is None:
+        totals = receipt_totals([milestone])[milestone.pk]
+    state = receipt_record_state(actor, milestone, totals, can_record=True)
+    if not state.show_button:
+        raise ReceiptRefused(state.refusal)
 
     stored = None
     if proof is not None:
@@ -346,7 +476,18 @@ def record_receipt(actor, milestone, amount, date_received, mode, reference='', 
             # place on it changed, since the first check.
             if not user_can_record_receipt(actor, locked):
                 raise ReceiptRefused(STALE)
-            warnings = overpayment_warnings(locked, figures.amount)
+            # FR45 again under the lock (MSR-B2): another save may have put a receipt on
+            # this milestone since the first check — the second of two racing saves is
+            # refused here, and the except below removes its uploaded file. Read afresh
+            # from the locked row; the same totals feed the FR20 warning, so the lock
+            # costs one query in place of the warning's own sum.
+            locked_totals = receipt_totals([locked])[locked.pk]
+            state = receipt_record_state(actor, locked, locked_totals, can_record=True)
+            if not state.show_button:
+                raise ReceiptRefused(state.refusal)
+            warnings = overpayment_warnings(
+                locked, figures.amount,
+                live_total=locked_totals.confirmed + locked_totals.unconfirmed)
             receipt = PaymentReceipt.objects.create(
                 milestone=locked,
                 status=PaymentReceipt.RECORDED,

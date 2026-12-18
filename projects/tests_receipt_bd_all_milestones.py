@@ -20,7 +20,8 @@ from . import receipts as receipts_module
 from .finance_head_checks import RECEIPT_CHECKS
 from .models import PaymentReceipt, PaymentReceiptQuery, Project
 from .receipt_alerts import QUERIED, RECORDER_INACTIVE
-from .receipts import ReceiptRefused, answer_receipt_query, query_receipt, record_receipt
+from .receipts import (ReceiptRefused, answer_receipt_query, query_receipt, record_receipt,
+                       reject_receipt)
 from .site_bd import display_name
 from .tests_receipt_alerts import AlertBase
 from .tests_receipt_finance import SIGNED, SIGNER, FinanceReceiptBase
@@ -148,7 +149,12 @@ class OthersUnchangedTests(FinanceReceiptBase):
         for who in (self.pm, self.coord, self.fin):
             for m in (self.m1, self.m2, self.m3):
                 with self.subTest(who=who.user.username, m=m.milestone_name):
-                    self.assertEqual(_record(who, m).recorded_by, who)
+                    receipt = _record(who, m)
+                    self.assertEqual(receipt.recorded_by, who)
+                    # MSR-B2 (FR45): a receipt waiting for Finance refuses the next PM-side
+                    # record on that milestone, so another Finance user rejects it: each
+                    # person records on a milestone with only rejected receipts (button on).
+                    reject_receipt(self.fin_b.user, receipt, 'test round')
 
     @override_settings(CLIENT_RECEIPTS_LIVE=False)
     def test_switch_off_no_button_and_404_for_the_site_bd(self):

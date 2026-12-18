@@ -192,7 +192,9 @@ from .site_bd import SiteBdChangeRefused, bd_scope_projects, set_site_bd, site_i
 from .money_format import format_inr as _format_inr, format_rupees as _milestone_rupees
 # FIN-M-B5-3: the receipt screens' off-switch, read for the card's "Record receipt" button.
 # FIN-M-B5-5a: the milestone recompute, called after each agreed-amount save (H5, FR24).
-from .receipts import receipts_live, recompute_milestone_from_receipts
+# MSR-B2: the FR45 state check that decides the card's button and its line.
+from .receipts import (STATE_WAITING, receipt_record_state, receipts_live,
+                       recompute_milestone_from_receipts)
 # FIN-M-B5-6: the client-money read module (J2) for the milestone card, the BD dashboard
 # and the CEO figure, read only while the switch is on. Not circular: client_money
 # imports models, money_format and receipts, none of which imports this module at load.
@@ -15875,9 +15877,14 @@ def project_overview(request, project_id):
     receipts_on = receipts_live()
     record_receipts_on = show_milestone_card and receipts_on
     for m in milestones:
-        m.can_record_receipt = (record_receipts_on
-                                and user_can_record_receipt(request.user, m,
-                                                            can_manage=is_assigned_pm))
+        # MSR-B2: the role check alone. It opens the receipt list ("+ n more") whatever
+        # the state; the button itself also needs the FR45 state, decided below once the
+        # card's money is loaded (can_record_receipt is overwritten there).
+        m.can_open_receipts = (record_receipts_on
+                               and user_can_record_receipt(request.user, m,
+                                                           can_manage=is_assigned_pm))
+        m.can_record_receipt = m.can_open_receipts
+        m.record_line = ''
         m.invoiceable = (can_invoice_milestones
                          and m.milestone_name in _MILESTONE_TO_INVOICE_TASK
                          and m.status in (PaymentMilestone.PENDING,
@@ -15902,6 +15909,17 @@ def project_overview(request, project_id):
         card_money = milestone_money(milestones)
         for m in milestones:
             m.money = card_money[m.pk]
+            # MSR-B2 (FR45): the button also follows the milestone's receipt state for the
+            # BD and PM side (Finance always keeps it), from the money just loaded — no
+            # query. The line shows whether or not the button does, except the "waiting"
+            # line when the card's own "awaiting Finance confirmation" line already says
+            # it (ruling 18 Dec); an old amount_needed row has no such line, so its own
+            # sentence shows. Nobody who cannot record gets a line.
+            state = receipt_record_state(request.user, m, m.money,
+                                         can_record=m.can_open_receipts)
+            m.can_record_receipt = state.show_button
+            m.record_line = ('' if state.kind == STATE_WAITING and m.money.awaiting
+                             else state.line)
 
     # Phases + task completion percentages (empty for Draft projects)
     phases = []

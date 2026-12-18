@@ -105,9 +105,18 @@ class ReceiptBase(TestCase):
         return list(PaymentMilestone.objects.filter(project=project).order_by('milestone_name'))
 
     def rec(self, who, milestone, amount='50000', date=None, mode=PaymentReceipt.UPI, **kw):
-        """record_receipt as `who` (a profile) with sensible figures."""
-        return record_receipt(who.user, milestone, amount,
-                              date if date is not None else timezone.localdate(), mode, **kw)
+        """record_receipt as `who` (a profile) with sensible figures.
+
+        MSR-B2 (ruling 18 Dec): the FR45 state check is switched off HERE, in test code
+        only. These tests record several receipts on one milestone in a row as the PM side
+        to test other rules (totals, duplicates, warnings, confirmation); FR45 would refuse
+        the second while the first waits. The state rule itself is pinned in
+        tests_receipt_record_state. The role check (D6) still runs."""
+        with mock.patch.object(receipts_module, 'receipt_record_state',
+                               return_value=receipts_module.RecordState(True)):
+            return record_receipt(who.user, milestone, amount,
+                                  date if date is not None else timezone.localdate(), mode,
+                                  **kw)
 
     def receipt(self, who=None, milestone=None, **kw):
         """A recorded receipt (by the PM on M1 unless told otherwise)."""

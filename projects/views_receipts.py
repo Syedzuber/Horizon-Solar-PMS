@@ -16,6 +16,13 @@ THE GATE, IN THIS ORDER, ON EVERY REQUEST (GET and POST alike)
                                           (another BD, CEO/Admin/System Admin, SE, anyone
                                           on a Cancelled site)
 
+MSR-B2 (FR45, FR52): after the gate, the milestone's receipt STATE. For the BD and PM
+side it may hide the button (a receipt waiting for Finance, fully received, ₹0, money
+confirmed with no agreed amount). The page then stays open as the receipt list with the
+reason in place of the form; a POST is refused with the reason + " Nothing was saved."
+(200, the page, no form) before the form is read. Finance always gets the form. The
+role refusal in (f) is still the bare 403.
+
 THE SAVE (POST): form -> E4 warnings -> receipts.record_receipt() -> redirect (E6).
   * The view writes nothing itself: record_receipt is the only call that writes, and it
     uploads the proof, checks permission again under the lock, saves and logs.
@@ -90,7 +97,8 @@ from .receipt_storage import signed_receipt_proof_url
 from .receipts import (
     RECEIPT_ENTITY, ReceiptRefused, answer_receipt_query, confirm_overpayment,
     confirm_receipt, overpayment_warnings, possible_duplicates, query_receipt,
-    receipt_totals, receipts_live, record_receipt, reject_receipt, unconfirm_receipt,
+    receipt_record_state, receipt_totals, receipts_live, record_receipt, reject_receipt,
+    unconfirm_receipt,
 )
 from .site_bd import display_name
 from .site_pm import refuse_site_view_404
@@ -172,8 +180,11 @@ def _recorder_words(receipt):
     return display_name(receipt.recorded_by)
 
 
-def _warnings(milestone, data):
+def _warnings(milestone, data, totals):
     """E4: (duplicate receipts, overpayment warning texts, key). Read only.
+
+    `totals` is the milestone's ReceiptTotals the POST has already read (MSR-B2); its
+    live sum feeds the overpayment rule so that sum is not read a second time.
 
     The key is a digest of exactly what was shown — the duplicates' ids and the
     overpayment text (which carries the totals) — so any change between the page and the
@@ -183,7 +194,8 @@ def _warnings(milestone, data):
                       .select_related('recorded_by__user').order_by('-recorded_at', '-pk'))
     # E5: the writer's own rule, asked before saving. The writer asks it again under its
     # lock; the page never adds receipts up itself.
-    over = overpayment_warnings(milestone, data['amount'])
+    over = overpayment_warnings(milestone, data['amount'],
+                                live_total=totals.confirmed + totals.unconfirmed)
     if not duplicates and not over:
         return duplicates, over, ''
     shown = '|'.join([f'd{r.pk}' for r in duplicates] + list(over))
@@ -230,15 +242,23 @@ def _receipt_rows(milestone, user):
 
 
 def _render(request, project, milestone, form, *, duplicates=(), over=(), warning_key='',
-            reattach=False, marker=None):
+            reattach=False, marker=None, totals=None, refusal=''):
     """The page, with `form` bound after a refusal or a warning so the typed values and
     errors show. Fixed query count whatever the number of receipts: one totals aggregate
     and one list query.
 
     FIN-D-B3b: `marker` is the cleaned Finance return marker (or None). The form carries
     it as hidden fields on every draw, a redraw after an error included, so the next valid
-    save still returns to the Finance page; the back link follows it."""
-    totals = receipt_totals([milestone])[milestone.pk]
+    save still returns to the Finance page; the back link follows it.
+
+    MSR-B2 (FR45, FR52): `totals` is the milestone's ReceiptTotals when this request has
+    just read them (read here otherwise, after a writer refusal, so the page shows the
+    state as it is now). The page draws the form only while the state shows the button;
+    otherwise the reason — or `refusal`, the text a refused save gave — stands in its
+    place and the receipt list stays. can_record=True: gate (f) admitted this user."""
+    if totals is None:
+        totals = receipt_totals([milestone])[milestone.pk]
+    record_state = receipt_record_state(request.user, milestone, totals, can_record=True)
     mode_value = form['mode'].value() if form.is_bound else ''
     return render(request, TEMPLATE, {
         'project': project,
@@ -248,6 +268,8 @@ def _render(request, project, milestone, form, *, duplicates=(), over=(), warnin
         'confirmed_total': _milestone_rupees(totals.confirmed),
         'unconfirmed_total': _milestone_rupees(totals.unconfirmed),
         'amount_needed_count': totals.amount_needed,
+        'record_state': record_state,
+        'refusal': refusal,
         'form': form,
         'modes': PaymentReceipt.MODE_CHOICES,
         'mode_value': mode_value,
@@ -280,6 +302,11 @@ def receipt_record(request, project_id, milestone_pk):
     Residential site, or for someone who cannot see the site; 403 for anyone else who can
     see it. Checked again on POST, and again by the writer under its lock.
 
+    MSR-B2 (FR45, FR52): for the BD and PM side the milestone's receipt state may also
+    hide the form — the page is then the receipt list with the reason, and a POST is
+    refused (200, "<reason> Nothing was saved.", nothing written). Finance always gets
+    the form.
+
     Runs outside any transaction (FR31): see the module docstring.
 
     FIN-D-B3b: opened from Finance work or the Residential page, the request carries that
@@ -297,36 +324,53 @@ def receipt_record(request, project_id, milestone_pk):
     marker = finance_work_return(request.GET if request.method == 'GET' else request.POST,
                                  request.user)
 
+    # MSR-B2 (FR45): ONE totals read per request, shared by the state check, the page and
+    # (on POST) the overpayment warning and the writer's pre-upload check.
+    totals = receipt_totals([milestone])[milestone.pk]
     if request.method == 'GET':
-        return _render(request, project, milestone, ReceiptRecordForm(), marker=marker)
+        return _render(request, project, milestone, ReceiptRecordForm(), marker=marker,
+                       totals=totals)
+
+    # FR52: a hidden state refuses only the save — before the form is read, so no
+    # warning step or upload happens; the page is drawn with the refusal, no form.
+    state = receipt_record_state(request.user, milestone, totals, can_record=True)
+    if not state.show_button:
+        return _render(request, project, milestone, ReceiptRecordForm(), marker=marker,
+                       totals=totals, refusal=state.refusal)
 
     form = ReceiptRecordForm(request.POST, request.FILES)
     # A file was chosen on this POST; if the page is drawn again it will be gone.
     reattach = bool(request.FILES.get('proof'))
     if not form.is_valid():
-        return _render(request, project, milestone, form, reattach=reattach, marker=marker)
+        return _render(request, project, milestone, form, reattach=reattach, marker=marker,
+                       totals=totals)
     data = form.cleaned_data
 
     # E4: recomputed on every POST. The tick counts only when this request's warnings are
     # the ones the page showed (same key); otherwise the page is drawn again with the
     # current warnings. The template never draws the tick already ticked.
-    duplicates, over, key = _warnings(milestone, data)
+    duplicates, over, key = _warnings(milestone, data, totals)
     if key and not (data['record_anyway'] and data['warning_key'] == key):
         return _render(request, project, milestone, form, duplicates=duplicates,
-                       over=over, warning_key=key, reattach=reattach, marker=marker)
+                       over=over, warning_key=key, reattach=reattach, marker=marker,
+                       totals=totals)
 
     try:
         result = record_receipt(request.user, milestone, data['amount'],
                                 data['date_received'], data['mode'],
                                 reference=data['reference'], note=data['note'],
-                                proof=data['proof'])
+                                proof=data['proof'], totals=totals)
     except ReceiptRefused as exc:
         # Everything a field could say was said by the form; what the writer still refuses
         # (the site changed under the lock, the upload failed, the bucket is off) belongs
         # to no one field, so it goes at the top. The writer has already removed any file
         # it stored.
+        # MSR-B2: totals are read again (no totals=) so the page shows the state as it is
+        # now; when that state hides the form (another save won the race, FR45), the
+        # same text is shown as the refusal in the form's place.
         form.add_error(None, str(exc))
-        return _render(request, project, milestone, form, reattach=reattach, marker=marker)
+        return _render(request, project, milestone, form, reattach=reattach, marker=marker,
+                       refusal=str(exc))
 
     messages.success(request, SAVED)
     # A warning the person already saw and ticked is not repeated; one that appeared only

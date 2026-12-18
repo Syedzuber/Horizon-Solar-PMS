@@ -70,6 +70,7 @@ class MilestoneMoney:
     old_amount: str = ''              # its old amount, formatted; '' when none was recorded
     over_agreed: str = ''             # confirmed money beyond the agreed amount (FR20, Q4)
     over_agreed_old: str = ''         # an old record's old amount beyond the agreed amount (ruling 25 Nov)
+    amount_needed: int = 0            # old rows still waiting for Finance to add an amount (MSR-B2, FR53)
 
     @property
     def confirmed_text(self):
@@ -119,6 +120,7 @@ def milestone_money(milestones):
                               if r['status'] == PaymentReceipt.AMOUNT_NEEDED))
         item = MilestoneMoney(
             label=milestone_receipt_label(m, totals), confirmed=confirmed, awaiting=awaiting,
+            amount_needed=totals.amount_needed,
             lines=[{'amount': format_rupees(r['amount']), 'date': r['date_received']}
                    for r in confirmed_rows[:RECEIPT_LINES]],
             more=max(len(confirmed_rows) - RECEIPT_LINES, 0))

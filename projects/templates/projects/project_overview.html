@@ -422,7 +422,7 @@
                   <div style="font-size:.75rem;" class="text-muted" data-card-money>
                     {% if m.money.old_record %}<div>{% if m.money.old_amount %}{{ m.money.old_amount }} received — old record{% else %}Amount not recorded — old record{% endif %}</div>{% endif %}
                     {% for line in m.money.lines %}<div>{{ line.amount }} received {{ line.date|date:"d M Y" }}</div>{% endfor %}
-                    {% if m.money.more %}<div>{% if m.can_record_receipt %}<a href="{% url 'receipt_record' project.project_id m.pk %}{% if finance_return %}?return={{ finance_return.return }}{% if finance_return.rq %}&amp;rq={{ finance_return.rq|urlencode:'' }}{% endif %}{% endif %}">+ {{ m.money.more }} more</a>{% else %}+ {{ m.money.more }} more{% endif %}</div>{% endif %}
+                    {% if m.money.more %}<div>{% if m.can_open_receipts %}<a href="{% url 'receipt_record' project.project_id m.pk %}{% if finance_return %}?return={{ finance_return.return }}{% if finance_return.rq %}&amp;rq={{ finance_return.rq|urlencode:'' }}{% endif %}{% endif %}">+ {{ m.money.more }} more</a>{% else %}+ {{ m.money.more }} more{% endif %}</div>{% endif %}
                     {% if m.money.over_agreed %}<div class="text-danger">{{ m.money.over_agreed }} over agreed amount</div>{% endif %}{% if m.money.over_agreed_old %}<div class="text-danger">{{ m.money.over_agreed_old }} over agreed amount (old record)</div>{% endif %}
                     {% if m.money.awaiting %}<div class="text-warning-emphasis">{{ m.money.awaiting_text }} awaiting Finance confirmation</div>{% endif %}
                   </div>
@@ -482,13 +482,17 @@
                FIN-D-B3b: when this page was opened from a Finance page (finance_return, cleaned
                in the view), the link carries that marker so the form's save returns there;
                the "+ n more" link above does the same. rq is encoded whole (no safe
-               characters), so its own & and = stay inside the one parameter.{% endcomment %}
+               characters), so its own & and = stay inside the one parameter.
+               MSR-B2 (FR45): `can_record_receipt` now also follows the milestone's receipt
+               state for the BD and PM side; `record_line` is the state's sentence, shown
+               whether or not the button is (never to someone who cannot record). Written
+               inline after the endif so the switch-off page is byte-for-byte as before.{% endcomment %}
             {% if m.can_record_receipt %}
               <a href="{% url 'receipt_record' project.project_id m.pk %}{% if finance_return %}?return={{ finance_return.return }}{% if finance_return.rq %}&amp;rq={{ finance_return.rq|urlencode:'' }}{% endif %}{% endif %}"
                  class="btn btn-outline-success btn-sm w-100 mt-2">
                 <i class="bi bi-cash-coin me-1"></i>Record receipt
               </a>
-            {% endif %}
+            {% endif %}{% if m.record_line %}<div class="small text-muted mt-1" data-record-line>{{ m.record_line }}</div>{% endif %}
             {% comment %}FIN-M-B3 (R7): Finance's invoice form — "Mark invoiced" on a Pending M2/M3,
                "Correct invoice" on an Invoiced one. Plain POST to milestone_invoice, which
                re-checks every rule; `invoiceable` is only set for user_can_invoice_milestone()
