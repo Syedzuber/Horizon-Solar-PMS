@@ -15863,7 +15863,7 @@ def project_overview(request, project_id):
     invoice_task_prefill = {}
     # FIN-M-B5-3 (E1, E2): the "Record receipt" button, per milestone — only while the
     # receipt screens are switched on, only where the card is drawn, and only for whoever
-    # user_can_record_receipt() admits (site BD on M1; PM side and Finance on M1-M3; never
+    # user_can_record_receipt() admits (site BD, PM side and Finance on M1-M3; never
     # CEO/Admin/System Admin; nobody on a Cancelled site). `is_assigned_pm` is passed as
     # can_manage so the coordinator lookup is not repeated per milestone: the button costs
     # no query. `milestones` came from project.milestones.all(), so m.project is this

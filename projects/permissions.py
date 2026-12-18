@@ -5734,9 +5734,10 @@ def user_sees_money_activity_on_dashboard(user):
 
 
 # ---------------------------------------------------------------------------
-# FIN-M-B5-1 — a site's BD (Project.bd, ruling FR7). The BD owns the M1 reminder (FR1,
-# FR12); later FIN-M-B5 sessions ask user_is_site_bd() and nothing else. The role string
-# lives here and nowhere else (site_bd.py and the backfill command import SITE_BD_ROLE).
+# FIN-M-B5-1 — a site's BD (Project.bd, ruling FR7). The site BD owns the M1 reminder
+# and, with the PM side, the M2/M3 reminders (FR48). Later FIN-M-B5 sessions ask
+# user_is_site_bd() and nothing else. The role string lives here and nowhere else
+# (site_bd.py and the backfill command import SITE_BD_ROLE).
 # "Active" is the pair every recipient query uses: UserProfile.is_active (this app's
 # soft deactivation) AND User.is_active (Django's login gate) — either one off means the
 # person no longer works here.
@@ -5928,10 +5929,12 @@ RECEIPT_FINANCE_ROLES = frozenset({'Finance'})
 #: or a coordinator: they do not take client money.
 RECEIPT_NON_RECORDER_ROLES = frozenset({'CEO', 'Admin', 'System Admin'})
 
-#: The milestone the site's BD may record on (FR1/FR12). BD does not record M2/M3.
-#: Spelt as the string because this module imports no models; a test pins it equal to
-#: PaymentMilestone.M1.
-RECEIPT_BD_MILESTONES = frozenset({'M1'})
+#: The milestones the site's BD may record on (FR44, 18 Dec — supersedes FR12's "M1
+#: only"): M1, M2 and M3. Kept as an explicit list rather than "any milestone" so a
+#: milestone added later is not opened to the BD without a ruling. Spelt as strings
+#: because this module imports no models; a test pins it equal to PaymentMilestone's
+#: names.
+RECEIPT_BD_MILESTONES = frozenset({'M1', 'M2', 'M3'})
 
 #: R2: receipts exist on Residential sites only.
 RECEIPT_PROJECT_TYPE = 'Residential'
@@ -5979,7 +5982,7 @@ def _is_receipt_recorder(profile, receipt):
 
 
 def user_can_record_receipt(user, milestone, can_manage=None):
-    """True when `user` may record a receipt on `milestone` (D6, FR1, FR8, FR11, FR12).
+    """True when `user` may record a receipt on `milestone` (D6, FR1, FR8, FR11, FR44).
 
     `can_manage` is user_can_manage_project(user, milestone.project) when the caller
     already has it (project_overview does, for the card's "Record receipt" button — B5-3),
@@ -5989,11 +5992,12 @@ def user_can_record_receipt(user, milestone, can_manage=None):
 
     Allowed, on a live, non-Cancelled Residential site (Draft and test sites included):
       * an active Finance user, on any milestone (FR11);
-      * the site's BD (Project.bd, still an active BD), on M1 only (FR12);
+      * the site's BD (Project.bd, still an active BD), on M1, M2 and M3 (FR44, 18 Dec —
+        the client's first contact hears of every payment first);
       * the PM side — the assigned PM or a coordinator of the site — on any milestone (FR8).
     Blocked, and why:
       * CEO, Admin, System Admin — they do not take client money (D6);
-      * another BD, and the site's BD on M2/M3 — BD ownership is M1 on its own site only;
+      * another BD — BD ownership is per site: only the site's own BD records there;
       * an inactive coordinator, PM or BD, and anyone deactivated — a person who has left
         must not record money (the active-profile check);
       * everyone on a deleted, Cancelled or non-Residential site.
@@ -6013,7 +6017,9 @@ def user_can_record_receipt(user, milestone, can_manage=None):
     # FR11: Finance records on any milestone.
     if profile.role in RECEIPT_FINANCE_ROLES:
         return True
-    # FR12: the site's own BD, M1 only.
+    # FR44 (18 Dec): site BD records M1–M3. Only the site's own active BD
+    # (user_is_site_bd, no query); another BD falls through to the PM-side check and is
+    # refused there, as there is no "any BD" fallback (ruling Q6).
     if milestone.milestone_name in RECEIPT_BD_MILESTONES and user_is_site_bd(user, project):
         return True
     # FR8: the assigned PM or a coordinator. The actor-is-active check above is what makes
@@ -6146,15 +6152,15 @@ def user_can_view_receipt(user, receipt, can_manage=None):
       * the receipt's recorder, or a legacy row's completer (Q9), whatever has changed
         since — they answer its queries, even on a site Cancelled later (FR28);
       * anyone who may record on that milestone NOW (user_can_record_receipt): the PM
-        side on any milestone, the site's BD on M1 — the people who answer for it when
-        the recorder has left.
+        side and the site's BD, each on M1-M3 (FR44) — the people who answer for it
+        when the recorder has left.
     Blocked, and why:
       * CEO, Admin and System Admin — they do not open a receipt's PAGE or its proof
         (F5). This governs the receipt page only: the Finance Head page's own history
         lines (amount, date received, person, event) show to everyone who may open that
         page (FIN-M-B5-8 ruling Q5; H3, H5, H12), and only its LINK to this page asks
         this helper;
-      * everyone else who can see the site (another BD, the BD on M2/M3, SE, SCM …);
+      * everyone else who can see the site (another BD, SE, SCM …);
       * anyone deactivated.
     `can_manage` is passed through to user_can_record_receipt (see there). Finance and
     the administrators are decided by role alone, so a Finance work list of any length

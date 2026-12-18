@@ -155,7 +155,8 @@ class Project(models.Model):
         blank=True,
         limit_choices_to={'role': 'Project Coordinator'},
     )
-    # FIN-M-B5-1 (ruling FR7): the site's BD, who owns the M1 reminder (FR12). A
+    # FIN-M-B5-1 (ruling FR7): the site's BD, who owns the M1 reminder (FR12) and, with
+    # the PM side, the M2/M3 "money due, not recorded" reminders (FR48; REM not built). A
     # UserProfile like assigned_pm, because role and the soft-deactivation flag live
     # there. PROTECT because people are deactivated, never deleted, and a BD's name on
     # a site is history worth keeping. No limit_choices_to: SiteBdForm builds the
@@ -2440,7 +2441,7 @@ class PaymentMilestone(models.Model):
 class PaymentReceipt(models.Model):
     """ONE RECORD PER CLIENT PAYMENT RECEIVED AGAINST A MILESTONE (FIN-M-B5-2, FR1-FR3).
 
-    BD (M1 only) or the PM side records a receipt; another Finance user confirms it against
+    The site's BD (M1-M3, FR44) or the PM side records a receipt; another Finance user confirms it against
     the bank (FR2, FR11). Only confirmed money counts; recorded-but-unconfirmed is shown
     apart. projects/receipts.py is the ONLY code that creates or changes a row — no save()
     override, no signal — and every status move writes one StatusTransition

@@ -13,8 +13,8 @@ THE GATE, IN THIS ORDER, ON EVERY REQUEST (GET and POST alike)
   d) the milestone belongs to the site -> 404
   e) the site is Residential (R2)      -> 404: receipts do not exist on tender sites
   f) user_can_record_receipt           -> 403: can see the site but may not record here
-                                          (another BD, the site's BD on M2/M3, CEO/Admin/System
-                                          Admin, SE, anyone on a Cancelled site)
+                                          (another BD, CEO/Admin/System Admin, SE, anyone
+                                          on a Cancelled site)
 
 THE SAVE (POST): form -> E4 warnings -> receipts.record_receipt() -> redirect (E6).
   * The view writes nothing itself: record_receipt is the only call that writes, and it
@@ -148,8 +148,8 @@ def _receipt_milestone(request, project_id, milestone_pk):
     # e) R2: receipts are a Residential thing; on any other site the page does not exist.
     if project.project_type != RECEIPT_PROJECT_TYPE:
         raise Http404
-    # f) D6/FR12: the site's BD on M1, the PM side and Finance on any milestone. Everyone
-    #    else who can see the site — another BD, the BD on M2/M3, CEO/Admin/System Admin
+    # f) D6/FR44: the site's BD, the PM side and Finance on any milestone. Everyone
+    #    else who can see the site — another BD, CEO/Admin/System Admin
     #    (they do not take client money), SE, anyone on a Cancelled site — gets a bare 403.
     if not user_can_record_receipt(request.user, milestone):
         return None, None, HttpResponseForbidden()
@@ -273,8 +273,8 @@ def _render(request, project, milestone, form, *, duplicates=(), over=(), warnin
 def receipt_record(request, project_id, milestone_pk):
     """Show and save the record-a-receipt form for one payment milestone (FIN-M-B5-3).
 
-    Access: the site's BD on M1 (FR12); the site's assigned PM or an active coordinator,
-    and any active Finance user, on M1-M3 (FR8, FR11). Never CEO, Admin or System Admin
+    Access: the site's BD (FR44), the site's assigned PM or an active coordinator, and
+    any active Finance user, on M1-M3 (FR8, FR11). Never CEO, Admin or System Admin
     (D6). Only on a live, non-Cancelled Residential site, and only while
     CLIENT_RECEIPTS_LIVE is on. 404 while the switch is off, on a deleted or non-
     Residential site, or for someone who cannot see the site; 403 for anyone else who can
@@ -402,7 +402,7 @@ def _receipt_gate(request, project_id, receipt_pk):
         raise Http404
     # f) F5: Finance, the recorder, and whoever may record on the milestone now. Everyone
     #    else who can see the site — CEO/Admin/System Admin (they read totals, not
-    #    receipts), another BD, the BD on M2/M3, SE — gets a bare 403, as on the record page.
+    #    receipts), another BD, SE — gets a bare 403, as on the record page.
     if not user_can_view_receipt(request.user, receipt):
         return None, None, HttpResponseForbidden()
     return project, receipt, None
@@ -457,7 +457,7 @@ def receipt_detail(request, project_id, receipt_pk):
     Show one client receipt: its figures, status, proof link, queries and answers,
     history and likely duplicates, and the actions the viewer may take (FIN-M-B5-4a).
     Access: active Finance; the receipt's recorder; anyone who may record on its
-    milestone now (the PM side, the site's BD on M1). 403 for anyone else who can see the
+    milestone now (the PM side, the site's BD — FR44). 403 for anyone else who can see the
     site (CEO, Admin and System Admin included); 404 for someone who cannot, on a deleted
     site, and for everyone while CLIENT_RECEIPTS_LIVE is off. GET only — every action
     posts to its own URL. never_cache, so Back after an action never shows the old state.

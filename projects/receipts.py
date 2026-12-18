@@ -4,7 +4,7 @@ PaymentReceiptQuery, plus read helpers for the sessions that add screens (B5-3 o
 
 THE LIFE OF A RECEIPT
 ---------------------
-    record_receipt()           ''            -> recorded       (BD on M1 / PM side / Finance)
+    record_receipt()           ''            -> recorded       (site BD / PM side / Finance)
     query_receipt()            recorded      -> queried        (Finance, not the recorder)
     answer_receipt_query()     queried       -> recorded       (the recorder, or whoever may record now)
     confirm_receipt()          recorded      -> confirmed      (Finance, not the recorder)

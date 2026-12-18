@@ -576,8 +576,8 @@ class WordingTests(ReceiptsFixture):
 
     def test_why_lines_switch_on_and_off(self):
         on = {k: c['why'] for k, c in self.live_checks().items()}
-        self.assertEqual(on['no_bd'], "The BD can't record the advance (M1) on these "
-                                      "sites; only the PM side or Finance can.")
+        self.assertEqual(on['no_bd'], "The BD can't record client payments on these "
+                                      "sites; only the PM side or Finance can.")   # FR49
         self.assertEqual(on['received_no_amount'],
                          'Old money not yet backed by receipt records. Where no amount '
                          'was recorded, money in is understated.')

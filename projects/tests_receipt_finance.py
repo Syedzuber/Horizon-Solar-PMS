@@ -148,9 +148,11 @@ class AccessTests(FinanceReceiptBase):
         url = reverse('receipt_detail', args=[other.project_id, self.receipt.pk])
         self.assertEqual(self.client_for(self.fin).get(url).status_code, 404)
 
-    def test_bd_on_m2_gets_403(self):
+    def test_another_bd_on_m2_gets_403(self):
+        # FR44: the site's BD opens M2 receipts now; another BD still may not.
         on_m2 = self.record(self.pm, self.m2)
-        self.assertEqual(self.client_for(self.bd).get(self.detail_url(on_m2)).status_code, 403)
+        self.assertEqual(self.client_for(self.bd_other).get(self.detail_url(on_m2)).status_code,
+                         403)
 
     def test_pm_reads_without_finance_buttons(self):
         html = self.client_for(self.pm).get(self.detail_url(self.receipt)).content.decode()
@@ -316,11 +318,12 @@ class QueryAnswerTests(FinanceReceiptBase):
         self.act(self.pm, 'answer', coord_receipt, answer='Answered by the PM')
         self.assertEqual(self.fresh(coord_receipt).status, PaymentReceipt.RECORDED)
 
-    def test_bd_cannot_answer_on_m2(self):
+    def test_another_bd_cannot_answer_on_m2(self):
+        # FR44: the site's BD may answer on M2 now; another BD still may not.
         on_m2 = self.record(self.pm, self.m2)
         query_receipt(self.fin.user, on_m2, 'Which bank?')
         before = self.written()
-        self.assertEqual(self.act(self.bd, 'answer', on_m2, answer='x').status_code, 403)
+        self.assertEqual(self.act(self.bd_other, 'answer', on_m2, answer='x').status_code, 403)
         self.assertEqual(self.written(), before)
 
     def test_record_page_row_links_and_answer_prompt(self):

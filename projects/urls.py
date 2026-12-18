@@ -583,7 +583,7 @@ urlpatterns = [
     path('projects/<str:project_id>/milestone/<int:milestone_pk>/receive/', views.milestone_receive,     name='milestone_receive'),     # Finance only
     path('projects/<str:project_id>/milestones/create/',                    views.milestone_create,      name='milestone_create'),      # PM only
     path('projects/<str:project_id>/milestones/set-amounts/',               views.set_milestone_amounts, name='set_milestone_amounts'), # BD + PM
-    path('projects/<str:project_id>/milestone/<int:milestone_pk>/receipt/new/', views_receipts.receipt_record, name='receipt_record'),  # FIN-M-B5-3: site BD (M1), PM side, Finance; 404 while CLIENT_RECEIPTS_LIVE is off
+    path('projects/<str:project_id>/milestone/<int:milestone_pk>/receipt/new/', views_receipts.receipt_record, name='receipt_record'),  # FIN-M-B5-3: site BD, PM side, Finance (M1-M3, FR44); 404 while CLIENT_RECEIPTS_LIVE is off
     # FIN-M-B5-4a receipt page — Finance, the recorder, whoever may record on its milestone now; 403 CEO/Admin/others on the site; 404 while CLIENT_RECEIPTS_LIVE is off
     path('projects/<str:project_id>/receipt/<int:receipt_pk>/',             views_receipts.receipt_detail,     name='receipt_detail'),
     # FIN-M-B5-4a confirm / query / reject / undo — active Finance (each writer's own rule); POST only

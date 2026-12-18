@@ -190,7 +190,7 @@ class WhoTests(ReceiptFormBase):
 
     def test_buttons_per_role(self):
         expected = {
-            self.bd: {'M1'},
+            self.bd: {'M1', 'M2', 'M3'},        # FR44: the site's BD records M1-M3
             self.pm: {'M1', 'M2', 'M3'},
             self.coord: {'M1', 'M2', 'M3'},
             self.fin: {'M1', 'M2', 'M3'},
@@ -202,7 +202,8 @@ class WhoTests(ReceiptFormBase):
                 self.assertEqual(self.visible_buttons(who), names)
 
     def test_allowed_people_open_the_page(self):
-        for who, ms in ((self.bd, [self.m1]), (self.pm, [self.m1, self.m2, self.m3]),
+        for who, ms in ((self.bd, [self.m1, self.m2, self.m3]),
+                        (self.pm, [self.m1, self.m2, self.m3]),
                         (self.coord, [self.m1, self.m2, self.m3]),
                         (self.fin, [self.m1, self.m2, self.m3])):
             for m in ms:
@@ -212,7 +213,7 @@ class WhoTests(ReceiptFormBase):
     def test_refused_people_get_403_and_nothing_is_written(self):
         refused = [(self.bd_other, self.m1), (self.coord_off, self.m2), (self.ceo, self.m1),
                    (self.admin_p, self.m1), (self.sysadmin, self.m1), (self.se, self.m1),
-                   (self.bd, self.m2), (self.bd, self.m3)]
+                   (self.bd_other, self.m2), (self.bd_other, self.m3)]
         with mock.patch.object(receipts_module, 'store_receipt_proof') as store:
             for who, m in refused:
                 with self.subTest(who=who.user.username, m=m.milestone_name):
@@ -224,13 +225,13 @@ class WhoTests(ReceiptFormBase):
         store.assert_not_called()
         self.assertEqual(self.counts(), (0, 0, 0))
 
-    def test_hand_made_post_by_site_bd_on_m2_is_403(self):
-        """FR12: the BD records M1 only. No button on M2, and a POST made by hand is
-        refused before the form or the store is reached."""
+    def test_hand_made_post_by_another_bd_on_m2_is_403(self):
+        """FR44: only the site's own BD records (M1-M3). Another BD has no button, and a
+        POST made by hand is refused before the form or the store is reached."""
         with mock.patch.object(receipts_module, 'store_receipt_proof') as store:
             data = self.data()
             data['proof'] = _pdf()
-            response = self.client_for(self.bd).post(self.url(self.m2), data)
+            response = self.client_for(self.bd_other).post(self.url(self.m2), data)
         self.assertEqual(response.status_code, 403)
         store.assert_not_called()
         self.assertEqual(self.counts(), (0, 0, 0))

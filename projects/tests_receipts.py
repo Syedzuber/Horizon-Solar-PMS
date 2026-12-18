@@ -138,10 +138,10 @@ class RecordingPermissionTests(ReceiptBase):
         for m in (self.m1, self.m2, self.m3):
             self.assertEqual(self.rec(self.fin_a, m).receipt.status, PaymentReceipt.RECORDED)
 
-    def test_site_bd_records_m1_only(self):
-        self.assertEqual(self.rec(self.bd, self.m1).receipt.recorded_by, self.bd)
-        for m in (self.m2, self.m3):
-            self.assertRefusedNothingWritten(self.rec, self.bd, m)
+    def test_site_bd_records_every_milestone(self):
+        # FR44 (18 Dec) supersedes FR12's "M1 only": the site's BD records M1-M3.
+        for m in (self.m1, self.m2, self.m3):
+            self.assertEqual(self.rec(self.bd, m).receipt.recorded_by, self.bd)
 
     def test_pm_and_active_coordinator_record_every_milestone(self):
         for who in (self.pm, self.coord):
@@ -182,7 +182,9 @@ class RecordingPermissionTests(ReceiptBase):
                                  PaymentReceipt.RECORDED)
 
     def test_bd_milestone_constant_matches_the_model(self):
-        self.assertEqual(RECEIPT_BD_MILESTONES, frozenset({PaymentMilestone.M1}))
+        # FR44: the site's BD records on every milestone the model has.
+        self.assertEqual(RECEIPT_BD_MILESTONES,
+                         frozenset(name for name, _ in PaymentMilestone.NAME_CHOICES))
 
 
 # ===========================================================================
@@ -379,10 +381,12 @@ class QueryAnswerTests(ReceiptBase):
         self.assertEqual(answer_receipt_query(self.pm.user, self.fresh(r), '000123').receipt.status,
                          PaymentReceipt.RECORDED)
 
-    def test_bd_cannot_answer_an_m2_query(self):
+    def test_another_bd_cannot_answer_an_m2_query(self):
+        # FR44: the site's BD may answer on M2 now; another BD still may not.
         r = self.receipt(self.pm, self.m2)
         query_receipt(self.fin_a.user, r, 'Date?')
-        self.assertRefusedNothingWritten(answer_receipt_query, self.bd.user, self.fresh(r), 'x')
+        self.assertRefusedNothingWritten(answer_receipt_query, self.bd_other.user,
+                                         self.fresh(r), 'x')
 
     def test_bd_recorder_answers_an_m1_query(self):
         r = self.receipt(self.bd, self.m1)

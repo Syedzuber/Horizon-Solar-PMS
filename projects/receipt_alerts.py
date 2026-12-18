@@ -53,7 +53,7 @@ CONFIRMATION_UNDONE = 'receipt_confirmation_undone'
 EVENTS = (TO_CONFIRM, QUERIED, REJECTED, PAYMENT_RECEIVED, CONFIRMATION_UNDONE)
 
 #: The milestone card on the site overview — the link for the PM side, BD and CEO, who
-#: may not all open a single receipt (F5: CEO never; the BD only on M1). G6 ruling (a).
+#: may not all open a single receipt (F5: CEO never; another site's BD never). G6 ruling (a).
 MILESTONE_CARD_ANCHOR = '#payment-milestones'
 
 #: G4 wording, shown only to someone told INSTEAD of the recorder.
@@ -105,12 +105,19 @@ def _money_side(project):
 
 
 def _recorder_or_fallback(receipt, project, actor):
-    """(recipients, fallback_note) for Queried and Rejected (G4, rulings 25 Nov).
+    """(recipients, fallback_note) for Queried and Rejected (G4, rulings 25 Nov; FR55).
 
     The recorder while active. Otherwise — deactivated, or a migrated row with none —
     the first that exists of: the legacy completer (completed_by) if active, the site's
-    assigned PM if active, its active coordinators. Each fallback carries a line saying
-    why they were told. Nobody at all -> ([], ...) and the caller logs one line.
+    BD if set and still an active BD (FR55, 18 Dec), the site's assigned PM if active,
+    its active coordinators. Each fallback carries a line saying why they were told.
+    Nobody at all -> ([], ...) and the caller logs one line.
+
+    WHY THE COMPLETER STAYS FIRST (MSR-B1): on a legacy row the completer counts as the
+    recorder (Q9 — they typed its figures and may answer its query), so FR55's chain
+    "recorder -> site BD -> PM -> coordinators" starts after it. The site BD comes
+    before the PM because since FR44 the BD records and answers on every milestone and
+    is the client's first contact.
 
     SKIP THE ACTOR (ruling Q1, 25 Nov): a fallback who is the person who acted (e.g. the
     completer rejecting the row) is passed over and the chain goes on to the next step;
@@ -129,6 +136,12 @@ def _recorder_or_fallback(receipt, project, actor):
 
     if usable(receipt.completed_by):
         return [receipt.completed_by], note
+    # FR55: the site's BD, read through permissions.profile_is_active_bd (role BD, profile
+    # and login active) so no role string lives here. bd_id is checked first so a site
+    # with no BD set costs no query; a set BD costs two (the profile, then its login).
+    if (project.bd_id is not None and profile_is_active_bd(project.bd)
+            and project.bd.pk != actor_pk):
+        return [project.bd], note
     pm = site_assigned_pm(project)
     if pm is not None and pm.pk != actor_pk:
         return [pm], note

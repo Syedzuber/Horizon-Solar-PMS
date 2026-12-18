@@ -147,10 +147,11 @@ RECEIPT_LABELS = {
 RECEIPT_CHECKS = (
     ('awaiting_confirmation', 'Awaiting Finance confirmation',
      'Recorded money counts nowhere until Finance checks it against the bank.'),
-    # FR28: only the site's BD may record the advance; reminders do not exist yet, so the
-    # line names who can record it instead (Zuber's wording ruling, FIN-M-B5-8).
+    # FR28: only the site's BD may record as the BD; reminders do not exist yet, so the
+    # line names who can record instead (Zuber's wording ruling, FIN-M-B5-8). FR49 (18 Dec):
+    # since FR44 the site's BD records on M1-M3, so the line covers every milestone.
     ('no_bd', 'No BD set',
-     "The BD can't record the advance (M1) on these sites; only the PM side or Finance can."),
+     "The BD can't record client payments on these sites; only the PM side or Finance can."),
 )
 #: Switch on: the why line that changes with its label (Zuber's wording ruling). Switch
 #: off keeps CHECKS' text, so the page keeps its bytes.

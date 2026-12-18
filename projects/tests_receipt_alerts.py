@@ -305,6 +305,7 @@ class QueriedRejectedTests(AlertBase):
         self.assertEqual(self.rows(), before)
 
     def test_inactive_completer_skipped_for_the_pm(self):
+        Project.objects.filter(pk=self.project.pk).update(bd=None)  # MSR-B1: FR55 puts an active site BD before the PM
         legacy = PaymentReceipt.objects.create(milestone=self.m3,
                                                status=PaymentReceipt.AMOUNT_NEEDED,
                                                source=PaymentReceipt.MIGRATED)
