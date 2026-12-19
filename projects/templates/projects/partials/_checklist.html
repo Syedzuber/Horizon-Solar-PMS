@@ -168,9 +168,13 @@ True for all three). The card header and count badge live outside this partial a
                    `multiple` and accept PDFs and spreadsheets alongside images. `capture` on
                    those would force the camera and make uploading a signed PDF impossible —
                    a fix in one place and a regression in three. Desktop browsers ignore the
-                   attribute entirely, so nothing changes there.{% endcomment %}
+                   attribute entirely, so nothing changes there.
+
+                   data-shrink-photo (STOR-P1): the photo is shrunk in the browser by
+                   _qaqc_photo_script.html, which task_detail.html includes once; the
+                   Record button is held while it is prepared.{% endcomment %}
                 <input type="file" name="photo" accept=".jpg,.jpeg,.png" capture="environment" required
-                       class="form-control form-control-sm">
+                       class="form-control form-control-sm" data-shrink-photo>
                 {% endif %}
                 <button type="submit" class="btn btn-success btn-sm">
                   {% if checklist.requires_photo %}Record + Upload Photo{% else %}Record Answer{% endif %}

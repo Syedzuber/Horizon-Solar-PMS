@@ -71,10 +71,13 @@ and the approval panel's PP-2 list links down to it.
 <div id="punchPointsBlock">
   {% include 'projects/partials/_punch_points.html' %}
 </div>
-{% comment %}The photo helper for the Rectify / Re-verify forms on the card. Included
-   whenever the card is, so an out-of-band card swap still finds it on the page; it is
-   delegated from document and does nothing without a data-qaqc-photo input.{% endcomment %}
-{% if task_punch_points %}{% include 'projects/partials/_qaqc_photo_script.html' %}{% endif %}
+{% comment %}The photo helper for the Rectify / Re-verify forms on the card
+   (data-qaqc-photo) and, since STOR-P1, for the attachment input and the checklist photo
+   below (data-shrink-photo). Included once on EVERY task page — before STOR-P1 only when
+   the task had punch points — so the attachment input and a checklist swapped in by HTMX
+   always find it. It is delegated from document and does nothing without one of the two
+   attributes, so a task with neither is unaffected.{% endcomment %}
+{% include 'projects/partials/_qaqc_photo_script.html' %}
 
 {# ── Not Applicable — the PM's scope call, reversible, reason required both ways ── #}
 {# Renders the STATE to anyone who may see the task, and the CONTROLS only to the     #}
@@ -192,9 +195,11 @@ and the approval panel's PP-2 list links down to it.
         hx-target="#attachmentList" hx-swap="innerHTML">
     {% csrf_token %}
     <input type="hidden" name="next" value="{% url 'task_detail' project.project_id task.pk %}">
+    {% comment %}data-shrink-photo (STOR-P1): photos picked here are shrunk in the browser
+       before the change handler below sends them; PDFs and Office files pass untouched.{% endcomment %}
     <input type="file" id="attachFileInput" name="files" multiple
            accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png"
-           class="d-none">
+           class="d-none" data-shrink-photo>
   </form>
 
   {# Validation errors display #}
@@ -219,8 +224,30 @@ and the approval panel's PP-2 list links down to it.
     fileInput.click();
   });
 
+  var triggerHtml = triggerBtn.innerHTML;
+
+  function setPreparing(on) {
+    /* Q7: the button says what is happening and cannot be pressed again meanwhile. */
+    triggerBtn.disabled = on;
+    triggerBtn.innerHTML = on ? 'Preparing photos…' : triggerHtml;
+  }
+
+  /* STOR-P1: the photo script (capture phase) has already set photoShrinkReady by the
+     time this runs. Wait for it, then check and send what the input holds — the shrunk
+     photos, or the originals if shrinking failed or hit its 20 s limit. Without the
+     script the property is undefined and the files go at once, as before. */
   fileInput.addEventListener('change', function () {
-    var files  = Array.from(this.files);
+    var ready = fileInput.photoShrinkReady;
+    if (!ready) { checkAndSend(); return; }
+    setPreparing(true);
+    var go = function () { setPreparing(false); checkAndSend(); };
+    Promise.resolve(ready).then(go, go);
+  });
+
+  /* Q2: the 20 MB check reads the files after shrinking, so a large photo that shrank is
+     accepted; one that could not be shrunk is refused as before. */
+  function checkAndSend() {
+    var files  = Array.from(fileInput.files);
     var errors = [];
 
     files.forEach(function (f) {
@@ -245,7 +272,7 @@ and the approval panel's PP-2 list links down to it.
          degrades to a native multipart POST → redirect (unchanged behaviour). */
       uploadForm.requestSubmit();
     }
-  });
+  }
 }());
 </script>
 

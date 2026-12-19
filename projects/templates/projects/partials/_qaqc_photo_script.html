@@ -14,7 +14,28 @@
        status element / photo_taken_at; without them the form-wide lookup is used, as
        before. photo_taken_at is optional — a form without one no longer throws;
      * the submit buttons are held by a per-form count of inputs still preparing, so
-       they come back only when the last one is done.{% endcomment %}
+       they come back only when the last one is done.
+
+   STOR-P1 (ST11, 19 Dec 2026) added a second, separate attribute, data-shrink-photo, for
+   the task attachment, project document and checklist photo inputs. Everything above is
+   unchanged for data-qaqc-photo (1600 px / 0.8, all files at once, everything renamed
+   .jpg, EXIF time read). data-shrink-photo differs on purpose:
+     * 2,000 px long edge, JPEG 0.82 — 2,000 keeps a panel nameplate or meter serial
+       readable; a photo already <= 600 KB and <= 2,000 px is left alone;
+     * files are prepared ONE AT A TIME: these inputs are `multiple`, and decoding ten
+       12 MP photos at once can kill the tab on a cheap phone;
+     * .jpg / .jpeg keep their name; an opaque PNG becomes name.jpg; a PNG with
+       transparency stays PNG (resized only if over 2,000 px);
+     * a browser that does not turn photos upright by itself keeps the original of any
+       photo with an EXIF rotation, rather than saving it sideways;
+     * PDFs and every other type are never touched; no EXIF time is read;
+     * it listens in the CAPTURE phase, so it runs before the input's own change
+       handler — the attachment and document pages send the moment a file is picked, and
+       they wait on input.photoShrinkReady, which this sets before they read it;
+     * input.photoShrinkReady settles within 20 s whatever happens (Zuber, Q1): after
+       that the run is abandoned, the input keeps the files it had, and the form's
+       buttons come back. It never rejects. It is null when nothing picked is a photo.
+   Any failure keeps the original file, which the server checks exactly as before.{% endcomment %}
 <script>
 /* Closeout step 7 (go-ahead Q5): before a visit photo is uploaded, read its EXIF
    DateTimeOriginal into photo_taken_at and downscale it to a 1600 px long edge, JPEG
@@ -146,5 +167,189 @@
       .catch(function () { /* keep the original files: never block the answer */ })
       .then(finish, finish);
   });
+
+  /* ── STOR-P1: data-shrink-photo (task files, project documents, checklist photos) ── */
+  var SHRINK_EDGE = 2000, SHRINK_QUALITY = 0.82, SHRINK_SKIP_BYTES = 600 * 1024;
+  var SHRINK_WAIT_MS = 20000;
+  var PHOTO_EXT = /\.(jpe?g|png)$/i;
+
+  function extOf(file) {
+    var m = /\.([^.]+)$/.exec(file.name || '');
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  function readExifOrientation(file) {
+    /* EXIF Orientation (IFD0 tag 0x0112) of a JPEG, 1 when absent or unreadable. Same
+       walk as readExifDate, which is left as it is for the QA/QC forms. */
+    if (!file.slice || !window.DataView) return Promise.resolve(1);
+    return file.slice(0, 131072).arrayBuffer().then(function (buf) {
+      var view = new DataView(buf), len = view.byteLength, offset = 2;
+      if (len < 4 || view.getUint16(0) !== 0xFFD8) return 1;
+      while (offset + 4 <= len) {
+        var marker = view.getUint16(offset);
+        if ((marker & 0xFF00) !== 0xFF00) return 1;
+        if (marker === 0xFFE1 && offset + 10 <= len && view.getUint32(offset + 4) === 0x45786966) {
+          var tiff = offset + 10, little = view.getUint16(tiff) === 0x4949;
+          var start = tiff + view.getUint32(tiff + 4, little);
+          var count = view.getUint16(start, little);
+          for (var i = 0; i < count; i++) {
+            var entry = start + 2 + i * 12;
+            if (view.getUint16(entry, little) === 0x0112) return view.getUint16(entry + 8, little) || 1;
+          }
+          return 1;
+        }
+        offset += 2 + view.getUint16(offset + 2);
+      }
+      return 1;
+    }).catch(function () { return 1; });
+  }
+
+  var autoOrientProbe = null;
+  function browserAutoOrients() {
+    /* Does this browser draw a JPEG upright from its EXIF rotation (Chrome 81+, Safari
+       13.1+, Firefox 77+)? Asked once, by drawing a 2x1 JPEG with a hand-written EXIF
+       "rotate 90°" segment and checking it comes back 1x2. Any failure answers no, which
+       only means photos carrying a rotation keep their original. */
+    if (autoOrientProbe) return autoOrientProbe;
+    autoOrientProbe = new Promise(function (resolve) {
+      try {
+        var c = document.createElement('canvas');
+        c.width = 2; c.height = 1;
+        c.getContext('2d').fillRect(0, 0, 2, 1);
+        c.toBlob(function (blob) {
+          try {
+            if (!blob) { resolve(false); return; }
+            blob.arrayBuffer().then(function (buf) {
+              var jpeg = new Uint8Array(buf);
+              var app1 = new Uint8Array([
+                0xFF, 0xE1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00,       /* APP1 "Exif" */
+                0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,       /* TIFF, 1 entry */
+                0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00,  /* Orientation 6 */
+                0x00, 0x00, 0x00, 0x00]);
+              var probe = new Blob([jpeg.subarray(0, 2), app1, jpeg.subarray(2)], {type: 'image/jpeg'});
+              var url = URL.createObjectURL(probe), img = new Image();
+              img.onload = function () {
+                URL.revokeObjectURL(url);
+                resolve(img.naturalWidth === 1 && img.naturalHeight === 2);
+              };
+              img.onerror = function () { URL.revokeObjectURL(url); resolve(false); };
+              img.src = url;
+            }, function () { resolve(false); });
+          } catch (err) { resolve(false); }
+        }, 'image/jpeg');
+      } catch (err) { resolve(false); }
+    });
+    return autoOrientProbe;
+  }
+
+  function hasTransparency(ctx, w, h) {
+    var data = ctx.getImageData(0, 0, w, h).data;
+    for (var i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+    return false;
+  }
+
+  function shrinkPhoto(file) {
+    /* A smaller File for one picked photo, or null to keep the original (P1-D2, D3). */
+    var ext = extOf(file);
+    if (ext !== 'jpg' && ext !== 'jpeg' && ext !== 'png') return Promise.resolve(null);
+    if (!window.URL || !window.DataTransfer || !window.File) return Promise.resolve(null);
+    var isPng = ext === 'png';
+    return Promise.all([browserAutoOrients(), isPng ? 1 : readExifOrientation(file)])
+      .then(function (answers) {
+        /* An old browser would draw a rotated photo sideways and the new file has no
+           EXIF to correct it: keep the original, which viewers still turn upright. */
+        if (!answers[0] && answers[1] > 1) return null;
+        return new Promise(function (resolve) {
+          var url = URL.createObjectURL(file), img = new Image();
+          img.onload = function () {
+            URL.revokeObjectURL(url);
+            var canvas = null;
+            try {
+              var w = img.naturalWidth, h = img.naturalHeight, edge = Math.max(w, h);
+              if (!w || !h) { resolve(null); return; }
+              if (file.size <= SHRINK_SKIP_BYTES && edge <= SHRINK_EDGE) { resolve(null); return; }
+              var scale = Math.min(1, SHRINK_EDGE / edge);
+              canvas = document.createElement('canvas');
+              canvas.width = Math.round(w * scale);
+              canvas.height = Math.round(h * scale);
+              var ctx = canvas.getContext('2d');
+              ctx.imageSmoothingQuality = 'high';
+              /* Do NOT clear img.src here to free memory: clearing it fires img.onerror,
+                 which would settle this as "keep the original" before toBlob answers. */
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              var keepPng = isPng && hasTransparency(ctx, canvas.width, canvas.height);
+              /* Q3: a transparent PNG is only ever resized, never flattened to JPEG. */
+              if (keepPng && edge <= SHRINK_EDGE) { resolve(null); return; }
+              var type = keepPng ? 'image/png' : 'image/jpeg';
+              /* Q4: a JPEG keeps its own name; only a PNG turned JPEG is renamed. */
+              var name = (isPng && !keepPng)
+                ? (file.name.replace(/\.[^.]+$/, '') || 'photo') + '.jpg' : file.name;
+              canvas.toBlob(function (blob) {
+                try {
+                  canvas.width = canvas.height = 0;   /* free the bitmap before the next file */
+                  if (!blob || blob.size >= file.size) { resolve(null); return; }
+                  resolve(new File([blob], name, {type: type, lastModified: file.lastModified}));
+                } catch (err) { resolve(null); }
+              }, type, SHRINK_QUALITY);
+            } catch (err) {
+              if (canvas) canvas.width = canvas.height = 0;
+              resolve(null);
+            }
+          };
+          img.onerror = function () { URL.revokeObjectURL(url); resolve(null); };
+          img.src = url;
+        });
+      })
+      .catch(function () { return null; });
+  }
+
+  function shrinkInput(input) {
+    /* Start preparing the input's photos; returns the promise pages wait on. */
+    var files = input.files ? Array.prototype.slice.call(input.files) : [];
+    var any = files.some(function (f) { return PHOTO_EXT.test(f.name || ''); });
+    if (input._photoShrinkRun) input._photoShrinkRun.abandoned = true;  /* a re-pick wins */
+    if (!any) { input._photoShrinkRun = null; return null; }
+    var run = {abandoned: false};
+    input._photoShrinkRun = run;
+    var form = input.form;
+    hold(form, 1);
+
+    var prepared = [];
+    var work = files.reduce(function (chain, file) {
+      return chain.then(function () {
+        if (run.abandoned) { prepared.push(file); return; }
+        return shrinkPhoto(file).then(function (small) { prepared.push(small || file); },
+                                      function () { prepared.push(file); });
+      });
+    }, Promise.resolve()).then(function () {
+      if (run.abandoned || input._photoShrinkRun !== run) return;
+      var changed = false;
+      for (var i = 0; i < prepared.length; i++) if (prepared[i] !== files[i]) changed = true;
+      if (!changed) return;
+      var transfer = new DataTransfer();
+      for (var j = 0; j < prepared.length; j++) transfer.items.add(prepared[j]);
+      input.files = transfer.files;   /* does not fire another change event */
+    }).catch(function () { /* keep the original files: never block the upload */ });
+
+    /* Q1 rule 1: settled within 20 s whatever the work is doing. On the limit the run is
+       abandoned, so a photo finishing late can never replace files already sent. */
+    var timer = null;
+    var limit = new Promise(function (resolve) {
+      timer = setTimeout(function () { run.abandoned = true; resolve(); }, SHRINK_WAIT_MS);
+    });
+    return Promise.race([work, limit]).then(function () {
+      clearTimeout(timer);
+      hold(form, -1);
+    });
+  }
+
+  document.addEventListener('change', function (evt) {
+    var input = evt.target;
+    if (!input.matches || !input.matches('input[data-shrink-photo]')) return;
+    if (input.matches('input[data-qaqc-photo]')) return;   /* never both: QA/QC owns its own */
+    var ready = null;
+    try { ready = shrinkInput(input); } catch (err) { ready = null; }
+    input.photoShrinkReady = ready;
+  }, true);
 })();
 </script>

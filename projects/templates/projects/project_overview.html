@@ -1116,12 +1116,18 @@ label (get_status_display) — never a two-state branch.
           id="docUploadForm" class="d-inline">
       {% csrf_token %}
       <input type="hidden" name="next" value="{% url 'project_overview' project.project_id %}">
+      {% comment %}data-shrink-photo (STOR-P1): photos picked here are shrunk in the
+         browser before the change handler at the foot of the page sends them; PDFs and
+         Office files pass untouched.{% endcomment %}
       <input type="file" id="docFileInput" name="files" multiple
-             accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png" class="d-none">
+             accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png" class="d-none" data-shrink-photo>
       <label for="docFileInput" class="btn btn-brand btn-sm mb-0" style="cursor:pointer;">
         <i class="bi bi-upload me-1"></i>Upload
       </label>
     </form>
+    {% comment %}The photo helper for the input above, once per page and only where the
+       input is drawn (Finance has no upload). Delegated from document.{% endcomment %}
+    {% include 'projects/partials/_qaqc_photo_script.html' %}
     {% endif %}
   </div>
   <div id="docErrorBox" class="alert alert-danger mx-3 mt-2 mb-0 py-2 d-none" role="alert"></div>
@@ -2463,8 +2469,32 @@ at the top of this page unmodified, exactly as it does on task_detail.
     }
 
     if (docInput && docForm) {
+      var docLabel = document.querySelector('label[for="docFileInput"]');
+      var docLabelHtml = docLabel ? docLabel.innerHTML : '';
+
+      function setDocPreparing(on) {
+        /* Q7: the Upload label says what is happening and cannot be pressed meanwhile. */
+        if (!docLabel) return;
+        docLabel.innerHTML = on ? '<i class="bi bi-hourglass-split me-1"></i>Preparing photos…'
+                                : docLabelHtml;
+        docLabel.style.pointerEvents = on ? 'none' : '';
+      }
+
+      /* STOR-P1: the photo script (capture phase) has already set photoShrinkReady by
+         the time this runs. Wait for it, then check and send what the input holds — the
+         shrunk photos, or the originals if shrinking failed or hit its 20 s limit.
+         Without the script the property is undefined and the files go at once. */
       docInput.addEventListener('change', function () {
-        var files  = Array.from(this.files);
+        var ready = docInput.photoShrinkReady;
+        if (!ready) { checkAndSendDocs(); return; }
+        setDocPreparing(true);
+        var go = function () { setDocPreparing(false); checkAndSendDocs(); };
+        Promise.resolve(ready).then(go, go);
+      });
+
+      /* Q2: the 20 MB check reads the files after shrinking. */
+      function checkAndSendDocs() {
+        var files  = Array.from(docInput.files);
         var errors = [];
         files.forEach(function (f) {
           var ext = f.name.split('.').pop().toLowerCase();
@@ -2504,7 +2534,7 @@ at the top of this page unmodified, exactly as it does on task_detail.
           docInput.value = '';
           showDocBanner('Upload failed — please try again.', 'danger');
         });
-      });
+      }
     }
 
     /* Auto-dismiss success/warning alerts after 5 seconds */
