@@ -109,6 +109,9 @@ NON_ACTIVITY_CODES = frozenset({
     # access record (ST3), not work on the site. Already dropped by the `_opened` rule
     # above; listed so the set says so on its own.
     'file_opened',                      # views.file_open
+    # STOR-P2b: the thumbnail backfill's one summary line per --apply run. A data step
+    # over stored photos with no site (project=None), run by an Admin; no amount.
+    'photo_thumbnails_backfilled',      # make_photo_thumbnails --apply
 })
 # 'milestone_amounts_imported' is deliberately NOT 'milestone_amounts_set': the Finance
 # Head check "Amount changed after Received" reads only the latter, so Finance's first

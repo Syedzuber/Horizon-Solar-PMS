@@ -6665,6 +6665,25 @@ def user_can_open_checklist_photo(user, completion):
         uploaded_by_self=lambda profile: completion.checked_by_id == profile.user_id)
 
 
+#: STOR-P2b (19 Dec 2026): the roles that may be the --actor of make_photo_thumbnails.
+#: The same two roles as DELETED_FILE_READER_ROLES, kept as a separate set because the
+#: question is different: who may run a bucket-wide data step, not who may read a file.
+PHOTO_THUMB_BACKFILL_ROLES = frozenset({'Admin', 'System Admin'})
+
+
+def user_can_backfill_photo_thumbnails(user):
+    """May `user` be the actor of make_photo_thumbnails --apply? (STOR-P2b.)
+
+    Allowed: Admin and System Admin, with an active login AND an active profile. The
+    command reads and writes stored files of every site, deleted sites included (pre-
+    flight answer Q1), which only these two roles may open (ST5). Blocked: everyone
+    else, CEO included — the CEO does not open a deleted site's files either — and
+    anyone deactivated, so the run's log line never names someone who has left.
+    """
+    profile = _user_and_profile_active(user)
+    return profile is not None and profile.role in PHOTO_THUMB_BACKFILL_ROLES
+
+
 # ---------------------------------------------------------------------------
 # STOR-B1b (19 Dec 2026): who may open a vendor-order document or an approval
 # attachment through files/<kind>/<pk>/. Neither model has a deleted or withdrawn
