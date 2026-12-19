@@ -215,6 +215,9 @@ from .permissions import (
     # FIN-M-B5-1 / BD-1b: who may set THIS site's BD (CEO / Admin / System Admin on any
     # site, the PM side on sites they manage; active profile and login).
     user_can_set_site_bd_on, profile_is_active_bd,
+    # BD-2 (BD6/FR47): who may set THIS site's M1-M3 amounts (the site's own active BD,
+    # the PM side), and when the card tells a BD "No BD set for this site" (K2).
+    user_can_set_milestone_amounts, milestone_card_shows_no_bd_line,
     # BD-1: the BD home's sites (Residential, site BD or task holder).
     sites_visible_on_bd_dashboard,
     # FIN-M-B3: who records an invoice on an M2/M3 milestone (Finance only, ruling (a)).
@@ -15300,8 +15303,12 @@ def dashboard_bd(request):
 @role_required(['BD', 'PM'])
 def set_milestone_amounts(request, project_id):
     """
-    Set M1/M2/M3 agreed amounts for a project. Called by BD on Phase 1 Task 1 Done gate
-    and by the BD dashboard inline edit pencil.
+    Set M1/M2/M3 agreed amounts for a project. Access: the site's own active BD, and a PM
+    who manages the site; POST only (JSON). Coordinators edit through the card's manager
+    form (update_milestone), not here: the decorator keeps their role out.
+    Called from the project page: the milestone card's BD pencil and the Done-gate pop-up
+    on Phase 1 Task 1. Both are drawn only for a viewer user_can_set_milestone_amounts()
+    admits (BD-2).
     Null values for a milestone key = skip that milestone (used for single-milestone edits).
     POST body: JSON {m1_amount, m2_amount, m3_amount} where each is a number or null.
     """
@@ -15310,20 +15317,11 @@ def set_milestone_amounts(request, project_id):
 
     project = _active_project(project_id)
 
-    # 0.2 lockdown — THE PM ARM ONLY, and the asymmetry is deliberate.
-    #
-    # PM: gated on management authority. Without this, the @role_required above let any PM
-    # in the company rewrite the agreed M1/M2/M3 amounts on any project in the portfolio —
-    # a write straight onto the commercial terms of somebody else's contract.
-    #
-    # BD: LEFT EXACTLY AS IT WAS, by decision, not oversight. Narrowing BD is deferred
-    # (execution-model §12, 25 Aug: "BD and Design Head unchanged. Neither has a per-user
-    # term to scope on"). BD has no assignment field on Project and no task relationship to
-    # key off, so there is nothing to scope BD on without inventing a relationship this
-    # module does not have. Setting these amounts is also BD's own act — it is called from
-    # the Phase 1 Task 1 Done gate and the BD dashboard pencil — so a scope term that
-    # refused every BD would break the primary path. When BD gets a per-user term, this is
-    # the branch to change.
+    # 0.2 lockdown — the PM arm. Gated on management authority: without this, the
+    # @role_required above let any PM in the company rewrite the agreed M1/M2/M3 amounts on
+    # any project in the portfolio — a write straight onto the commercial terms of
+    # somebody else's contract. A PM outside the site gets a 404 and learns nothing about
+    # it. BD is scoped below (BD-2), after the Residential check.
     if request.user.profile.role == 'PM' and not user_can_manage_project(request.user, project):
         raise Http404
 
@@ -15335,6 +15333,21 @@ def set_milestone_amounts(request, project_id):
         return JsonResponse({'success': False,
                              'error': 'Milestone amounts are set on Residential sites only. '
                                       'No change was made.'})
+
+    # BD-2 (BD6/FR47, K1-K3): only the site's own active BD may set the amounts, and the
+    # PM side as always (user_can_set_milestone_amounts — the same helper that draws the
+    # card's pencil and the Done-gate pop-up). Every other BD — another site's BD, any BD
+    # on a site with no active BD, an inactive BD — is refused here: nothing written, no
+    # log line. Asked after the Residential check (ruling Q2) so a BD posting to an OPEX
+    # or CAPEX site, which never has a BD, hears the accurate reason; and before the body
+    # is read, so a refused BD's input is never parsed. A refused PM never gets here (404
+    # above). JSON with 403, not a bare 403: both callers show the JSON's error text, and
+    # read any non-JSON answer as "Network error".
+    if not user_can_set_milestone_amounts(request.user, project):
+        return JsonResponse({'success': False,
+                             'error': "Only this site's BD can set the amounts. "
+                                      'No change was made.'},
+                            status=403)
 
     try:
         data = json.loads(request.body)
@@ -15845,6 +15858,17 @@ def project_overview(request, project_id):
                                                can_manage=is_assigned_pm)
     show_milestone_card = (milestone_card_mode is not None
                            and project.project_type == 'Residential')
+    # BD-2 (BD6/FR47). Q3 option (a): the Done-gate pop-up that asks for M1-M3 before the
+    # BD's first task is Done is drawn only for a viewer who may save them — otherwise the
+    # task completes normally and the amounts come from the site BD, the PM side or
+    # Finance. Same helper as set_milestone_amounts and the card's pencil, so the page
+    # never offers a save the server refuses. K2: a BD whose card is read-only on a site
+    # with no active BD is told why. Both read loaded rows (is_assigned_pm is passed in,
+    # project.bd__user is select_related), so neither adds a query.
+    can_set_milestone_amounts = user_can_set_milestone_amounts(request.user, project,
+                                                               can_manage=is_assigned_pm)
+    milestone_no_bd_line = milestone_card_shows_no_bd_line(request.user, project,
+                                                           milestone_card_mode)
     # FIN-M-RT: the "return to Finance work" marker this page was opened with (the
     # Finance work page's links, or a refused card save reopening it), cleaned. The
     # card's forms carry it as hidden fields so their save goes back there. None
@@ -16370,6 +16394,8 @@ def project_overview(request, project_id):
         'contract_footer':             contract_footer,
         # FIN-M-C: None / 'read' / 'manager' / 'finance' / 'bd'; see where it is built.
         'milestone_card_mode':         milestone_card_mode,
+        'can_set_milestone_amounts':   can_set_milestone_amounts,    # BD-2: Done-gate pop-up
+        'milestone_no_bd_line':        milestone_no_bd_line,         # BD-2 K2 line
         # FIN-M-B5-5b: CLIENT_RECEIPTS_LIVE, read once above; hides the old money inputs.
         'receipts_on':                 receipts_on,
         # FIN-M-RT: {'return', 'rq'} or None; hidden fields on the card's forms.

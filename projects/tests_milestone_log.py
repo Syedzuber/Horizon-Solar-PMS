@@ -84,7 +84,8 @@ class MilestoneLogBase(TestCase):
             customer_name='Milestone Log', status='Active', project_type='Residential',
             customer_phone='9876543210', site_address='1 Sun Road', city='Lucknow',
             state='Uttar Pradesh', dc_capacity_kw=Decimal('5.00'), assigned_pm=self.pm,
-            assigned_design=self.designer, cascade_scheduling=False)
+            assigned_design=self.designer, cascade_scheduling=False,
+            bd=self.bd)   # BD-2 (K1): the posting BD is this site's BD
         phase = ProjectPhase.objects.create(project=self.project, phase_name='Install',
                                             phase_order=1)
         Task.objects.create(phase=phase, task_name='Mount structure', task_order=1,

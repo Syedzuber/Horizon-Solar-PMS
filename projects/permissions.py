@@ -3885,7 +3885,8 @@ def user_can_see_contract_value(user, project):
 
 # FIN-M-C — the roles that see the project page's payment milestone card READ-ONLY. None of
 # them can save from it: project_overview's update_milestone takes managers and Finance,
-# set_milestone_amounts takes BD and the site's PM. A role here who also manages the site
+# set_milestone_amounts takes the site's own BD and the site's PM side
+# (user_can_set_milestone_amounts, BD-2). A role here who also manages the site
 # gets the manager form instead (milestone_card_mode() asks management first).
 MILESTONE_CARD_READ_ROLES = frozenset({'CEO', 'Admin', 'System Admin'})
 
@@ -3906,9 +3907,11 @@ def milestone_card_mode(user, project, can_manage=None):
       * The site's managers (user_can_manage_project(): assigned PM and coordinators,
         whatever their role string) — R15: they may edit milestone amounts, and
         update_milestone accepts them.
-      * BD — R6: BD owns the M1-M3 amounts. Unscoped, as set_milestone_amounts is (BD has
-        no per-site term yet). Asked after management so a BD manager gets the manager
-        form, as the template's if/elif did before.
+      * BD — R6: the BD sets the M1-M3 amounts. Since BD-2 (BD6/FR47) only the site's own
+        active BD gets 'bd' (user_can_set_milestone_amounts, the rule set_milestone_amounts
+        asks); any other BD gets 'read' — the card and its amounts, no pencil (K1-K3).
+        Asked after management so a BD manager gets the manager form, as the template's
+        if/elif did before.
       * CEO, Admin, System Admin (MILESTONE_CARD_READ_ROLES) — read only.
     Blocked: everyone else — SCM, Site Engineer, Design, and any PM or Coordinator who sees
     the site without managing it. CL-I: a PM who sees a site only as its QA/QC engineer gets
@@ -3931,8 +3934,14 @@ def milestone_card_mode(user, project, can_manage=None):
         can_manage = user_can_manage_project(user, project)
     if can_manage:
         return 'manager'
-    if role == 'BD':
-        return 'bd'
+    if role == SITE_BD_ROLE:
+        # BD6/FR47 (10/18 Dec): only the site's own active BD gets the amount editor, by
+        # the same helper set_milestone_amounts asks (can_manage is False here, so it adds
+        # no query). Every other BD — another site's BD, a BD on a site with no active BD,
+        # an inactive BD — keeps seeing the amounts read-only, as before (K1-K3).
+        if user_can_set_milestone_amounts(user, project, can_manage=False):
+            return 'bd'
+        return 'read'
     if role in MILESTONE_CARD_READ_ROLES:
         return 'read'
     return None
@@ -5793,6 +5802,71 @@ def user_is_site_bd(user, project):
     if profile is None or profile.role != SITE_BD_ROLE:
         return False
     return project.bd_id == profile.pk
+
+
+def site_has_active_bd(project):
+    """True when `project` has a BD who is still an active BD (role BD, profile and login
+    active) — the opposite of being on the "No BD set" list (site_bd.sites_without_bd).
+
+    Reads `project.bd` and its user. project_overview loads both with select_related
+    ('bd__user'), so there it costs no query; elsewhere it costs one."""
+    if project is None or project.bd_id is None:
+        return False
+    return profile_is_active_bd(project.bd)
+
+
+def user_can_set_milestone_amounts(user, project, can_manage=None):
+    """Return True if `user` may set the M1-M3 agreed amounts on `project` (BD6/FR47,
+    rulings K1-K5). The one rule behind set_milestone_amounts and the milestone card's BD
+    pencil, so the pencil and the server never disagree.
+
+    Allowed:
+      * the site's own BD while still an active BD (user_is_site_bd) — K1, R6: the BD sets
+        M1-M3 from the final proposal, on their own site;
+      * the site's managers (user_can_manage_project(): assigned PM and coordinators) — K4:
+        the PM side keeps every amount edit it has today.
+    Blocked, and why:
+      * any other BD — BD ownership is per site (FR12), so a BD may not rewrite the
+        commercial terms of another BD's client (K1);
+      * every BD on a site with no BD, or whose BD is no longer an active BD — amounts then
+        come from the PM side or Finance (K2, K3);
+      * a BD whose own profile or login is inactive (K3; user_is_site_bd checks the viewer);
+      * anyone else.
+
+    This does NOT decide who reaches set_milestone_amounts: its @role_required(['BD',
+    'PM']) still does, so a Coordinator (role 'Project Coordinator') stays out of that view
+    although they pass here, and this helper can never widen it. Finance sets amounts
+    through update_milestone and is not asked here.
+
+    The site BD is asked first because it costs no query (ids on loaded rows). `can_manage`
+    is user_can_manage_project(user, project) when the caller already has it
+    (project_overview, milestone_card_mode); left None it is asked here, which costs the
+    coordinator lookup for anyone but the assigned PM.
+    """
+    # BD6/FR47 (10/18 Dec): the site BD, then the PM side; nobody else.
+    if project is None or project.is_deleted:
+        return False
+    if user_is_site_bd(user, project):
+        return True
+    if can_manage is None:
+        can_manage = user_can_manage_project(user, project)
+    return bool(can_manage)
+
+
+def milestone_card_shows_no_bd_line(user, project, mode):
+    """True when the milestone card should tell a BD "No BD set for this site — ask the PM
+    to set one." (BD6/FR47, ruling K2).
+
+    Shown to: a BD viewer (role BD) whose card is read-only (`mode` is
+    milestone_card_mode()'s answer, 'read') on a site with no active BD — so the BD knows
+    why they cannot set the amounts and who can fix it. Not shown to a BD who manages the
+    site (they get the manager form), on a site whose BD is active (the amounts are that
+    BD's), or to any other role (the PM side sets the BD itself; CEO/Admin see the BD line
+    in the header). Costs no query on project_overview (see site_has_active_bd)."""
+    profile = getattr(user, 'profile', None)
+    if mode != 'read' or profile is None or profile.role != SITE_BD_ROLE:
+        return False
+    return not site_has_active_bd(project)
 
 
 def user_can_set_site_bd(user):

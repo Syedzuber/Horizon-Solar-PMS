@@ -54,6 +54,9 @@ class MilestoneCardBase(ContractValueBase):
 
     def setUp(self):
         super().setUp()
+        # BD-2 (K1): the BD editor is offered only to the site's own BD.
+        self.project.bd = self.bd
+        self.project.save(update_fields=['bd'])
         self.head_pm = _profile('mc_head_pm', 'PM')
         self.head_pm.is_design_head = True
         self.head_pm.save()

@@ -384,6 +384,12 @@
         </div>
       </div>
       <div class="card-body p-0">
+        {% comment %}BD-2 (K2): a BD with a read-only card on a site with no active BD is told
+           why they cannot set the amounts, and who can fix it. Decided by
+           milestone_card_shows_no_bd_line() in permissions.py.{% endcomment %}
+        {% if milestone_no_bd_line %}
+          <div class="px-3 py-2 border-bottom small text-muted" data-milestone-no-bd>No BD set for this site — ask the PM to set one.</div>
+        {% endif %}
         {% if milestones %}
           {% for m in milestones %}
           <div class="px-3 py-2 {% if not forloop.last %}border-bottom{% endif %}">
@@ -2633,7 +2639,12 @@ document.addEventListener('DOMContentLoaded', function () {
 </div>
 {% endif %}
 
-{% if user_task_role == 'BD / Sales' %}
+{% comment %}BD-2 (Q3 option a): drawn only for a BD who may save the amounts
+   (can_set_milestone_amounts, the helper set_milestone_amounts asks). For any other BD the
+   modal is absent, so handleTaskStatusChange's `&& bsMilestoneModal` test fails and Done
+   goes through the normal path without asking for amounts. _task_row.html's
+   data-is-milestone-gate attribute is left as it is: without this modal it does nothing.{% endcomment %}
+{% if user_task_role == 'BD / Sales' and can_set_milestone_amounts %}
 {# ── Milestone Amount Gate Modal (BD Phase 1 Task 1) ─────────────────────── #}
 <div class="modal fade" id="milestoneAmountModal" tabindex="-1" aria-hidden="true"
      data-m1="{{ milestone_amounts.M1 }}"

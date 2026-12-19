@@ -505,7 +505,10 @@ def _build_rows(user, sites, rows, items, receipts, receipts_on):
             # "Open" = Pending where the Head counts it (due or not yet due) or Invoiced.
             open_unset = any(f['no_amount'] for r, f in kinds
                              if f['kind'] in ('m1_due', 'm23_due', 'not_due', 'invoiced'))
-            if open_unset or (m1_due and row.no_bd):
+            # BD-2 (P8): "or BD" counts any due milestone, not M1 only. Since MSR-B1 the
+            # site's BD records receipts on M1-M3, so a due M2/M3 on a site with no BD
+            # needs a BD as much as a due M1 does.
+            if open_unset or ((m1_due or m23_due) and row.no_bd):
                 row.chips.add('no_amount')
             if (len(ms) == len(MILESTONE_NAMES)
                     and all(r['status'] == PaymentMilestone.RECEIVED for r in ms)):

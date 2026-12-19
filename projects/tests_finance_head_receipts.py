@@ -376,7 +376,7 @@ class CheckTests(ReceiptsFixture):
 
     def test_setting_the_agreed_amount_that_turns_it_received_is_not_a_change(self):
         # K8e through the real BD view: confirmed money first, then the agreed amount.
-        site = self.site()
+        site = self.site(bd=self.bd)   # BD-2 (K1): only the site's BD sets amounts
         m = self.milestone(site, 'M1')
         self.confirmed(m, '25000', date(2026, 10, 20), by=self.finance)
         response = self.client_for(self.bd).post(

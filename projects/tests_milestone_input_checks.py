@@ -98,6 +98,9 @@ class InputChecksBase(TestCase):
         self.finance = _profile('ic_fin', 'Finance')
         self.bd = _profile('ic_bd', 'BD')
         self.project = self._project('Input Checks Site')
+        # BD-2 (K1): only the site's own BD may set amounts, so the posting BD is this site's BD.
+        Project.objects.filter(pk=self.project.pk).update(bd=self.bd)
+        self.project.refresh_from_db()
         phase = ProjectPhase.objects.create(project=self.project, phase_name='Finance',
                                             phase_order=1)
         self.tasks = {}
