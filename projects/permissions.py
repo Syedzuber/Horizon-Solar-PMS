@@ -6595,3 +6595,71 @@ def site_task_write_allowed(project, kind, *, user=None, task=None, from_milesto
     if status == PROJECT_STATUS_COMPLETED:
         return kind not in COMPLETED_SITE_REFUSED_KINDS
     return True
+
+
+# ---------------------------------------------------------------------------
+# STOR-B1a (19 Dec 2026): who may open a stored task file, project document or
+# checklist photo through files/<kind>/<pk>/.
+# ---------------------------------------------------------------------------
+
+#: ST5 (19 Dec), Q3: the roles that may open a DELETED file, or any file of a deleted
+#: site. Admin and System Admin, which are unrestricted everywhere else; CEO is not.
+DELETED_FILE_READER_ROLES = frozenset({'Admin', 'System Admin'})
+
+
+def _user_can_open_stored_file(user, project, *, deleted, uploaded_by_self):
+    """The one rule behind the three file helpers below.
+
+    Allowed, with an active login AND an active profile:
+      * a deleted file, or any file of a soft-deleted site — DELETED_FILE_READER_ROLES
+        only. ST5 overrides ST4 (Q5): the uploader of a deleted file is refused too,
+        because deleting it is the decision that it should no longer be read.
+      * a live file — its uploader, always (ST4: even after the task was reassigned or
+        the person lost the site, so My Documents keeps working); or anyone who can see
+        the site (user_can_view_project), which is who sees the page the file is on.
+    Everyone else is refused: a file is no wider than the page that lists it.
+
+    Queries: none beyond user_can_view_project(), and that is asked only when the
+    person is not the uploader of a live file.
+    """
+    profile = _user_and_profile_active(user)
+    if profile is None:
+        return False
+    if deleted or project is None or project.is_deleted:
+        return profile.role in DELETED_FILE_READER_ROLES
+    if uploaded_by_self(profile):
+        return True
+    return user_can_view_project(user, project)
+
+
+def user_can_open_task_file(user, attachment):
+    """May `user` open TaskAttachment `attachment`? Rule: _user_can_open_stored_file().
+    The caller loads attachment.task.phase.project (select_related), so this asks no
+    query for the project."""
+    # ST4/ST5 (19 Dec): uploaded_by is a UserProfile, compared by id (no query).
+    return _user_can_open_stored_file(
+        user, attachment.task.phase.project, deleted=attachment.is_deleted,
+        uploaded_by_self=lambda profile: attachment.uploaded_by_id == profile.pk)
+
+
+def user_can_open_project_document(user, doc):
+    """May `user` open ProjectDocument `doc`? Rule: _user_can_open_stored_file().
+    The caller loads doc.project (select_related)."""
+    # ST4/ST5 (19 Dec): uploaded_by is a UserProfile, compared by id (no query).
+    return _user_can_open_stored_file(
+        user, doc.project, deleted=doc.is_deleted,
+        uploaded_by_self=lambda profile: doc.uploaded_by_id == profile.pk)
+
+
+def user_can_open_checklist_photo(user, completion):
+    """May `user` open the photo on ChecklistItemCompletion `completion`? Rule:
+    _user_can_open_stored_file(). The caller loads completion.task.phase.project.
+
+    A completion has no soft delete of its own, so only a deleted site makes it a
+    deleted file. Its uploader is `checked_by` (a User, not a profile): the answer view
+    writes the photo and checked_by in the same save, every time, so whoever answered
+    last is whoever attached the photo now on the row."""
+    # ST4/ST5 (19 Dec): checked_by is an auth User, compared by id (no query).
+    return _user_can_open_stored_file(
+        user, completion.task.phase.project, deleted=False,
+        uploaded_by_self=lambda profile: completion.checked_by_id == profile.user_id)

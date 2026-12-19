@@ -53,7 +53,7 @@
             </td>
             <td class="small text-muted">Task: {{ att.task.task_name|truncatechars:40 }}</td>
             <td class="pe-3">
-              <a href="{{ att.file_url }}" target="_blank" rel="noopener"
+              <a href="{% url 'file_open' 'task' att.pk %}" target="_blank" rel="noopener"
                  class="btn btn-outline-secondary btn-sm">
                 <i class="bi bi-download"></i>
               </a>
@@ -76,7 +76,7 @@
             </td>
             <td class="small text-muted">Project Document</td>
             <td class="pe-3">
-              <a href="{{ doc.file_url }}" target="_blank" rel="noopener"
+              <a href="{% url 'file_open' 'project' doc.pk %}" target="_blank" rel="noopener"
                  class="btn btn-outline-secondary btn-sm">
                 <i class="bi bi-download"></i>
               </a>

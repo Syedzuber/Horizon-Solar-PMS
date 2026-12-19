@@ -884,6 +884,9 @@ urlpatterns = [
     # DC-B2 — open a vendor challan document (detail audience; withdrawn: SCM/Admin)
     path('projects/<str:project_id>/delivery-challans/<int:dc_id>/documents/<int:attachment_id>/',
          views.delivery_challan_attachment_open, name='delivery_challan_attachment_open'),
+    # STOR-B1a — open a task file / project document / checklist photo through a 300 s
+    # signed link (site viewers and the uploader; deleted files Admin / System Admin)
+    path('files/<str:kind>/<int:pk>/', views.file_open, name='file_open'),
     # DC-B2 — withdraw a challan document (SCM/Admin, POST only)
     path('projects/<str:project_id>/delivery-challans/<int:dc_id>/documents/<int:attachment_id>/withdraw/',
          views.delivery_challan_attachment_withdraw,

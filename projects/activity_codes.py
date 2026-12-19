@@ -105,6 +105,10 @@ NON_ACTIVITY_CODES = frozenset({
     # CX-B3 (Q6): the day-one command marks the finished sites Completed at release, a data
     # step on ten sites at once run by the Admin, not work on any of them.
     'project_completed_day_one',        # mark_finished_sites_completed --apply
+    # STOR-B1a (Q7): opening a task file, project document or checklist photo is an
+    # access record (ST3), not work on the site. Already dropped by the `_opened` rule
+    # above; listed so the set says so on its own.
+    'file_opened',                      # views.file_open
 })
 # 'milestone_amounts_imported' is deliberately NOT 'milestone_amounts_set': the Finance
 # Head check "Amount changed after Received" reads only the latter, so Finance's first

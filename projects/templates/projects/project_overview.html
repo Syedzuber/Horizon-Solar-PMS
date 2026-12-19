@@ -1129,13 +1129,22 @@ label (get_status_display) — never a two-state branch.
     {% if documents %}
     <div class="d-flex flex-wrap gap-3">
       {% for doc in documents %}
+      {% comment %}STOR-B1a (D4): a photo previews through its one-hour signed inline_url
+         (not logged, ST3); every other type previews through the open view, which
+         checks access, logs the open and redirects the iframe to a 300 s link. The
+         stored public link is never read here.{% endcomment %}
+      {% url 'file_open' 'project' doc.pk as doc_open_url %}
       <div class="border rounded text-center position-relative"
            style="width:130px; cursor:pointer;"
-           onclick="previewFile('{{ doc.file_url|escapejs }}','{{ doc.file_name|escapejs }}','{{ doc.file_type }}')">
+           onclick="previewFile('{% if doc.file_type == 'Photo' %}{{ doc.inline_url|default_if_none:''|escapejs }}{% else %}{{ doc_open_url|escapejs }}{% endif %}','{{ doc.file_name|escapejs }}','{{ doc.file_type }}','{{ doc_open_url|escapejs }}')">
         <div class="p-2">
           {% if doc.file_type == 'Photo' %}
-            <img src="{{ doc.file_url }}" alt="{{ doc.file_name }}"
+            {% if doc.inline_url %}
+            <img src="{{ doc.inline_url }}" alt="{{ doc.file_name }}"
                  style="width:100%;height:72px;object-fit:cover;border-radius:4px;" loading="lazy">
+            {% else %}
+            <div class="small text-muted" style="height:72px;font-size:.7rem;">Couldn't load — <a href="{{ doc_open_url }}" target="_blank" rel="noopener" onclick="event.stopPropagation();">open in PMS</a></div>
+            {% endif %}
           {% elif doc.file_name|lower|slice:"-4:" == ".pdf" %}
             <i class="bi bi-file-earmark-pdf text-danger" style="font-size:2.8rem;"></i>
           {% elif doc.file_name|lower|slice:"-5:" == ".docx" or doc.file_name|lower|slice:"-4:" == ".doc" %}
@@ -2195,14 +2204,27 @@ at the top of this page unmodified, exactly as it does on task_detail.
   });
 
   /* ── File preview ──────────────────────────────────────────── */
-  window.previewFile = function (url, name, type) {
+  /* STOR-B1a: `url` is a photo's signed inline link, or the PMS open view for any other
+     type; `openUrl` is always the open view. A photo whose link could not be signed
+     arrives with an empty `url` and shows the "open in PMS" line instead. */
+  window.previewFile = function (url, name, type, openUrl) {
     var titleEl = document.getElementById('filePreviewTitle');
     var bodyEl  = document.getElementById('filePreviewBody');
     if (!titleEl || !bodyEl) return;
     titleEl.textContent = name;
     bodyEl.innerHTML    = '';           /* clear previous */
     var el;
-    if (type === 'Photo') {
+    if (!url) {
+      el = document.createElement('p');
+      el.className = 'text-muted p-3 mb-0';
+      el.appendChild(document.createTextNode("Couldn't load \u2014 "));
+      var link = document.createElement('a');
+      link.href = openUrl;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = 'open in PMS';
+      el.appendChild(link);
+    } else if (type === 'Photo') {
       el = document.createElement('img');
       el.src        = url;
       el.alt        = name;

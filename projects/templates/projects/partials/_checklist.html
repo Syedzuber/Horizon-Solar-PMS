@@ -78,11 +78,19 @@ True for all three). The card header and count badge live outside this partial a
           <td>{{ row.label }}</td>
           {% if checklist.requires_photo %}
           <td>
-            {% if row.completion.photo_url %}
-              <a href="{{ row.completion.photo_url }}" target="_blank" rel="noopener">
-                <img src="{{ row.completion.photo_url }}" alt="{{ row.completion.photo_file_name }}"
+            {% comment %}STOR-B1a: the stored path, not the public link, says a photo is
+               there (the answer view writes both together). The thumbnail is the
+               one-hour signed inline_url; a click opens through PMS.{% endcomment %}
+            {% if row.completion.photo_supabase_path %}
+              {% url 'file_open' 'checklist' row.completion.pk as photo_open_url %}
+              {% if row.completion.inline_url %}
+              <a href="{{ photo_open_url }}" target="_blank" rel="noopener">
+                <img src="{{ row.completion.inline_url }}" alt="{{ row.completion.photo_file_name }}"
                      class="rounded" style="max-height:56px;max-width:80px;object-fit:cover;">
               </a>
+              {% else %}
+              <span class="small text-muted">Couldn't load — <a href="{{ photo_open_url }}" target="_blank" rel="noopener">open in PMS</a></span>
+              {% endif %}
             {% else %}
               <span class="text-muted small">—</span>
             {% endif %}

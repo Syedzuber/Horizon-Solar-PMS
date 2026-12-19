@@ -174,6 +174,27 @@ STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # ---------------------------------------------------------------------------
+# Caches
+# ---------------------------------------------------------------------------
+# STOR-B1a (19 Dec 2026, Q2). `default` is exactly what Django used before this block
+# existed (no CACHES setting = one LocMemCache), so nothing that already relies on it
+# changes. `signed_links` holds the one-hour storage links signed for photos shown on a
+# page (supabase_storage.inline_links), so a repeat view reuses them instead of asking
+# storage again. Its own alias because LocMem's default cap is 300 entries and one task
+# page alone can need 67. Per worker and emptied on every deploy: accepted — a miss
+# only costs one more signing call, never a wrong link.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+    },
+    'signed_links': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'signed-links',
+        'OPTIONS': {'MAX_ENTRIES': 10000},   # ~400 bytes a link: about 4 MB per worker
+    },
+}
+
+# ---------------------------------------------------------------------------
 # Notification channels
 # ---------------------------------------------------------------------------
 

@@ -4,6 +4,8 @@ from django.contrib.admin import helpers
 from django.contrib.admin.widgets import AdminDateWidget
 from django.db import transaction
 from django.template.response import TemplateResponse
+from django.urls import reverse
+from django.utils.html import format_html
 from django.utils import timezone
 from .models import (
     Project, Milestone, ProjectDocument, ProjectPhase, Task, UserProfile,
@@ -42,6 +44,13 @@ class MilestoneInline(admin.TabularInline):
     fields = ['title', 'due_date', 'status', 'assigned_to']
 
 
+def _file_open_link(kind, pk):
+    """STOR-B1a: an "Open" link to PMS's own open view for a stored file — the only
+    way the admin links a task file, project document or checklist photo."""
+    return format_html('<a href="{}" target="_blank" rel="noopener">Open</a>',
+                       reverse('file_open', args=[kind, pk]))
+
+
 class DocumentInline(admin.TabularInline):
     """B11 — a READ panel. `ProjectDocument` is a pointer, not a document.
 
@@ -67,9 +76,15 @@ class DocumentInline(admin.TabularInline):
 
     model = ProjectDocument
     extra = 0
-    fields = ['file_name', 'file_type', 'file_url']
-    readonly_fields = ['file_name', 'file_type', 'file_url']
+    # STOR-B1a (Q1): the stored public file_url is no longer shown — the file opens
+    # through PMS (files/project/<pk>/), which checks access and logs the open.
+    fields = ['file_name', 'file_type', 'open_link']
+    readonly_fields = ['file_name', 'file_type', 'open_link']
     can_delete = False
+
+    @admin.display(description='File')
+    def open_link(self, obj):
+        return _file_open_link('project', obj.pk)
 
     def has_add_permission(self, request, obj=None):
         return False
@@ -698,8 +713,11 @@ class ChecklistItemCompletionAdmin(admin.ModelAdmin):
     # itself under the reader, and renders as None once the item has been deleted.
     list_display  = ['answered_text', 'task', 'is_checked', 'checked_by', 'checked_at']
     list_filter   = ['is_checked']
+    # STOR-B1a (Q1): the photo's link and path are written only by the answer view,
+    # together with the upload; editable here, a hand edit would point the row at another
+    # object (or none). Read-only, plus an Open link through PMS.
     readonly_fields = ['item', 'item_text_snapshot', 'task', 'checked_by', 'checked_at',
-                       'created_at']
+                       'created_at', 'photo_url', 'photo_supabase_path', 'photo_open_link']
 
     def has_delete_permission(self, request, obj=None):
         # G42b: nobody deletes an answer here, Admin or superuser. An answer is the
@@ -716,6 +734,12 @@ class ChecklistItemCompletionAdmin(admin.ModelAdmin):
         actions = super().get_actions(request)
         actions.pop('delete_selected', None)
         return actions
+
+    @admin.display(description='Photo')
+    def photo_open_link(self, obj):
+        if not obj.photo_supabase_path:
+            return '—'
+        return _file_open_link('checklist', obj.pk)
 
     @admin.display(description='Answered text')
     def answered_text(self, obj):

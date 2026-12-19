@@ -26,6 +26,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html
 from django.views.decorators.cache import never_cache
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
@@ -212,6 +213,10 @@ from .decorators import (
 )
 from .permissions import (
     user_can_manage_project, user_can_view_project, manageable_projects_q,
+    # STOR-B1a: who may open a task file, project document or checklist photo
+    # (site viewers and the uploader; deleted files Admin / System Admin only).
+    user_can_open_task_file, user_can_open_project_document,
+    user_can_open_checklist_photo,
     # FIN-M-B5-1 / BD-1b: who may set THIS site's BD (CEO / Admin / System Admin on any
     # site, the PM side on sites they manage; active profile and login).
     user_can_set_site_bd_on, profile_is_active_bd,
@@ -399,6 +404,10 @@ from .design_views import (
     # a delivery mirror to the two screens that show one.
     delivery_detail_for_task,
 )
+# STOR-B1a: signed links for the three file types in SUPABASE_BUCKET. The module imports
+# Django only (supabase itself is imported inside get_supabase_client), so a top-level
+# import here is safe and is not circular.
+from .supabase_storage import inline_links, open_link
 # DC-B1 — a site's delivery challans counted by status, for the DC detail page and the
 # overview's Delivery Challans card. Read-only; the module imports models and nothing else.
 from .delivery_summary import site_challan_counts, site_challan_counts_for_project
@@ -6971,15 +6980,51 @@ def _render_task_approval_hx(request, project, task):
     return render(request, 'projects/partials/_task_approval_response.html', ctx)
 
 
+def _attach_inline_links(pairs):
+    """STOR-B1a (D4/D5): give each object in `pairs` — (object, stored path) — an
+    `inline_url`: the one-hour signed link its <img> draws, or None when signing failed
+    (the template then says "Couldn't load — open in PMS" and links the open view).
+
+    ALL the page's photos go through ONE inline_links() call, so a render costs at most
+    one storage call and no database query; none at all when every link is cached or
+    the page has no photo. Callers collect every photo on the page into one list for
+    exactly that reason. A pair with a blank path is skipped and keeps no attribute.
+    """
+    pairs = [(obj, path) for obj, path in pairs if path]
+    links = inline_links([path for _obj, path in pairs])
+    for obj, path in pairs:
+        obj.inline_url = links.get(path)
+
+
+def _task_photo_pairs(attachments):
+    """(attachment, path) for the PHOTO attachments only — a Document is a link, never
+    drawn inline, so it is never signed for the page (it is signed when opened)."""
+    return [(a, a.supabase_path) for a in attachments if a.file_type == TaskAttachment.PHOTO]
+
+
+def _checklist_photo_pairs(checklist_rows):
+    """(completion, path) for every checklist row that carries a photo."""
+    return [(row['completion'], row['completion'].photo_supabase_path)
+            for row in checklist_rows if row['completion'] is not None]
+
+
 def _render_attachments_hx(request, project, task):
     """Render the HTMX attachment-list response (#7 upload / #8 delete). Uses the
     same is_deleted=False filter the task-detail page uses so the swapped list is
-    identical to a full render."""
+    identical to a full render. Signs its own photos (STOR-B1a), as the full page does:
+    the fragment replaces the list, so the links in it must be its own."""
     profile = getattr(request.user, 'profile', None)
+    # A list, not the queryset, so the inline links set below stay on the objects the
+    # template iterates. Same single query the template's own evaluation made.
+    # TODO: one query per row for attach.uploaded_by.user (136 for 67 files locally);
+    # select_related('uploaded_by__user') here and in task_detail fixes it. Deferred:
+    # STOR-B1a may not change query counts (SECONDARY_FINDINGS.md, STOR-B1a).
+    attachments = list(task.attachments.filter(is_deleted=False))
+    _attach_inline_links(_task_photo_pairs(attachments))
     return render(request, 'projects/partials/_task_attachments_response.html', {
         'project':      project,
         'task':         task,
-        'attachments':  task.attachments.filter(is_deleted=False),
+        'attachments':  attachments,
         'user_profile': profile,
     })
 
@@ -7218,9 +7263,14 @@ def _checklist_context(request, project, task):
 
 def _render_checklist_hx(request, project, task):
     """Render the HTMX checklist response — swaps the item list into #checklistSection,
-    updates the header count badge out-of-band, and surfaces flash messages inline."""
-    return render(request, 'projects/partials/_checklist_response.html',
-                  _checklist_context(request, project, task))
+    updates the header count badge out-of-band, and surfaces flash messages inline.
+
+    Signs the checklist's photos HERE, not in _checklist_context(): that context also
+    feeds the checklist PDF download, which prints only "Yes"/"No" for a photo and must
+    not make a storage call (STOR-B1a)."""
+    context = _checklist_context(request, project, task)
+    _attach_inline_links(_checklist_photo_pairs(context['checklist_rows']))
+    return render(request, 'projects/partials/_checklist_response.html', context)
 
 
 def _render_task_assign_design_success_hx(request, project, task):
@@ -16091,9 +16141,11 @@ def project_overview(request, project_id):
     # timeline still shows them.
     # FIN-M-B5-4a: receipt_proof_opened is an access record (Finance or the recorder
     # opening a receipt's proof), not site news — hidden as dc_document_opened is.
+    # STOR-B1a (Q7): file_opened — someone opening a task file, project document or
+    # checklist photo — is an access record, hidden on the same grounds.
     hidden_codes = {'task_unassigned', 'site_drawing_opened', 'dc_document_opened',
                     'dc_damage_photo_opened', 'due_dates_forecast_shift',
-                    'receipt_proof_opened'}
+                    'receipt_proof_opened', 'file_opened'}
     if not sees_money:
         hidden_codes |= MONEY_ACTIVITY_CODES
     recent_activity = list(
@@ -16103,7 +16155,14 @@ def project_overview(request, project_id):
         .order_by('-timestamp')[:8]
     )
 
-    documents = project.documents.filter(is_deleted=False) if project.status != 'Draft' else []
+    # A list so the inline links set on the photo documents stay on the objects the
+    # template draws (STOR-B1a); the same one query the template's evaluation made.
+    documents = (list(project.documents.filter(is_deleted=False))
+                 if project.status != 'Draft' else [])
+    # STOR-B1a (D5): the Documents tab's photo tiles, signed in one call. Other types are
+    # links to the open view and are signed only when opened.
+    _attach_inline_links([(d, d.supabase_path) for d in documents
+                          if d.file_type == ProjectDocument.PHOTO])
 
     project_issues = (
         Issue.objects.filter(project=project)
@@ -16776,7 +16835,9 @@ def task_detail(request, project_id, task_id):
         return refuse_site_view_404(request, project)
 
     task        = get_object_or_404(Task, pk=task_id, phase__project=project)
-    attachments = task.attachments.filter(is_deleted=False)
+    # A list so the inline links attached below stay on the objects the template draws
+    # (STOR-B1a). One query either way: the template only iterates it and takes |length.
+    attachments = list(task.attachments.filter(is_deleted=False))
     task_issues = (
         Issue.objects.filter(task=task)
         .select_related('raised_by__user', 'assigned_to__user', 'task')
@@ -16814,6 +16875,10 @@ def task_detail(request, project_id, task_id):
     # Checklist — items come from the Checklist linked to this (task_name, project_type);
     # completion is per-(item, task). Shared with the HTMX swap via _checklist_context().
     context.update(_checklist_context(request, project, task))
+    # STOR-B1a (D5): the attachments' photos and the checklist's photos are signed in ONE
+    # storage call — every inline photo on this page, collected before asking.
+    _attach_inline_links(_task_photo_pairs(attachments)
+                         + _checklist_photo_pairs(context['checklist_rows']))
     # Delivery consignments (T4). None for every task that is not one of the four OPEX
     # delivery mirrors, which is what hides the panel — the template asks nothing about
     # project type or template codes. Read-only, and scoped by the
@@ -19817,6 +19882,104 @@ def interakt_webhook(request):
 # ---------------------------------------------------------------------------
 # My Documents — personal record-keeping page
 # ---------------------------------------------------------------------------
+
+# STOR-B1a (D3): each file kind the open view serves — how its row is fetched (with the
+# project the permission check reads, in the same query), its stored path, who may
+# open it, the activity line, and the page a failed signing goes back to.
+_FILE_OPEN_KINDS = {
+    'task': {
+        'queryset':    lambda: TaskAttachment.objects.select_related('task__phase__project'),
+        'project':     lambda row: row.task.phase.project,
+        'path':        lambda row: row.supabase_path,
+        'deleted':     lambda row: row.is_deleted,
+        'allowed':     user_can_open_task_file,
+        'entity_type': 'TaskAttachment',
+        'action':      'Opened a task file',
+        'back':        lambda row: reverse('task_detail', args=[
+                           row.task.phase.project.project_id, row.task_id]),
+    },
+    'project': {
+        'queryset':    lambda: ProjectDocument.objects.select_related('project'),
+        'project':     lambda row: row.project,
+        'path':        lambda row: row.supabase_path,
+        'deleted':     lambda row: row.is_deleted,
+        'allowed':     user_can_open_project_document,
+        'entity_type': 'ProjectDocument',
+        'action':      'Opened a project document',
+        'back':        lambda row: reverse('project_overview', args=[row.project.project_id]),
+    },
+    'checklist': {
+        'queryset':    lambda: ChecklistItemCompletion.objects.select_related(
+                           'task__phase__project'),
+        'project':     lambda row: row.task.phase.project,
+        'path':        lambda row: row.photo_supabase_path,
+        # A completion has no soft delete; only a deleted site makes its photo deleted.
+        'deleted':     lambda row: False,
+        'allowed':     user_can_open_checklist_photo,
+        'entity_type': 'ChecklistItemCompletion',
+        'action':      'Opened a checklist photo',
+        'back':        lambda row: reverse('task_detail', args=[
+                           row.task.phase.project.project_id, row.task_id]),
+    },
+}
+
+
+@login_required
+@xframe_options_sameorigin
+def file_open(request, kind, pk):
+    """Open one task file, project document or checklist photo (STOR-B1a): a redirect
+    to a link signed now, valid for OPEN_LINK_SECONDS (300 s, ST9). One `file_opened`
+    activity row per open, written after the link is minted so a failed open logs
+    nothing (ST3). The response is only a redirect — no Content-Disposition — so the
+    browser opens the file exactly as it opened the public link before.
+
+    Access (permissions.user_can_open_task_file / _project_document / _checklist_photo):
+      * a live file on a live site — anyone who can see the site, and its uploader
+        always (ST4). Refused: refuse_site_view_404 — the site pages' bare 404, or the
+        handover redirect for an outgoing PM (Q4).
+      * a deleted file, or any file of a deleted site — Admin and System Admin only
+        (ST5, Q3); everyone else, the uploader included (Q5), gets a bare 404, the
+        same as a missing id, so the refusal says nothing about what is there.
+      * an inactive login or profile — refused, as above.
+
+    Same-origin framing is allowed because the project page's Documents preview loads
+    this URL in an iframe and Django's default would deny it.
+    """
+    spec = _FILE_OPEN_KINDS.get(kind)
+    if spec is None:
+        raise Http404
+    # Deliberately NOT _active_project(): that 404s a deleted site before anything is
+    # asked, and ST5 lets Admin open its files. The project comes from the same query.
+    row = get_object_or_404(spec['queryset'](), pk=pk)
+    path = spec['path'](row)
+    if not path:   # a checklist answer without a photo: nothing to open
+        raise Http404
+    project = spec['project'](row)
+    deleted = spec['deleted'](row) or project.is_deleted
+
+    # Who may open it: see the docstring. A deleted file's refusal is a bare 404 for
+    # everyone; a live one's is the site pages' refusal, handover redirect included.
+    if not spec['allowed'](request.user, row):
+        if deleted:
+            raise Http404
+        return refuse_site_view_404(request, project)
+
+    url = open_link(path)
+    if not url:
+        messages.error(request, 'This file cannot be opened right now. Try again, or '
+                                'contact Admin if it keeps failing.')
+        # Back to the file's own page — unless the person may open the file only as its
+        # uploader (ST4) and would be refused there; My Documents lists their files.
+        if user_can_view_project(request.user, project) and not project.is_deleted:
+            return redirect(spec['back'](row))
+        return redirect('my_documents')
+    # No file name in the line, as with dc_document_opened: the site timeline shows every
+    # row to everyone on the site. The row points at the file through entity_id.
+    log_activity(project, request.user.profile, spec['action'],
+                 entity_type=spec['entity_type'], entity_id=row.pk,
+                 action_code='file_opened')
+    return redirect(url)
+
 
 @login_required
 def my_documents(request):

@@ -21,11 +21,19 @@ Expected context: attachments, project, task, user_profile.
       {% for attach in attachments %}
       <tr>
         <td>
+          {% comment %}STOR-B1a: the thumbnail is the one-hour signed link the view put in
+             inline_url (None when signing failed — never the stored public link); the
+             name opens through PMS, which checks access and logs the open.{% endcomment %}
+          {% url 'file_open' 'task' attach.pk as attach_open_url %}
           {% if attach.file_type == 'Photo' %}
-            <img src="{{ attach.file_url }}" alt="{{ attach.file_name }}"
+            {% if attach.inline_url %}
+            <img src="{{ attach.inline_url }}" alt="{{ attach.file_name }}"
                  class="me-2 rounded" style="max-height:60px;max-width:80px;object-fit:cover;">
+            {% else %}
+            <span class="me-2 small text-muted">Couldn't load — <a href="{{ attach_open_url }}" target="_blank" rel="noopener">open in PMS</a></span>
+            {% endif %}
           {% endif %}
-          <a href="{{ attach.file_url }}" target="_blank" rel="noopener">{{ attach.file_name }}</a>
+          <a href="{{ attach_open_url }}" target="_blank" rel="noopener">{{ attach.file_name }}</a>
         </td>
         <td>
           {% if attach.file_type == 'Photo' %}
