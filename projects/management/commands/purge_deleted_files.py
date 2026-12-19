@@ -8,6 +8,13 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 
+def _stored_paths(row):
+    """Every object a soft-deleted row owns in the bucket: the file and, since STOR-P2a,
+    its thumbnail. Both go in ONE remove() call, a blank thumb_path skipped, so a
+    thumbnail is purged exactly when its original is and never outlives it."""
+    return [path for path in (row.supabase_path, row.thumb_path) if path]
+
+
 class Command(BaseCommand):
     """
     Management command: hard-delete files that were soft-deleted beyond FILE_RETENTION_DAYS ago.
@@ -38,7 +45,7 @@ class Command(BaseCommand):
         for doc in ProjectDocument.objects.filter(is_deleted=True, deleted_at__lt=cutoff):
             try:
                 client = get_supabase_client()
-                client.storage.from_(bucket).remove([doc.supabase_path])
+                client.storage.from_(bucket).remove(_stored_paths(doc))
                 doc.delete()
                 doc_count += 1
             except Exception as exc:
@@ -49,7 +56,7 @@ class Command(BaseCommand):
         for attach in TaskAttachment.objects.filter(is_deleted=True, deleted_at__lt=cutoff):
             try:
                 client = get_supabase_client()
-                client.storage.from_(bucket).remove([attach.supabase_path])
+                client.storage.from_(bucket).remove(_stored_paths(attach))
                 attach.delete()
                 att_count += 1
             except Exception as exc:

@@ -200,7 +200,11 @@ class ServerAcceptsShrunkFilesTests(ShrinkFixture):
     """The two multi-file views take what the script sends, unchanged (P1-D4)."""
 
     def uploaded_bytes(self):
-        return [c.kwargs['file'] for c in self.bucket_api.upload.call_args_list]
+        # STOR-P2a (Zuber, 19 Dec): the ORIGINALS only. A photo's 320 px thumbnail is a
+        # second upload under thumbs/, pinned in tests_photo_thumbs.py; this file pins
+        # that each original is stored exactly as sent.
+        return [c.kwargs['file'] for c in self.bucket_api.upload.call_args_list
+                if not c.kwargs['path'].startswith('thumbs/')]
 
     def post_task(self, *files):
         url = reverse('upload_task_attachment', args=[self.site.project_id, self.task.pk])
@@ -295,6 +299,9 @@ class ChecklistPhotoAcceptedTests(StorageMockMixin, TestCase):
         self.assertTrue(completion.is_checked)
         self.assertEqual(completion.photo_file_name, 'IMG_0003.jpg')
         self.assertTrue(completion.photo_supabase_path.endswith('_IMG_0003.jpg'))
-        upload = self.storage.storage.from_.return_value.upload.call_args
+        # STOR-P2a (Zuber, 19 Dec): the original's upload, picked by its path — the last
+        # upload is now the thumbnail's (pinned in tests_photo_thumbs.py).
+        upload = next(c for c in self.storage.storage.from_.return_value.upload.call_args_list
+                      if c.kwargs['path'] == completion.photo_supabase_path)
         self.assertEqual(upload.kwargs['file'], data)
         self.assertEqual(upload.kwargs['file_options'], {'content-type': 'image/jpeg'})

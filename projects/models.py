@@ -754,6 +754,7 @@ class ProjectDocument(models.Model):
     file_name    = models.CharField(max_length=255)
     file_url     = models.URLField(max_length=1000)  # Public Supabase URL for direct browser access
     supabase_path = models.CharField(max_length=500)  # Path within the Supabase bucket; used for deletion
+    thumb_path   = models.CharField(max_length=500, blank=True, default='')  # STOR-P2a: 320 px JPEG thumbnail in the same bucket, drawn in tiles only; '' = none, draw the original
     file_type    = models.CharField(max_length=20, choices=FILE_TYPE_CHOICES)
     file_size_kb = models.PositiveIntegerField(default=0)
     uploaded_at  = models.DateTimeField(auto_now_add=True)
@@ -2924,6 +2925,7 @@ class TaskAttachment(models.Model):
     file_name    = models.CharField(max_length=255)
     file_url     = models.URLField(max_length=1000)   # Public Supabase URL for direct browser access
     supabase_path = models.CharField(max_length=500)  # Path within the Supabase bucket; used for deletion
+    thumb_path   = models.CharField(max_length=500, blank=True, default='')  # STOR-P2a: 320 px JPEG thumbnail in the same bucket, drawn in tiles only; '' = none, draw the original
     file_type    = models.CharField(max_length=20, choices=FILE_TYPE_CHOICES)
     file_size_kb = models.PositiveIntegerField(default=0)
     uploaded_at  = models.DateTimeField(auto_now_add=True)
@@ -6403,6 +6405,7 @@ class ChecklistItemCompletion(models.Model):
     photo_file_name     = models.CharField(max_length=255, blank=True, default='')   # Original filename
     photo_url           = models.URLField(max_length=1000, blank=True, default='')   # Public Supabase URL for browser access
     photo_supabase_path = models.CharField(max_length=500, blank=True, default='')   # Supabase path for purge commands
+    thumb_path          = models.CharField(max_length=500, blank=True, default='')   # STOR-P2a: 320 px JPEG thumbnail of the photo, drawn in the row only; '' = none, draw the original
 
     checked_by = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.SET_NULL,

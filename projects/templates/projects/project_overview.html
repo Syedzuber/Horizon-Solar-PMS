@@ -1135,14 +1135,17 @@ label (get_status_display) — never a two-state branch.
     {% if documents %}
     <div class="d-flex flex-wrap gap-3">
       {% for doc in documents %}
-      {% comment %}STOR-B1a (D4): a photo previews through its one-hour signed inline_url
-         (not logged, ST3); every other type previews through the open view, which
+      {% comment %}STOR-B1a (D4): a photo previews through a one-hour signed link (not
+         logged, ST3); every other type previews through the open view, which
          checks access, logs the open and redirects the iframe to a 300 s link. The
-         stored public link is never read here.{% endcomment %}
+         stored public link is never read here.
+         STOR-P2a (Q4): the tile's inline_url is the thumbnail when there is one; the
+         preview gets preview_url, always the ORIGINAL, signed in the same call. It is
+         only text in the onclick until a tile is clicked.{% endcomment %}
       {% url 'file_open' 'project' doc.pk as doc_open_url %}
       <div class="border rounded text-center position-relative"
            style="width:130px; cursor:pointer;"
-           onclick="previewFile('{% if doc.file_type == 'Photo' %}{{ doc.inline_url|default_if_none:''|escapejs }}{% else %}{{ doc_open_url|escapejs }}{% endif %}','{{ doc.file_name|escapejs }}','{{ doc.file_type }}','{{ doc_open_url|escapejs }}')">
+           onclick="previewFile('{% if doc.file_type == 'Photo' %}{{ doc.preview_url|default_if_none:''|escapejs }}{% else %}{{ doc_open_url|escapejs }}{% endif %}','{{ doc.file_name|escapejs }}','{{ doc.file_type }}','{{ doc_open_url|escapejs }}')">
         <div class="p-2">
           {% if doc.file_type == 'Photo' %}
             {% if doc.inline_url %}
@@ -2210,7 +2213,9 @@ at the top of this page unmodified, exactly as it does on task_detail.
   });
 
   /* ── File preview ──────────────────────────────────────────── */
-  /* STOR-B1a: `url` is a photo's signed inline link, or the PMS open view for any other
+  /* STOR-P2a: for a photo `url` is the ORIGINAL's signed link (preview_url), never the
+     tile's thumbnail; this function is the only place the browser is asked to load it.
+     STOR-B1a: `url` is a photo's signed inline link, or the PMS open view for any other
      type; `openUrl` is always the open view. A photo whose link could not be signed
      arrives with an empty `url` and shows the "open in PMS" line instead. */
   window.previewFile = function (url, name, type, openUrl) {

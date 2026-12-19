@@ -416,6 +416,9 @@ from .design_views import (
 # Django only (supabase itself is imported inside get_supabase_client), so a top-level
 # import here is safe and is not circular.
 from .supabase_storage import inline_links, open_link
+# STOR-P2a: thumbnails for new photos. The module imports Pillow and logging only, so a
+# top-level import is safe and is not circular.
+from .photo_thumbs import discard_thumbnail, store_thumbnail
 # DC-B1 — a site's delivery challans counted by status, for the DC detail page and the
 # overview's Delivery Challans card. Read-only; the module imports models and nothing else.
 from .delivery_summary import site_challan_counts, site_challan_counts_for_project
@@ -6997,22 +7000,39 @@ def _attach_inline_links(pairs):
     one storage call and no database query; none at all when every link is cached or
     the page has no photo. Callers collect every photo on the page into one list for
     exactly that reason. A pair with a blank path is skipped and keeps no attribute.
+
+    STOR-P2a: an entry may be (object, path, attribute) to set a link under another
+    name — the overview's photo preview (`preview_url`, always the original) rides in
+    the same call as its tile. inline_links() drops repeated paths, so a photo with no
+    thumbnail, whose tile and preview are the same original, is signed once.
     """
-    pairs = [(obj, path) for obj, path in pairs if path]
-    links = inline_links([path for _obj, path in pairs])
-    for obj, path in pairs:
-        obj.inline_url = links.get(path)
+    entries = [(entry[0], entry[1], entry[2] if len(entry) > 2 else 'inline_url')
+               for entry in pairs if entry[1]]
+    links = inline_links([path for _obj, path, _attr in entries])
+    for obj, path, attr in entries:
+        setattr(obj, attr, links.get(path))
+
+
+def _tile_path(thumb_path, original_path):
+    """STOR-P2a (D5): what a tile draws — the thumbnail when the upload made one, else
+    the original (every photo stored before P2a, and any whose thumbnail failed)."""
+    return thumb_path or original_path
 
 
 def _task_photo_pairs(attachments):
     """(attachment, path) for the PHOTO attachments only — a Document is a link, never
-    drawn inline, so it is never signed for the page (it is signed when opened)."""
-    return [(a, a.supabase_path) for a in attachments if a.file_type == TaskAttachment.PHOTO]
+    drawn inline, so it is never signed for the page (it is signed when opened).
+    STOR-P2a: the path is the thumbnail's when there is one (_tile_path)."""
+    return [(a, _tile_path(a.thumb_path, a.supabase_path))
+            for a in attachments if a.file_type == TaskAttachment.PHOTO]
 
 
 def _checklist_photo_pairs(checklist_rows):
-    """(completion, path) for every checklist row that carries a photo."""
-    return [(row['completion'], row['completion'].photo_supabase_path)
+    """(completion, path) for every checklist row that carries a photo. STOR-P2a: the
+    path is the thumbnail's when there is one (_tile_path); a row with no photo has
+    neither path, so it stays blank and is skipped."""
+    return [(row['completion'],
+             _tile_path(row['completion'].thumb_path, row['completion'].photo_supabase_path))
             for row in checklist_rows if row['completion'] is not None]
 
 
@@ -16169,8 +16189,14 @@ def project_overview(request, project_id):
                  if project.status != 'Draft' else [])
     # STOR-B1a (D5): the Documents tab's photo tiles, signed in one call. Other types are
     # links to the open view and are signed only when opened.
-    _attach_inline_links([(d, d.supabase_path) for d in documents
-                          if d.file_type == ProjectDocument.PHOTO])
+    # STOR-P2a (D5, Q4): the tile draws the thumbnail when there is one; the preview
+    # window (up to ~800 px wide) needs the original, signed in the SAME call as
+    # `preview_url`. The browser fetches it only when a tile is clicked: previewFile()
+    # creates the <img> then, and until then the link is only text in an onclick.
+    photo_documents = [d for d in documents if d.file_type == ProjectDocument.PHOTO]
+    _attach_inline_links(
+        [(d, _tile_path(d.thumb_path, d.supabase_path)) for d in photo_documents]
+        + [(d, d.supabase_path, 'preview_url') for d in photo_documents])
 
     project_issues = (
         Issue.objects.filter(project=project)
@@ -16958,15 +16984,29 @@ def upload_project_document(request, project_id):
                 f"{settings.SUPABASE_URL}/storage/v1/object/public/"
                 f"{settings.SUPABASE_BUCKET}/{supabase_path}"
             )
-            ProjectDocument.objects.create(
-                project=project,
-                uploaded_by=profile,
-                file_name=file.name,
-                file_url=file_url,
-                supabase_path=supabase_path,
-                file_type=file_type,
-                file_size_kb=max(1, file.size // 1024),
-            )
+            # STOR-P2a (D3/D4): a photo gets a thumbnail now that its original is stored,
+            # from the bytes in memory. store_thumbnail() never raises: '' = none.
+            thumb_path = (store_thumbnail(client, bucket, file, supabase_path)
+                          if file_type == 'Photo' else '')
+            try:
+                ProjectDocument.objects.create(
+                    project=project,
+                    uploaded_by=profile,
+                    file_name=file.name,
+                    file_url=file_url,
+                    supabase_path=supabase_path,
+                    thumb_path=thumb_path,
+                    file_type=file_type,
+                    file_size_kb=max(1, file.size // 1024),
+                )
+            except Exception:
+                # STOR-P2a (Q3): no row, so no thumbnail — removed best-effort, and the
+                # row's own error goes on to the handlers below unchanged.
+                # TODO: the ORIGINAL is left in the bucket here, as it was before P2a
+                # (SECONDARY_FINDINGS.md, STOR-P2a). Deferred: P2a's one concern is
+                # thumbnails; cleaning up originals is a separate decision.
+                discard_thumbnail(client, bucket, thumb_path)
+                raise
             successes.append(file.name)
         except ValueError as exc:
             failures.append(f"{file.name} ({exc})")
@@ -17124,15 +17164,29 @@ def upload_task_attachment(request, project_id, task_id):
                 f"{settings.SUPABASE_URL}/storage/v1/object/public/"
                 f"{settings.SUPABASE_BUCKET}/{supabase_path}"
             )
-            TaskAttachment.objects.create(
-                task=task,
-                uploaded_by=profile,
-                file_name=file.name,
-                file_url=file_url,
-                supabase_path=supabase_path,
-                file_type=file_type,
-                file_size_kb=max(1, file.size // 1024),
-            )
+            # STOR-P2a (D3/D4): a photo gets a thumbnail now that its original is stored,
+            # from the bytes in memory. store_thumbnail() never raises: '' = none.
+            thumb_path = (store_thumbnail(client, bucket, file, supabase_path)
+                          if file_type == 'Photo' else '')
+            try:
+                TaskAttachment.objects.create(
+                    task=task,
+                    uploaded_by=profile,
+                    file_name=file.name,
+                    file_url=file_url,
+                    supabase_path=supabase_path,
+                    thumb_path=thumb_path,
+                    file_type=file_type,
+                    file_size_kb=max(1, file.size // 1024),
+                )
+            except Exception:
+                # STOR-P2a (Q3): no row, so no thumbnail — removed best-effort, and the
+                # row's own error goes on to the handlers below unchanged.
+                # TODO: the ORIGINAL is left in the bucket here, as it was before P2a
+                # (SECONDARY_FINDINGS.md, STOR-P2a). Deferred: P2a's one concern is
+                # thumbnails; cleaning up originals is a separate decision.
+                discard_thumbnail(client, bucket, thumb_path)
+                raise
             successes.append(file.name)
         except ValueError as exc:
             failures.append(f"{file.name} ({exc})")
@@ -17365,6 +17419,7 @@ def checklist_item_complete(request, project_id, task_id, item_id):
     # of there being no photograph — not a missing one.
     file_url      = ''
     supabase_path = ''
+    thumb_path    = ''
     if photo:
         try:
             from .supabase_storage import get_supabase_client
@@ -17392,28 +17447,43 @@ def checklist_item_complete(request, project_id, task_id, item_id):
             f"{settings.SUPABASE_URL}/storage/v1/object/public/"
             f"{settings.SUPABASE_BUCKET}/{supabase_path}"
         )
+        # STOR-P2a (D3/D4): the photo's thumbnail, now that the original is stored, from
+        # the bytes in memory. store_thumbnail() never raises: '' = none.
+        thumb_path = store_thumbnail(client, bucket, photo, supabase_path)
 
     # Atomic completion: the answer + its remark + the witnesses + all three photo fields
     # + the text snapshot written together on the (item, task) row. item_text_snapshot
     # joins that same save deliberately (R-8) — an answered item can no more lack the
     # question it answered than a photo checklist's item can lack its photo.
+    # STOR-P2a (Q5): thumb_path joins the same save as the three photo fields.
     answered_text = item.label
-    completion, _created = ChecklistItemCompletion.objects.get_or_create(item=item, task=task)
-    completion.photo_file_name     = photo.name if photo else ''
-    completion.photo_url           = file_url
-    completion.photo_supabase_path = supabase_path
-    completion.is_checked          = True
-    completion.answer              = answer
-    completion.remarks             = remarks
-    completion.witness_names       = witness_names
-    completion.item_text_snapshot  = answered_text
-    completion.checked_by          = request.user
-    completion.checked_at          = timezone.now()
-    completion.save(update_fields=[
-        'photo_file_name', 'photo_url', 'photo_supabase_path',
-        'is_checked', 'answer', 'remarks', 'witness_names',
-        'item_text_snapshot', 'checked_by', 'checked_at',
-    ])
+    try:
+        completion, _created = ChecklistItemCompletion.objects.get_or_create(item=item, task=task)
+        completion.photo_file_name     = photo.name if photo else ''
+        completion.photo_url           = file_url
+        completion.photo_supabase_path = supabase_path
+        completion.thumb_path          = thumb_path
+        completion.is_checked          = True
+        completion.answer              = answer
+        completion.remarks             = remarks
+        completion.witness_names       = witness_names
+        completion.item_text_snapshot  = answered_text
+        completion.checked_by          = request.user
+        completion.checked_at          = timezone.now()
+        completion.save(update_fields=[
+            'photo_file_name', 'photo_url', 'photo_supabase_path', 'thumb_path',
+            'is_checked', 'answer', 'remarks', 'witness_names',
+            'item_text_snapshot', 'checked_by', 'checked_at',
+        ])
+    except Exception:
+        # STOR-P2a (Q3): the answer was not saved, so its thumbnail is removed
+        # best-effort and the same error is raised again, unchanged (still a 500).
+        # TODO: the ORIGINAL photo is left in the bucket here, as it was before P2a, and
+        # nothing catches this save at all (SECONDARY_FINDINGS.md, STOR-P2a). Deferred:
+        # P2a's one concern is thumbnails.
+        if thumb_path:
+            discard_thumbnail(client, settings.SUPABASE_BUCKET, thumb_path)
+        raise
 
     log_activity(project, profile,
                  f"Answered '{completion.get_answer_display()}' on checklist item "

@@ -23,7 +23,9 @@ Expected context: attachments, project, task, user_profile.
         <td>
           {% comment %}STOR-B1a: the thumbnail is the one-hour signed link the view put in
              inline_url (None when signing failed — never the stored public link); the
-             name opens through PMS, which checks access and logs the open.{% endcomment %}
+             name opens through PMS, which checks access and logs the open.
+             STOR-P2a: inline_url signs the 320 px thumbnail when the upload made one,
+             else the original; the name still opens the original.{% endcomment %}
           {% url 'file_open' 'task' attach.pk as attach_open_url %}
           {% if attach.file_type == 'Photo' %}
             {% if attach.inline_url %}

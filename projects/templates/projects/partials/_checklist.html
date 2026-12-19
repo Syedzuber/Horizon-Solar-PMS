@@ -80,7 +80,9 @@ True for all three). The card header and count badge live outside this partial a
           <td>
             {% comment %}STOR-B1a: the stored path, not the public link, says a photo is
                there (the answer view writes both together). The thumbnail is the
-               one-hour signed inline_url; a click opens through PMS.{% endcomment %}
+               one-hour signed inline_url; a click opens through PMS.
+               STOR-P2a: inline_url signs the 320 px thumbnail when the upload made
+               one, else the original; the click still opens the original.{% endcomment %}
             {% if row.completion.photo_supabase_path %}
               {% url 'file_open' 'checklist' row.completion.pk as photo_open_url %}
               {% if row.completion.inline_url %}
