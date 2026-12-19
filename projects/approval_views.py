@@ -25,8 +25,9 @@ parts — views._validate_upload_file / _validate_and_upload, order_views._remov
 supabase_storage.get_supabase_client — because order_views._upload_and_record_documents
 writes VendorOrderDocument rows itself, and here the chokepoint writes ApprovalAttachment
 rows inside its own transaction. The upload loop is therefore a copy (SECONDARY_FINDINGS,
-Approvals S2a). Links are built the way vendor_order_document_url() builds them: public
-URLs, no expiry (also SECONDARY_FINDINGS).
+Approvals S2a). Links come from vendor_order_document_url(), which since STOR-B1b returns
+PMS's open view (files/approval/<pk>/): a permission check, an activity row and a
+five-minute signed link — never a public storage URL.
 
 APPROVALS 2a-2 — THE REVISION SCREENS (27 Sep 2026) put S1.1 on the page:
 

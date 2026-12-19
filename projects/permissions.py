@@ -6663,3 +6663,59 @@ def user_can_open_checklist_photo(user, completion):
     return _user_can_open_stored_file(
         user, completion.task.phase.project, deleted=False,
         uploaded_by_self=lambda profile: completion.checked_by_id == profile.user_id)
+
+
+# ---------------------------------------------------------------------------
+# STOR-B1b (19 Dec 2026): who may open a vendor-order document or an approval
+# attachment through files/<kind>/<pk>/. Neither model has a deleted or withdrawn
+# state (both are append-only), so there is no ST5 branch here.
+# ---------------------------------------------------------------------------
+
+def user_can_open_order_document(user, doc):
+    """May `user` open VendorOrderDocument `doc` — a PO, PI, invoice or other file?
+
+    Allowed, with an active login AND an active profile:
+      * anyone who may read its order (user_can_view_vendor_order) — the order page's own
+        gate, so whoever sees the file listed there can open it;
+      * anyone who may open the payments queue (user_can_view_payment_queue), but only
+        when the order has at least one payment request: those are exactly the orders
+        whose files the queue lists. ST6 as refined in the B1b pre-flight (Q1): an
+        approver keeps the files the queue shows them, never any order's.
+    Everyone else is refused: a file is no wider than the pages that list it.
+
+    Queries: none for an order reader when the caller prefetched order.sites with their
+    projects (the open view does); one EXISTS on the order's payments, and only for a
+    queue reader the order rule refused.
+    """
+    # Inactive login or profile: refused (Q2), the same rule as the B1a files — no page
+    # checks it today, but opening a stored file is where B1a drew the line.
+    if _user_and_profile_active(user) is None:
+        return False
+    order = doc.order
+    # The order page's audience: the five money roles, or a manager of a site on it.
+    if user_can_view_vendor_order(user, order):
+        return True
+    # The queue's audience, for the orders the queue lists. Asked second so the EXISTS
+    # runs only for someone the order rule refused (a payment approver outside the money
+    # roles — the flag is read without its role); everyone else is blocked here.
+    return user_can_view_payment_queue(user) and order.payments.exists()
+
+
+def user_can_open_approval_attachment(user, attachment):
+    """May `user` open ApprovalAttachment `attachment` — a round's file, a proxy's
+    evidence, or a contractor bill's or Site Engineer's photo?
+
+    Allowed, with an active login AND an active profile: anyone who may read its request
+    (user_can_view_approval_request) — the approval page's own gate. That page lists
+    every attachment of every round to every reader, the reader who is only the bill's
+    Site Engineer included, so the file is exactly as wide as the page. A withdrawn,
+    rejected or superseded round keeps its files, as the page does.
+
+    Queries: none when the caller prefetched request.steps (the open view does); one
+    EXISTS for a Finance user on a contractor bill (user_can_view_forwarded_bill).
+    """
+    # Inactive login or profile: refused (Q2), as for every stored file.
+    if _user_and_profile_active(user) is None:
+        return False
+    # The approval page's audience; anyone it refuses is blocked from its files too.
+    return user_can_view_approval_request(user, attachment.request)

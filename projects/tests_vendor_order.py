@@ -263,13 +263,12 @@ class ProtectTests(VendorOrderFixture):
 @override_settings(SUPABASE_URL='https://example.supabase.co')
 class DocumentUrlTests(TestCase):
 
-    def test_a_filename_with_a_space_is_encoded_and_folders_survive(self):
-        doc = VendorOrderDocument(bucket='solarpms-files',
+    def test_the_link_is_the_open_view_never_the_storage_url(self):
+        # STOR-B1b: the open view signs the raw path itself, so no storage host and no
+        # encoding of the file name reaches the page any more.
+        doc = VendorOrderDocument(pk=7, bucket='solarpms-files',
                                   path='vendor-orders/7/Sunrise PO 12.pdf')
-        self.assertEqual(
-            vendor_order_document_url(doc),
-            'https://example.supabase.co/storage/v1/object/public/'
-            'solarpms-files/vendor-orders/7/Sunrise%20PO%2012.pdf')
+        self.assertEqual(vendor_order_document_url(doc), '/files/order/7/')
 
 
 # ---------------------------------------------------------------------------

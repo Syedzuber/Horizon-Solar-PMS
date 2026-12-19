@@ -69,6 +69,8 @@ from .models import (
     # O6 - card 4b lists the orders sized against a site.
     VendorOrder, VendorOrderDocument, VendorOrderProgram, VendorOrderSite,
     VENDOR_ORDER_DOC_INVOICE,
+    # STOR-B1b: approval attachments open through files/approval/<pk>/.
+    ApprovalAttachment,
     Checklist, ChecklistItem, ChecklistTaskLink, ChecklistItemCompletion,
     # G42 - every checklist delete path asks the one predicate.
     checklist_delete_refusal,
@@ -207,6 +209,7 @@ from .notify_registry import NOTIFICATION_EVENTS  # T2: the send-records Event f
 # dashboard_design and program_detail, so their decorators and the links read one list.
 from .design_nav import DESIGN_DASHBOARD_ROLES, PROGRAM_DETAIL_ROLES, DesignNav
 from .decorators import (
+    _forbidden,  # STOR-B1b: an approval file's refusal is the approval page's own 403
     login_required, role_required, get_user_dashboard,
     get_post_login_url, LANDING_ROLES,
     retired_for_site_dashboard,  # DASH-B4: the four old dashboards and /landing/ redirect
@@ -217,6 +220,11 @@ from .permissions import (
     # (site viewers and the uploader; deleted files Admin / System Admin only).
     user_can_open_task_file, user_can_open_project_document,
     user_can_open_checklist_photo,
+    # STOR-B1b: who may open an order document (order readers; queue readers for orders
+    # the queue lists) or an approval attachment (the request's readers). The order rule
+    # also picks the page a failed open goes back to.
+    user_can_open_order_document, user_can_open_approval_attachment,
+    user_can_view_vendor_order,
     # FIN-M-B5-1 / BD-1b: who may set THIS site's BD (CEO / Admin / System Admin on any
     # site, the PM side on sites they manage; active profile and login).
     user_can_set_site_bd_on, profile_is_active_bd,
@@ -19883,43 +19891,145 @@ def interakt_webhook(request):
 # My Documents — personal record-keeping page
 # ---------------------------------------------------------------------------
 
-# STOR-B1a (D3): each file kind the open view serves — how its row is fetched (with the
-# project the permission check reads, in the same query), its stored path, who may
-# open it, the activity line, and the page a failed signing goes back to.
+# STOR-B1a (D3), generalised in STOR-B1b (Q3): each file kind the open view serves —
+#   queryset     how its row is fetched, with everything the permission check reads
+#   path/bucket  the stored object (bucket None = settings.SUPABASE_BUCKET)
+#   allowed      who may open it (permissions.user_can_open_*)
+#   refuse       the response for someone `allowed` refused: the refusal of the page
+#                that lists the file
+#   fallback     the page a failed signing goes back to, with a message
+#   log_project  the site the `file_opened` line is filed under (None = no site)
+#   entity_type, action   the activity line, which never names the file
+
+def _site_file_kind(*, queryset, project, path, deleted, allowed, entity_type, action,
+                    back):
+    """An entry for a file that belongs to ONE site (the B1a kinds: task, project,
+    checklist). Its hooks come from the site, so the three behave exactly as in B1a:
+
+      refuse       a deleted file, or any file of a deleted site: a bare 404 for
+                   everyone, the same as a missing id, so it says nothing about what is
+                   there (ST5, Q3); a live one: refuse_site_view_404 — the site pages'
+                   404, or the handover redirect for an outgoing PM (Q4).
+      fallback     back to the file's own page — unless the person may open the file
+                   only as its uploader (ST4) and would be refused there; My Documents
+                   lists their files.
+      log_project  the file's site.
+    """
+    def refuse(request, row):
+        site = project(row)
+        if deleted(row) or site.is_deleted:
+            raise Http404
+        return refuse_site_view_404(request, site)
+
+    def fallback(request, row):
+        site = project(row)
+        if user_can_view_project(request.user, site) and not site.is_deleted:
+            return back(row)
+        return reverse('my_documents')
+
+    return {'queryset': queryset, 'path': path, 'bucket': lambda row: None,
+            'allowed': allowed, 'refuse': refuse, 'fallback': fallback,
+            'log_project': project, 'entity_type': entity_type, 'action': action}
+
+
+def _order_file_site(row):
+    """Q4: an order file's activity line goes under the order's ANCHOR site — the rule
+    its payment lines follow (order_views._order_project) — or no site for a site-less
+    order. Reads the order's sites, which the open view prefetched."""
+    # Lazy import: order_views imports this module at load (_validate_and_upload), so a
+    # top-level import of order_views here would be circular.
+    from .order_views import _order_project
+    return _order_project(row.order)
+
+
+def _order_file_fallback(request, row):
+    """A failed open goes back to the order page for its readers, and to the payments
+    queue for someone who may open the file only from there (Q1)."""
+    if user_can_view_vendor_order(request.user, row.order):
+        return reverse('vendor_order_detail', args=[row.order_id])
+    return reverse('payment_queue')
+
+
+def _approval_file_site(row):
+    """Q4: a contractor bill's files go under the bill's site; a material request's
+    under no site — its scope may name several, and scope grants nothing (D-A2)."""
+    # A material request has no bill_detail; the reverse one-to-one's DoesNotExist is an
+    # AttributeError, so getattr's default answers it.
+    detail = getattr(row.request, 'bill_detail', None)
+    return detail.project if detail is not None else None
+
+
 _FILE_OPEN_KINDS = {
-    'task': {
-        'queryset':    lambda: TaskAttachment.objects.select_related('task__phase__project'),
-        'project':     lambda row: row.task.phase.project,
-        'path':        lambda row: row.supabase_path,
-        'deleted':     lambda row: row.is_deleted,
-        'allowed':     user_can_open_task_file,
-        'entity_type': 'TaskAttachment',
-        'action':      'Opened a task file',
-        'back':        lambda row: reverse('task_detail', args=[
-                           row.task.phase.project.project_id, row.task_id]),
-    },
-    'project': {
-        'queryset':    lambda: ProjectDocument.objects.select_related('project'),
-        'project':     lambda row: row.project,
-        'path':        lambda row: row.supabase_path,
-        'deleted':     lambda row: row.is_deleted,
-        'allowed':     user_can_open_project_document,
-        'entity_type': 'ProjectDocument',
-        'action':      'Opened a project document',
-        'back':        lambda row: reverse('project_overview', args=[row.project.project_id]),
-    },
-    'checklist': {
-        'queryset':    lambda: ChecklistItemCompletion.objects.select_related(
-                           'task__phase__project'),
-        'project':     lambda row: row.task.phase.project,
-        'path':        lambda row: row.photo_supabase_path,
+    'task': _site_file_kind(
+        queryset=lambda: TaskAttachment.objects.select_related('task__phase__project'),
+        project=lambda row: row.task.phase.project,
+        path=lambda row: row.supabase_path,
+        deleted=lambda row: row.is_deleted,
+        allowed=user_can_open_task_file,
+        entity_type='TaskAttachment',
+        action='Opened a task file',
+        back=lambda row: reverse('task_detail', args=[
+            row.task.phase.project.project_id, row.task_id]),
+    ),
+    'project': _site_file_kind(
+        queryset=lambda: ProjectDocument.objects.select_related('project'),
+        project=lambda row: row.project,
+        path=lambda row: row.supabase_path,
+        deleted=lambda row: row.is_deleted,
+        allowed=user_can_open_project_document,
+        entity_type='ProjectDocument',
+        action='Opened a project document',
+        back=lambda row: reverse('project_overview', args=[row.project.project_id]),
+    ),
+    'checklist': _site_file_kind(
+        queryset=lambda: ChecklistItemCompletion.objects.select_related(
+            'task__phase__project'),
+        project=lambda row: row.task.phase.project,
+        path=lambda row: row.photo_supabase_path,
         # A completion has no soft delete; only a deleted site makes its photo deleted.
-        'deleted':     lambda row: False,
-        'allowed':     user_can_open_checklist_photo,
-        'entity_type': 'ChecklistItemCompletion',
-        'action':      'Opened a checklist photo',
-        'back':        lambda row: reverse('task_detail', args=[
-                           row.task.phase.project.project_id, row.task_id]),
+        deleted=lambda row: False,
+        allowed=user_can_open_checklist_photo,
+        entity_type='ChecklistItemCompletion',
+        action='Opened a checklist photo',
+        back=lambda row: reverse('task_detail', args=[
+            row.task.phase.project.project_id, row.task_id]),
+    ),
+    # STOR-B1b: a PO, PI, invoice or other order file. The order's sites come with their
+    # projects in one prefetch: user_can_view_vendor_order walks them and the anchor rule
+    # reads them, so neither costs a query per site.
+    'order': {
+        'queryset':    lambda: VendorOrderDocument.objects.select_related('order')
+                           .prefetch_related(Prefetch(
+                               'order__sites',
+                               queryset=VendorOrderSite.objects.select_related('project'))),
+        'path':        lambda row: row.path,
+        'bucket':      lambda row: row.bucket,        # D4: the row's bucket, not settings
+        'allowed':     user_can_open_order_document,
+        # The order page's and the queue's refusal: a plain 403.
+        'refuse':      lambda request, row: HttpResponseForbidden(),
+        'fallback':    _order_file_fallback,
+        'log_project': _order_file_site,
+        'entity_type': 'VendorOrderDocument',
+        'action':      'Opened an order document',
+    },
+    # STOR-B1b: an approval attachment — a round's file, a proxy's evidence, a bill's or
+    # Site Engineer's photo. The steps are prefetched because the request's reader rule
+    # walks them; the bill detail and its site come in the same query for the log line.
+    'approval': {
+        'queryset':    lambda: ApprovalAttachment.objects
+                           .select_related('request__bill_detail__project')
+                           .prefetch_related('request__steps'),
+        'path':        lambda row: row.path,
+        'bucket':      lambda row: row.bucket,        # D4: the row's bucket, not settings
+        'allowed':     user_can_open_approval_attachment,
+        # The approval page's refusal: its 403 page.
+        'refuse':      lambda request, row: _forbidden(request),
+        # Only someone who may read the request gets this far, and the page admits them.
+        'fallback':    lambda request, row: reverse('approval_detail',
+                                                    args=[row.request_id]),
+        'log_project': _approval_file_site,
+        'entity_type': 'ApprovalAttachment',
+        'action':      'Opened an approval attachment',
     },
 }
 
@@ -19927,20 +20037,31 @@ _FILE_OPEN_KINDS = {
 @login_required
 @xframe_options_sameorigin
 def file_open(request, kind, pk):
-    """Open one task file, project document or checklist photo (STOR-B1a): a redirect
-    to a link signed now, valid for OPEN_LINK_SECONDS (300 s, ST9). One `file_opened`
-    activity row per open, written after the link is minted so a failed open logs
-    nothing (ST3). The response is only a redirect — no Content-Disposition — so the
-    browser opens the file exactly as it opened the public link before.
+    """Open one stored file (STOR-B1a: task file, project document, checklist photo;
+    STOR-B1b: vendor-order document, approval attachment): a redirect to a link signed
+    now, valid for OPEN_LINK_SECONDS (300 s, ST9). One `file_opened` activity row per
+    open, written after the link is minted so a failed open logs nothing (ST3). The
+    response is only a redirect — no Content-Disposition — so the browser opens the file
+    exactly as it opened the public link before.
 
-    Access (permissions.user_can_open_task_file / _project_document / _checklist_photo):
-      * a live file on a live site — anyone who can see the site, and its uploader
-        always (ST4). Refused: refuse_site_view_404 — the site pages' bare 404, or the
-        handover redirect for an outgoing PM (Q4).
-      * a deleted file, or any file of a deleted site — Admin and System Admin only
-        (ST5, Q3); everyone else, the uploader included (Q5), gets a bare 404, the
-        same as a missing id, so the refusal says nothing about what is there.
-      * an inactive login or profile — refused, as above.
+    Access — each kind's `allowed`, refused with its `refuse` (see _FILE_OPEN_KINDS):
+      * task / project / checklist (permissions.user_can_open_task_file /
+        _project_document / _checklist_photo):
+          - a live file on a live site — anyone who can see the site, and its uploader
+            always (ST4). Refused: refuse_site_view_404 — the site pages' bare 404, or
+            the handover redirect for an outgoing PM (Q4).
+          - a deleted file, or any file of a deleted site — Admin and System Admin only
+            (ST5, Q3); everyone else, the uploader included (Q5), gets a bare 404, the
+            same as a missing id, so the refusal says nothing about what is there.
+      * order (user_can_open_order_document) — whoever may read the order, and a
+        payments-queue reader for an order with a payment request (ST6, refined Q1).
+        Refused: a plain 403, as the order page and the queue answer.
+      * approval (user_can_open_approval_attachment) — whoever may read the request.
+        Refused: the approval page's 403 page.
+      * an inactive login or profile — refused, as above, for every kind.
+
+    The signed link is minted in the row's own bucket for order and approval files (D4),
+    in settings.SUPABASE_BUCKET for the B1a kinds, whose rows carry no bucket.
 
     Same-origin framing is allowed because the project page's Documents preview loads
     this URL in an iframe and Django's default would deny it.
@@ -19949,33 +20070,27 @@ def file_open(request, kind, pk):
     if spec is None:
         raise Http404
     # Deliberately NOT _active_project(): that 404s a deleted site before anything is
-    # asked, and ST5 lets Admin open its files. The project comes from the same query.
+    # asked, and ST5 lets Admin open its files. What the check reads comes from the same
+    # query (each kind's queryset).
     row = get_object_or_404(spec['queryset'](), pk=pk)
     path = spec['path'](row)
     if not path:   # a checklist answer without a photo: nothing to open
         raise Http404
-    project = spec['project'](row)
-    deleted = spec['deleted'](row) or project.is_deleted
 
-    # Who may open it: see the docstring. A deleted file's refusal is a bare 404 for
-    # everyone; a live one's is the site pages' refusal, handover redirect included.
+    # Who may open it: see the docstring. Each kind refuses as the page that lists the
+    # file does; a deleted B1a file's refusal is a bare 404 raised inside `refuse`.
     if not spec['allowed'](request.user, row):
-        if deleted:
-            raise Http404
-        return refuse_site_view_404(request, project)
+        return spec['refuse'](request, row)
 
-    url = open_link(path)
+    url = open_link(path, spec['bucket'](row))
     if not url:
         messages.error(request, 'This file cannot be opened right now. Try again, or '
                                 'contact Admin if it keeps failing.')
-        # Back to the file's own page — unless the person may open the file only as its
-        # uploader (ST4) and would be refused there; My Documents lists their files.
-        if user_can_view_project(request.user, project) and not project.is_deleted:
-            return redirect(spec['back'](row))
-        return redirect('my_documents')
+        return redirect(spec['fallback'](request, row))
     # No file name in the line, as with dc_document_opened: the site timeline shows every
-    # row to everyone on the site. The row points at the file through entity_id.
-    log_activity(project, request.user.profile, spec['action'],
+    # row to everyone on the site. The row points at the file through entity_id. A file
+    # with no site (a site-less order, a material request) is logged with none.
+    log_activity(spec['log_project'](row), request.user.profile, spec['action'],
                  entity_type=spec['entity_type'], entity_id=row.pk,
                  action_code='file_opened')
     return redirect(url)

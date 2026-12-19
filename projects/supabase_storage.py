@@ -3,6 +3,9 @@ import logging
 
 from django.conf import settings
 from django.core.cache import caches
+# reverse() resolves the URLconf only when called, so this import loads nothing from
+# projects and is not circular (views imports this module).
+from django.urls import reverse
 
 logger = logging.getLogger(__name__)
 
@@ -36,25 +39,40 @@ def get_supabase_client(storage_timeout=None):
                          options=ClientOptions(storage_client_timeout=storage_timeout))
 
 
+#: STOR-B1b (Q6): the open-view kind (views._FILE_OPEN_KINDS) for each model whose rows
+#: vendor_order_document_url() links, by Django model_name.
+_OPEN_VIEW_KIND_BY_MODEL = {
+    'vendororderdocument': 'order',
+    'approvalattachment':  'approval',
+}
+
+
 def vendor_order_document_url(doc):
     """
-    Public URL for a VendorOrderDocument's file, built from `doc.bucket` and `doc.path`.
+    The link every page draws for a VendorOrderDocument (PO, PI, invoice) or an
+    ApprovalAttachment (a round's file, a proxy's evidence, a bill's photo): PMS's open
+    view, files/order/<pk>/ or files/approval/<pk>/.
 
-    THE SINGLE PLACE TO SWITCH TO SIGNED URLs LATER. VendorOrderDocument stores no URL on
-    purpose: every screen that links a PO, PI or invoice must come through here, so the
-    day these files move to a private bucket this body changes and nothing else does.
+    STOR-B1b (19 Dec 2026): this was the public storage link, and this function was kept
+    as the single place to switch it — so the order page, the payments queue and the
+    approval page changed with this body and nothing else. The open view checks who is
+    asking, logs the open and redirects to a five-minute signed link (ST9), so nothing a
+    page draws stops working when the bucket's Public switch goes off (ST1).
 
-    Built the way the retired stand-alone payment raise built its invoice URL (deleted in
-    O6) — SUPABASE_URL, then /storage/v1/object/public/, then bucket and path — except
-    that the path is URL-encoded. That one built it from the raw filename, so a name with
-    a space or a '#' produced a broken link; '/' is kept so the path's folders survive.
+    The kind comes from the row's model (Q6). Any other object raises TypeError: a
+    guessed kind would point the link at a different table's row with the same id —
+    another file, under another permission check. The name stays, though it now serves
+    approval attachments too, so its three callers are untouched.
+
+    No database query and no storage call: reverse() only.
     """
-    from urllib.parse import quote
-    from django.conf import settings
-    return (
-        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
-        f"{doc.bucket}/{quote(doc.path, safe='/')}"
-    )
+    kind = _OPEN_VIEW_KIND_BY_MODEL.get(
+        getattr(getattr(type(doc), '_meta', None), 'model_name', None))
+    if kind is None:
+        raise TypeError(
+            f'vendor_order_document_url() links VendorOrderDocument or ApprovalAttachment '
+            f'rows, not {type(doc).__name__}')
+    return reverse('file_open', args=[kind, doc.pk])
 
 
 # ---------------------------------------------------------------------------
