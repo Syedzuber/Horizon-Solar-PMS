@@ -713,11 +713,19 @@ class ChecklistItemCompletionAdmin(admin.ModelAdmin):
     # itself under the reader, and renders as None once the item has been deleted.
     list_display  = ['answered_text', 'task', 'is_checked', 'checked_by', 'checked_at']
     list_filter   = ['is_checked']
-    # STOR-B1a (Q1): the photo's link and path are written only by the answer view,
-    # together with the upload; editable here, a hand edit would point the row at another
-    # object (or none). Read-only, plus an Open link through PMS.
+    # STOR-B1a (Q1): the photo's name, path and thumbnail are written only by the answer
+    # view, together with the upload; editable here, a hand edit would point the row (or
+    # its tile) at another object, or none. Read-only, plus an Open link through PMS.
+    # STOR-S1 added thumb_path (written by STOR-P2a) and photo_file_name (pre-flight Q2).
     readonly_fields = ['item', 'item_text_snapshot', 'task', 'checked_by', 'checked_at',
-                       'created_at', 'photo_url', 'photo_supabase_path', 'photo_open_link']
+                       'created_at', 'photo_file_name', 'photo_supabase_path', 'thumb_path',
+                       'photo_open_link']
+    # STOR-S1 (Q3): photo_url is left off the page entirely, not merely read-only. Django
+    # 6's display_for_field draws a read-only URLField as a clickable <a href>, so as a
+    # read-only field it still handed out the stored public link — dead once the bucket
+    # stops being Public, and an open door until then. The Open link above is the only
+    # way to the photo; photo_supabase_path still names the object, as plain text.
+    exclude = ['photo_url']
 
     def has_delete_permission(self, request, obj=None):
         # G42b: nobody deletes an answer here, Admin or superuser. An answer is the
