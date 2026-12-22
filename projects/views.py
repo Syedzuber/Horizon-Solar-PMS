@@ -459,6 +459,10 @@ from .dc_edit import (
     live_document_count, pop_edit_draft, save_challan_edit, stash_edit_draft,
     vendor_choices, warehouse_choices,
 )
+# BOS-B0 — reading the create form's rows and choices, and showing a refused form again.
+from .dc_create_lines import (
+    create_form_values, header_text_errors, read_create_lines, read_vendor_and_warehouse,
+)
 # DC-K — the create form's ?key= guard. Its already_submitted() answers a VendorOrder
 # only, so create_delivery_challan builds the challan's own answer from these.
 from .submission_guard import ALREADY_SUBMITTED, fresh_form_url, keyed_redirect, url_key
@@ -18663,6 +18667,11 @@ def create_delivery_challan(request, project_id):
     Minimum 1 line item required — zero items rejected with a validation error.
     GET renders the form; POST creates the DC + line items in one transaction.
 
+    BOS-B0: everything typed is either saved in full or still on the page with a message.
+    Rows are read whatever their numbers (dc_create_lines), a half-filled row refuses the
+    challan, and every refusal re-renders the form from the POST. Chosen files and the
+    no-prices tick are the exceptions: neither is kept.
+
     DC-B2: up to DC_DOCUMENTS_MAX_FILES vendor challan documents may be attached
     (optional). Site Engineers read them, so a chosen file refuses the whole create
     unless the no-prices confirmation is ticked, and every refusal — that one, a bad
@@ -18687,8 +18696,8 @@ def create_delivery_challan(request, project_id):
     # appears on the paperwork.
     warehouses = StockLocation.objects.filter(is_active=True).order_by('code')
 
-    # ONE SOURCE FOR THE FORM'S CONTEXT, because there are five render() calls below —
-    # the GET plus four validation-failure re-renders — and a field added to some of
+    # ONE SOURCE FOR THE FORM'S CONTEXT, because there are many render() calls below —
+    # the GET plus one for each kind of refusal — and a field added to some of
     # them is a field that silently vanishes when a submission fails validation. That
     # is how a re-rendered form loses a dropdown, and the only fix that stays fixed is
     # for there to be no second copy to forget.
@@ -18706,6 +18715,9 @@ def create_delivery_challan(request, project_id):
             # key, because the refused attempt wrote nothing, so the corrected submit is
             # still the first use of it. None (an empty field) only for a keyless POST.
             'client_uuid':       key,
+            # BOS-B0: a refused form comes back with everything typed. request.POST is
+            # empty on the GET, which gives the blank form.
+            **create_form_values(request.POST),
         }
 
     def _challan_with_key():
@@ -18758,7 +18770,6 @@ def create_delivery_challan(request, project_id):
         return _already_submitted(existing)
 
     # Parse DC header fields
-    vendor_id              = request.POST.get('vendor_id', '').strip()
     po_number              = request.POST.get('po_number', '').strip()
     dc_number              = request.POST.get('dc_number', '').strip()
     dc_date_s              = request.POST.get('dc_date', '').strip()
@@ -18780,61 +18791,13 @@ def create_delivery_challan(request, project_id):
         messages.error(request, f'Expected Delivery Date: {expected_delivery_error}')
         return render(request, 'projects/delivery_challan_create.html', _form_context())
 
-    vendor = None
-    if vendor_id:
-        try:
-            vendor = Vendor.objects.get(pk=vendor_id, is_active=True)
-        except Vendor.DoesNotExist:
-            pass
-
-    # OPTIONAL FOR THE PILOT — an empty selection is a valid submission, not an error,
-    # so an unrecognised or blank id leaves this None and the challan saves without it.
-    # Resolved through the same is_active filter the dropdown was built from, so a
-    # location deactivated between the GET and the POST cannot be attached.
-    warehouse = None
-    if request.POST.get('issued_from_warehouse', '').strip():
-        try:
-            warehouse = StockLocation.objects.get(
-                pk=request.POST['issued_from_warehouse'].strip(), is_active=True)
-        except (StockLocation.DoesNotExist, ValueError):
-            pass
-
-    # Parse dynamically indexed line item fields from POST
-    # Field names follow the pattern: line_item_category_N, line_item_description_N, etc.
-    line_items_data = []
-    qty_errors      = []
-    i = 0
-    while f'line_item_category_{i}' in request.POST:
-        category    = request.POST.get(f'line_item_category_{i}', '').strip()
-        description = request.POST.get(f'line_item_description_{i}', '').strip()
-        unit        = request.POST.get(f'line_item_unit_{i}', 'Nos').strip() or 'Nos'
-        # A dispatched quantity of zero is meaningless, so the floor is 0.01. This used
-        # to go through _safe_decimal(), which strips every non-digit ("-5" became 5)
-        # and let the column round a third decimal place; both are now refused. A blank
-        # quantity still drops the row, as before.
-        try:
-            qty = parse_decimal_input(
-                request.POST.get(f'line_item_qty_{i}'), places=2,
-                min_value=Decimal('0.01'),
-                max_value=decimal_field_max(DCLineItem, 'ordered_quantity'),
-                field_label=f'Line {i + 1} quantity')
-        except ValidationError as exc:
-            # Only a row that would otherwise be saved is worth refusing the challan
-            # for; an abandoned row with no description is dropped, as it always was.
-            if category and description:
-                qty_errors.extend(exc.messages)
-            qty = None
-        if category and description and qty:
-            line_items_data.append({
-                'boq_category':     category,
-                'item_description': description,
-                'ordered_quantity': qty,
-                'unit':             unit,
-            })
-        i += 1
-
-    if qty_errors:
-        for error in qty_errors:
+    # The length limits, and a vendor or warehouse that can no longer be chosen. Blank
+    # is allowed for both: the warehouse is optional, and the browser asks for a vendor.
+    vendor, warehouse, choice_errors = read_vendor_and_warehouse(request.POST)
+    line_items_data, line_errors = read_create_lines(request.POST)
+    typed_errors = header_text_errors(dc_number, po_number) + choice_errors + line_errors
+    if typed_errors:
+        for error in typed_errors:
             messages.error(request, error)
         return render(request, 'projects/delivery_challan_create.html', _form_context())
 

@@ -31,14 +31,14 @@
           <select name="vendor_id" class="form-select" required>
             <option value="">— Select Vendor —</option>
             {% for v in vendors %}
-            <option value="{{ v.pk }}">{{ v.name }}</option>
+            <option value="{{ v.pk }}"{% if form.vendor_id == v.pk|stringformat:"s" %} selected{% endif %}>{{ v.name }}</option>
             {% endfor %}
           </select>
         </div>
 
         <div class="col-md-6">
           <label class="form-label fw-semibold">PO Number <span class="text-muted">(optional)</span></label>
-          <input type="text" name="po_number" class="form-control"
+          <input type="text" name="po_number" class="form-control" value="{{ form.po_number }}"
                  placeholder="External PO reference (Excel / Zoho Inventory)" maxlength="100">
         </div>
 
@@ -52,7 +52,7 @@
           <select name="issued_from_warehouse" class="form-select">
             <option value="">— Select Warehouse —</option>
             {% for w in warehouses %}
-            <option value="{{ w.pk }}">{{ w }}</option>
+            <option value="{{ w.pk }}"{% if form.issued_from_warehouse == w.pk|stringformat:"s" %} selected{% endif %}>{{ w }}</option>
             {% endfor %}
           </select>
           {% if not warehouses %}
@@ -64,7 +64,7 @@
           <label class="form-label fw-semibold">
             DC Number <span class="text-danger">*</span>
           </label>
-          <input type="text" name="dc_number" class="form-control" required
+          <input type="text" name="dc_number" class="form-control" required value="{{ form.dc_number }}"
                  placeholder="Challan number on vendor document" maxlength="100">
         </div>
 
@@ -72,18 +72,18 @@
           <label class="form-label fw-semibold">
             DC Date <span class="text-danger">*</span>
           </label>
-          <input type="date" min="{{ typed_date_min }}" max="{{ typed_date_max }}" name="dc_date" class="form-control" required>
+          <input type="date" min="{{ typed_date_min }}" max="{{ typed_date_max }}" name="dc_date" class="form-control" required value="{{ form.dc_date }}">
         </div>
 
         <div class="col-md-4">
           <label class="form-label fw-semibold">Expected Delivery Date <span class="text-muted">(optional)</span></label>
-          <input type="date" min="{{ typed_date_min }}" max="{{ typed_date_max }}" name="expected_delivery_date" class="form-control">
+          <input type="date" min="{{ typed_date_min }}" max="{{ typed_date_max }}" name="expected_delivery_date" class="form-control" value="{{ form.expected_delivery_date }}">
         </div>
 
         <div class="col-12">
           <label class="form-label fw-semibold">Notes <span class="text-muted">(optional)</span></label>
           <textarea name="notes" class="form-control" rows="2"
-                    placeholder="Any delivery instructions or notes…"></textarea>
+                    placeholder="Any delivery instructions or notes…">{{ form.notes }}</textarea>
         </div>
 
       </div>
@@ -103,6 +103,7 @@
         <table class="table table-sm mb-0" id="lineItemsTable">
           <thead class="table-light">
             <tr>
+              <th style="width:4%;">#</th>
               <th style="width:18%;">BOQ Category</th>
               <th>Item Description</th>
               <th style="width:11%;">Quantity</th>
@@ -111,36 +112,42 @@
             </tr>
           </thead>
           <tbody id="lineItemsBody">
-            {# First row is rendered by default — JS adds subsequent rows #}
-            <tr id="line-row-0">
+            {% comment %}
+            One blank row on a new form, every typed row on a refused one; the script adds
+            more. The number is the one a refusal message uses ("Line 3").
+            {% endcomment %}
+            {% for row in line_rows %}
+            <tr id="line-row-{{ forloop.counter0 }}">
+              <td class="line-number text-muted align-middle">{{ forloop.counter }}</td>
               <td>
-                <select name="line_item_category_0" class="form-select form-select-sm" required>
+                <select name="line_item_category_{{ forloop.counter0 }}" class="form-select form-select-sm" required>
                   <option value="">— Category —</option>
                   {% for val, label in category_choices %}
-                  <option value="{{ val }}">{{ label }}</option>
+                  <option value="{{ val }}"{% if row.category == val %} selected{% endif %}>{{ label }}</option>
                   {% endfor %}
                 </select>
               </td>
               <td>
-                <input type="text" name="line_item_description_0"
-                       class="form-control form-control-sm" required
+                <input type="text" name="line_item_description_{{ forloop.counter0 }}"
+                       class="form-control form-control-sm" required value="{{ row.description }}"
                        placeholder="Item description" maxlength="255">
               </td>
               <td>
-                <input type="number" name="line_item_qty_0"
-                       class="form-control form-control-sm" required
+                <input type="number" name="line_item_qty_{{ forloop.counter0 }}"
+                       class="form-control form-control-sm" required value="{{ row.qty }}"
                        step="any" min="0.01" placeholder="0">
               </td>
               <td>
-                <input type="text" name="line_item_unit_0"
+                <input type="text" name="line_item_unit_{{ forloop.counter0 }}"
                        class="form-control form-control-sm"
-                       value="Nos" maxlength="20">
+                       value="{{ row.unit }}" maxlength="20">
               </td>
               <td class="text-center align-middle">
                 <button type="button" class="btn btn-outline-danger btn-sm py-0 remove-row-btn"
                         title="Remove" style="display:none;">×</button>
               </td>
             </tr>
+            {% endfor %}
           </tbody>
         </table>
       </div>
@@ -185,7 +192,9 @@
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-  var rowCount = 1;
+  // New rows are numbered on from the ones already shown. The server reads every row
+  // number present, so a removed row leaves a harmless gap in the field names.
+  var rowCount = {{ line_rows|length }};
   var body     = document.getElementById('lineItemsBody');
   var addBtn   = document.getElementById('addLineItemBtn');
 
@@ -194,6 +203,14 @@ document.addEventListener('DOMContentLoaded', function () {
   {% for val, label in category_choices %}
   categoryOptions += '<option value="{{ val }}">{{ label }}</option>';
   {% endfor %}
+
+  // The number shown is the row's position now, not its field name: the server counts
+  // the rows it receives the same way, so its "Line 3" is the row marked 3 here.
+  function renumber() {
+    body.querySelectorAll('.line-number').forEach(function (cell, index) {
+      cell.textContent = index + 1;
+    });
+  }
 
   function updateRemoveButtons() {
     var btns = body.querySelectorAll('.remove-row-btn');
@@ -208,6 +225,7 @@ document.addEventListener('DOMContentLoaded', function () {
     var row = document.createElement('tr');
     row.id  = 'line-row-' + i;
     row.innerHTML =
+      '<td class="line-number text-muted align-middle"></td>' +
       '<td>' +
         '<select name="line_item_category_' + i + '" class="form-select form-select-sm" required>' +
           categoryOptions +
@@ -232,12 +250,14 @@ document.addEventListener('DOMContentLoaded', function () {
       '</td>';
     body.appendChild(row);
     rowCount++;
+    renumber();
     updateRemoveButtons();
   });
 
   body.addEventListener('click', function (e) {
     if (e.target.classList.contains('remove-row-btn')) {
       e.target.closest('tr').remove();
+      renumber();
       updateRemoveButtons();
     }
   });
