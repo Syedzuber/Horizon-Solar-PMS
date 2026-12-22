@@ -172,7 +172,7 @@ from .tender_stages import (
     stuck_sites, tender_cards, tender_site_list,
 )
 # TB-1: the tender page's activated-site breakdown; the daily snapshot will share it.
-from .site_breakdown import site_breakdown
+from .site_breakdown import DC_TO_CONFIRM_STATUSES, site_breakdown
 from .approval_queries import (
     pending_approvals_card, tender_approvals_waiting, work_to_confirm_card,
 )
@@ -16209,11 +16209,18 @@ def project_overview(request, project_id):
     all_profiles = UserProfile.objects.select_related('user').filter(is_active=True).order_by('user__first_name')
 
     # Delivery challans with per-DC severity-aware summary text
+    # DCL-1: challans still waiting for a receipt come first, because the box scrolls and
+    # one lower down would be out of sight. Then latest DC date, then newest created; pk
+    # only settles an exact tie. Ordered in the same SELECT, so it costs no query.
     delivery_challans = list(
         project.delivery_challans
         .select_related('vendor', 'created_by__user')
         .prefetch_related('line_items')
-        .all()
+        .order_by(
+            Case(When(status__in=DC_TO_CONFIRM_STATUSES, then=Value(0)),
+                 default=Value(1), output_field=IntegerField()),
+            '-dc_date', '-created_at', '-pk',
+        )
     )
     for dc in delivery_challans:
         li_list   = list(dc.line_items.all())

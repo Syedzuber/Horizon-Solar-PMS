@@ -82,6 +82,16 @@
   .gantt-dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:.35rem; vertical-align:middle; }
   .gantt-tag { font-size:.6rem; background:#e9ecef; color:#495057; border-radius:3px; padding:0 .25rem; margin-left:.25rem; text-transform:uppercase; }
   .gantt-tbd { font-size:.6rem; color:#adb5bd; margin-left:.25rem; }
+
+  /* ── Delivery Challans box, above 5 rows only (DCL-1) ──────────
+     Taller on phones, where long challan numbers wrap and each row is higher.
+     .dc-scroll-more is the last thing inside the box: it sticks to the bottom edge while
+     rows are hidden below, and rests under the last row at the end, covering nothing. */
+  .dc-scroll { max-height:20rem; overflow-y:auto; }
+  .dc-scroll thead { position:sticky; top:0; z-index:1; }
+  .dc-scroll-more { position:sticky; bottom:0; height:1.25rem; pointer-events:none;
+                    background:linear-gradient(transparent, rgba(0,0,0,.14)); }
+  @media (max-width:767.98px) { .dc-scroll { max-height:26rem; } }
 </style>
 
 {% comment %}CX-B2 P5: the closed-site banner, from the view's closed_banner (one ledger query
@@ -772,7 +782,8 @@
         <div class="card-body p-0">
           {% if delivery_challans %}
           <div class="small text-muted px-3 py-2 border-bottom">{{ dc_site_counts.total }} challan{{ dc_site_counts.total|pluralize }} for this site — {{ dc_site_counts.received }} received · {{ dc_site_counts.partially_received }} partially received · {{ dc_site_counts.expected }} expected{% if dc_site_counts.rejected %} · {{ dc_site_counts.rejected }} rejected{% endif %}</div>
-          <div class="table-responsive">
+          {# DCL-1: above 5 rows the list scrolls inside the box. tabindex lets the keyboard scroll it. #}
+          <div class="table-responsive{% if delivery_challans|length > 5 %} dc-scroll{% endif %}"{% if delivery_challans|length > 5 %} tabindex="0" role="region" aria-label="Delivery challans list"{% endif %}>
             <table class="table table-sm table-hover mb-0">
               <thead class="table-light">
                 <tr><th>DC #</th><th>Vendor</th><th>Items</th><th>Status</th><th></th></tr>
@@ -804,6 +815,7 @@
                 {% endfor %}
               </tbody>
             </table>
+            {% if delivery_challans|length > 5 %}<div class="dc-scroll-more" aria-hidden="true"></div>{% endif %}
           </div>
           {% else %}
           <div class="text-center text-muted py-4 small">
