@@ -51,6 +51,8 @@
   /* ── Project info strip ────────────────────────────────────── */
   .info-pill { display:flex; align-items:center; gap:.35rem; white-space:nowrap; }
   .info-pill i { color:var(--hz-green); font-size:.85rem; }
+  /* PW-1: an address can be longer than a phone is wide; unwrapped it widened the whole page. */
+  .info-pill-address { white-space:normal; overflow-wrap:anywhere; }
 
   /* ── Milestone edit collapse button ────────────────────────── */
   .milestone-edit-btn { font-size:.7rem; padding:0 .35rem; }
@@ -294,7 +296,7 @@
         {% endif %}
       </span>
       {% if project.site_address %}
-        <span class="info-pill"><i class="bi bi-house-fill"></i>{{ project.site_address }}</span>
+        <span class="info-pill info-pill-address"><i class="bi bi-house-fill"></i>{{ project.site_address }}</span>
       {% endif %}
       {% if project.activated_at %}
         <span class="info-pill"><i class="bi bi-check2-circle"></i>Activated {{ project.activated_at|date:"d M Y" }}</span>
