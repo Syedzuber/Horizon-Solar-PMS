@@ -39,7 +39,7 @@
         <div class="col-md-6">
           <label class="form-label fw-semibold">PO Number <span class="text-muted">(optional)</span></label>
           <input type="text" name="po_number" class="form-control" value="{{ form.po_number }}"
-                 placeholder="External PO reference (Excel / Zoho Inventory)" maxlength="100">
+                 placeholder="External PO reference (Excel / Zoho Inventory)">
         </div>
 
         {% comment %}
@@ -65,7 +65,7 @@
             DC Number <span class="text-danger">*</span>
           </label>
           <input type="text" name="dc_number" class="form-control" required value="{{ form.dc_number }}"
-                 placeholder="Challan number on vendor document" maxlength="100">
+                 placeholder="Challan number on vendor document">
         </div>
 
         <div class="col-md-4">
@@ -130,7 +130,7 @@
               <td>
                 <input type="text" name="line_item_description_{{ forloop.counter0 }}"
                        class="form-control form-control-sm" required value="{{ row.description }}"
-                       placeholder="Item description" maxlength="255">
+                       placeholder="Item description">
               </td>
               <td>
                 <input type="number" name="line_item_qty_{{ forloop.counter0 }}"
@@ -140,7 +140,7 @@
               <td>
                 <input type="text" name="line_item_unit_{{ forloop.counter0 }}"
                        class="form-control form-control-sm"
-                       value="{{ row.unit }}" maxlength="20">
+                       value="{{ row.unit }}">
               </td>
               <td class="text-center align-middle">
                 <button type="button" class="btn btn-outline-danger btn-sm py-0 remove-row-btn"
@@ -234,7 +234,7 @@ document.addEventListener('DOMContentLoaded', function () {
       '<td>' +
         '<input type="text" name="line_item_description_' + i + '" ' +
                'class="form-control form-control-sm" required ' +
-               'placeholder="Item description" maxlength="255">' +
+               'placeholder="Item description">' +
       '</td>' +
       '<td>' +
         '<input type="number" name="line_item_qty_' + i + '" ' +
@@ -243,7 +243,7 @@ document.addEventListener('DOMContentLoaded', function () {
       '</td>' +
       '<td>' +
         '<input type="text" name="line_item_unit_' + i + '" ' +
-               'class="form-control form-control-sm" value="Nos" maxlength="20">' +
+               'class="form-control form-control-sm" value="Nos">' +
       '</td>' +
       '<td class="text-center align-middle">' +
         '<button type="button" class="btn btn-outline-danger btn-sm py-0 remove-row-btn" title="Remove">×</button>' +
