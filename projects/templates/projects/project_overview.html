@@ -845,7 +845,7 @@
             {% for cat in material_status_by_category %}
               {% if cat.status == 'Received' %}
                 <span class="badge" style="background:var(--hz-green)" title="{{ cat.name }}">{{ cat.name|truncatechars:7 }}</span>
-              {% elif cat.status == 'Partial' %}
+              {% elif cat.status == 'Partial' or cat.status == 'In Progress' %}
                 <span class="badge bg-warning text-dark" title="{{ cat.name }}">{{ cat.name|truncatechars:7 }}</span>
               {% else %}
                 <span class="badge bg-danger" title="{{ cat.name }} — Not delivered">{{ cat.name|truncatechars:7 }}</span>
@@ -855,7 +855,7 @@
             {% for category, status in material_status.items %}
               {% if status == 'Received' %}
                 <span class="badge" style="background:var(--hz-green)" title="{{ category }}">{{ category|truncatechars:7 }}</span>
-              {% elif status == 'Partial' %}
+              {% elif status == 'Partial' or status == 'In Progress' %}
                 <span class="badge bg-warning text-dark" title="{{ category }}">{{ category|truncatechars:7 }}</span>
               {% else %}
                 <span class="badge bg-danger" title="{{ category }} — Not delivered">{{ category|truncatechars:7 }}</span>
@@ -891,12 +891,18 @@
                       <span class="small fw-semibold" style="color:var(--hz-green)">✓ Received</span>
                     {% elif cat.status == 'Partial' %}
                       <span class="text-warning small">⚠ Partial{% if cat.has_damage %} (damage){% endif %}</span>
+                    {% elif cat.status == 'In Progress' %}{# BOS-B1: RESCO / CAPEX BOS, from its task #}
+                      <span class="text-warning small">In Progress{% if cat.has_damage %} (damage){% endif %}</span>
                     {% else %}
                       <span class="text-danger small">✗ Pending</span>
                     {% endif %}
                   </td>
+                  {% if cat.lines_text %}{# BOS-B1: lines, not a sum across different units #}
+                  <td class="text-end small text-muted" colspan="2">{{ cat.lines_text }}</td>
+                  {% else %}
                   <td class="text-end small text-muted">{{ cat.received_quantity }}</td>
                   <td class="text-end small text-muted">{{ cat.ordered_quantity }}</td>
+                  {% endif %}
                 </tr>
                 {% endfor %}
               </tbody>

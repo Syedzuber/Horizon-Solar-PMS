@@ -3702,6 +3702,23 @@ def user_can_view_delivery_challan(user, project):
     return user_can_view_project(user, project)
 
 
+def user_can_confirm_bos_delivery(user, project):
+    """Return True if `user` may confirm, or undo, "all BOS delivered" on `project`
+    (BOS-B1, C2 and C3).
+
+    An active SCM user who can see the site, and nobody else: SCM alone knows what was
+    ordered and what is still to come. The PM, the Site Engineer and Admin read the card
+    and get no button. The site-type and cancelled-site rules are the writer's
+    (bos_delivery), because they are refusals with their own words, not a question of who.
+    """
+    profile = getattr(user, 'profile', None)
+    if profile is None or profile.role != 'SCM':
+        return False
+    if not (user.is_active and profile.is_active):
+        return False
+    return user_can_view_project(user, project)
+
+
 def user_can_open_dc_document(user, project):
     """Return True if `user` may open `project`'s LIVE challan documents (DC-B2) — a
     challan-level document or one attached at a receipt (NTF-DCG 4b).

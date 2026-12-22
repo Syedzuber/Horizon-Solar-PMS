@@ -23,6 +23,7 @@ PRESENTATION ONLY. Nothing here decides whether a status may be written.
 """
 from django import template
 
+from projects.bos_delivery import BOS_MIRROR_CODE
 from projects.design_views import COD_MIRROR_CODE, DESIGN_MIRROR_CODE
 from projects.models import DC_CATEGORY_TO_MIRROR_CODE
 
@@ -39,10 +40,13 @@ MIRROR_SOURCE_DEFAULT = ('Derived from the workspace that owns this work — its
                          'updates itself.')
 
 _DELIVERY_SOURCE = 'Updates from delivery challans and GRN.'
+# BOS-B1: Done there also needs SCM's confirmation (bos_delivery.bos_state).
+_BOS_SOURCE = 'Updates from delivery challans, GRN and the confirmation by SCM.'
 
 MIRROR_SOURCE_TEXT = {
     DESIGN_MIRROR_CODE: 'Updates from the design workspace.',
     **{code: _DELIVERY_SOURCE for code in DC_CATEGORY_TO_MIRROR_CODE.values()},
+    BOS_MIRROR_CODE:     _BOS_SOURCE,   # after the line above, which it overrides for BOS
     # Closeout step 4: the COD record (cod_views) drives this mirror through
     # sync_cod_mirror.
     COD_MIRROR_CODE:     'Updates from the COD record.',

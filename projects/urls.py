@@ -872,6 +872,11 @@ urlpatterns = [
     # DC-B3 — correct a challan after creation (SCM/Admin)
     path('projects/<str:project_id>/delivery-challans/<int:dc_id>/edit/',
          views.delivery_challan_edit, name='delivery_challan_edit'),
+    # BOS-B1 — SCM confirms that all BOS is delivered, or undoes it (SCM, POST only)
+    path('projects/<str:project_id>/bos-delivery/confirm/',
+         views.bos_delivery_confirm, name='bos_delivery_confirm'),
+    path('projects/<str:project_id>/bos-delivery/<int:confirmation_id>/undo/',
+         views.bos_delivery_undo, name='bos_delivery_undo'),
     # SE GRN confirmation — SE only
     path('projects/<str:project_id>/delivery-challans/<int:dc_id>/grn/',
          views.confirm_grn, name='confirm_grn'),

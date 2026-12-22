@@ -335,6 +335,7 @@ from .permissions import (
     # CX-B1: the four close actions' "who" and the one task gate on a closed site (A5).
     user_can_cancel_project, user_can_undo_cancel, user_can_complete_project,
     user_can_reopen_project, site_task_write_allowed,
+    user_can_confirm_bos_delivery,
     # CX-B2: the closed statuses the admin list's chips filter on.
     PROJECT_STATUS_CANCELLED, PROJECT_STATUS_COMPLETED,
     TASK_WRITE_STATUS, TASK_WRITE_APPROVAL, TASK_WRITE_NOT_APPLICABLE, TASK_WRITE_ASSIGN,
@@ -344,6 +345,10 @@ from .permissions import (
 # CX-B1: the one writer of Cancelled / Commissioned, its warnings and refusal wording.
 from . import project_status
 from .project_status import closed_site_task_refusal
+from .bos_delivery import (
+    BOS_PROJECT_TYPES, BosDeliveryRefused, bos_card_context, bos_mirror_task,
+    confirm_bos_delivery, undo_bos_delivery,
+)
 from .utils import (
     attach_residential_template, attach_opex_template,
     calculate_due_dates, recalculate_from_task,
@@ -16268,6 +16273,8 @@ def project_overview(request, project_id):
             total_damaged=Sum('damaged_quantity'),
             # Use damaged_quantity (precise numeric) — not the coarse condition string
             damage_count=Count('pk', filter=Q(damaged_quantity__gt=0)),
+            line_count=Count('pk'),
+            lines_received=Count('pk', filter=Q(received_quantity__gt=0)),
         )
     )
     material_status_by_category = []
@@ -16282,7 +16289,16 @@ def project_overview(request, project_id):
             cat_status = 'Received'
         else:
             cat_status = 'Partial'
+        # BOS-B1 (C10): a RESCO or CAPEX site's BOS row says what the BOS task says, from
+        # get_material_status() above, and counts challan lines: its units differ, so a
+        # sum across them means nothing.
+        count_lines = (row['boq_category'] == DCLineItem.BOS
+                       and project.project_type in BOS_PROJECT_TYPES)
+        if count_lines:
+            cat_status = material_status[DCLineItem.BOS]
         material_status_by_category.append({
+            'lines_text':        (f"{row['lines_received']} of {row['line_count']} lines"
+                                  if count_lines else ''),
             'name':              row['boq_category'],
             'status':            cat_status,
             'received_quantity': received,
@@ -16929,6 +16945,11 @@ def task_detail(request, project_id, task_id):
     # project type or template codes. Read-only, and scoped by the
     # user_can_view_project() check this view already made above.
     context['delivery_detail'] = delivery_detail_for_task(task)
+    # BOS-B1: the "All BOS delivered" card. None for every task but the BOS delivery one.
+    context['bos_card'] = bos_card_context(task, project, request.user)
+    if context['bos_card'] is not None:
+        # What was typed before a refusal, shown once.
+        context['bos_draft'] = request.session.pop(f'bos_draft_{project.pk}', '')
     context['issue_draft'] = _pop_issue_draft(request, f'task:{task.pk}')
     # Not Applicable. ONE predicate for the panel and for the endpoint, so the control
     # is never offered to somebody the view would then refuse. It is the assigned PM
@@ -19632,6 +19653,57 @@ def confirm_grn(request, project_id, dc_id):
     messages.success(request, f'GRN confirmed. DC status: {challan.status}.'
                               f'{damage_message(damage)}{documents_message(documents, receipt)}')
     return back
+
+
+def _bos_delivery_action(request, project_id, act, done_message):
+    """The shared body of the two views below: POST only, the site's own refusals first,
+    then `act(project)`, then back to the BOS task page with the result. What was typed is
+    kept in the session across a refusal, so a long note is not lost."""
+    project = _active_project(project_id)
+    # Only someone who can see the site may know it exists; anyone else gets its 404.
+    if not user_can_view_project(request.user, project):
+        return refuse_site_view_404(request, project)
+    # SCM only (C2, C3): they alone know what BOS is still to come. Asked again by the
+    # writer under its lock.
+    if not user_can_confirm_bos_delivery(request.user, project):
+        return HttpResponseForbidden()
+    task = bos_mirror_task(project)
+    back = (redirect('task_detail', project_id=project.project_id, task_id=task.pk)
+            if task is not None else
+            redirect('project_overview', project_id=project.project_id))
+    if request.method != 'POST':
+        return back
+    try:
+        act(project)
+    except BosDeliveryRefused as exc:
+        messages.error(request, str(exc))
+        request.session[f'bos_draft_{project.pk}'] = request.POST.get('text', '')
+    else:
+        messages.success(request, done_message)
+    return back
+
+
+@login_required
+def bos_delivery_confirm(request, project_id):
+    """BOS-B1: SCM records that all BOS is delivered on a RESCO or CAPEX site, which lets
+    the BOS delivery task read Done. Access: active SCM users who can see the site."""
+    return _bos_delivery_action(
+        request, project_id,
+        lambda project: confirm_bos_delivery(project, request.user,
+                                             request.POST.get('text', ''),
+                                             request.POST.get('seen', '')),
+        'Confirmed: all BOS is delivered on this site.')
+
+
+@login_required
+def bos_delivery_undo(request, project_id, confirmation_id):
+    """BOS-B1: undo SCM's standing "all BOS delivered" confirmation, with a reason. The BOS
+    delivery task goes back to In Progress. Access: as bos_delivery_confirm."""
+    return _bos_delivery_action(
+        request, project_id,
+        lambda project: undo_bos_delivery(project, request.user, confirmation_id,
+                                          request.POST.get('text', '')),
+        'Undone. The BOS delivery task is open again.')
 
 
 @login_required

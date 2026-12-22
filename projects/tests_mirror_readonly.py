@@ -538,7 +538,9 @@ EXPECTED_SOURCE_TEXT = {
     'DESIGN':                'Updates from the design workspace.' + _CANNOT_SET,
     'DELIVERY_SOLAR_PANELS': 'Updates from delivery challans and GRN.' + _CANNOT_SET,
     'DELIVERY_INVERTERS':    'Updates from delivery challans and GRN.' + _CANNOT_SET,
-    'DELIVERY_BOS_KIT':      'Updates from delivery challans and GRN.' + _CANNOT_SET,
+    # BOS-B1 (Q5): the BOS task also waits for SCM's confirmation.
+    'DELIVERY_BOS_KIT':      ('Updates from delivery challans, GRN and the confirmation by SCM.'
+                              + _CANNOT_SET),
     'DELIVERY_MMS':          'Updates from delivery challans and GRN.' + _CANNOT_SET,
     'COD':               'Updates from the COD record.' + _CANNOT_SET,   # closeout step 4
     'AS_BUILT_DRAWINGS': 'Will update from the As-Built record (not built yet).' + _CANNOT_SET,

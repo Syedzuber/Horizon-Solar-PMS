@@ -1,0 +1,10 @@
+{% comment %}BOS-B1: one short or damaged BOS line per row, with its figures. `lines` are
+bos_delivery.BosLine rows.{% endcomment %}
+<ul class="small mb-0 ps-3">
+  {% for line in lines %}
+    <li style="overflow-wrap:anywhere;">
+      {{ line.description }} <span class="text-muted">({{ line.dc_number }})</span>:
+      received {{ line.received|floatformat:"-2" }} of {{ line.ordered|floatformat:"-2" }} {{ line.unit }}{% if line.damaged %}, <span class="text-danger">{{ line.damaged }} damaged</span>{% endif %}
+    </li>
+  {% endfor %}
+</ul>

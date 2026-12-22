@@ -1,6 +1,7 @@
 import logging
 import re
 from datetime import date
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
@@ -3719,6 +3720,93 @@ DC_CATEGORY_TO_MIRROR_CODE = {
 }
 
 
+#: BOSDeliveryConfirmation.kind: "the whole BOS kit is delivered". The only kind today; a
+#: later session adds "one BOS item is closed" as a second one beside it.
+BOS_KIND_ALL = 'all_bos'
+
+
+class BOSDeliveryConfirmation(models.Model):
+    """SCM's statement that all BOS has been delivered to a RESCO or CAPEX site (BOS-B1).
+
+    BOS arrives in many parts, so received challans cannot show the kit is complete. The
+    site's BOS delivery task is Done only while one of these stands: bos_delivery.bos_state().
+
+    ONE STANDING ROW PER SITE, HISTORY KEPT (C3). Undoing stamps undone_at / _by / reason on
+    the row; a later confirmation is a new row. WRITTEN BY bos_delivery.confirm_bos_delivery()
+    and undo_bos_delivery() only: save() on an existing row and delete() both raise, and the
+    undo is that module's single filter().update(). The CodRecord pattern.
+    """
+
+    # PROTECT throughout: an accountability record. Projects soft-delete, so the project
+    # FK never fires in normal operation.
+    project = models.ForeignKey(
+        Project, on_delete=models.PROTECT, related_name='bos_delivery_confirmations')
+    # Named in every read and in the unique rule from the start, so a second kind can be
+    # added with its own columns and its own rule without changing what stands here. No
+    # CHECK on its values, for the same reason: widening one would not be additive.
+    kind = models.CharField(max_length=20, default=BOS_KIND_ALL)
+    note = models.TextField()  # SCM's mandatory note; stored stripped, never blank
+    # The lines that were short or damaged when SCM confirmed, with the figures SCM saw:
+    # [{"line": DCLineItem pk, "received": "3.00", "damaged": 0}]. A line stays accepted
+    # only while it is no worse than this (ruling Q2). [] = every line was received in full.
+    accepted_lines = models.JSONField(default=list, blank=True)
+    confirmed_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, related_name='bos_deliveries_confirmed')
+    confirmed_at = models.DateTimeField(default=timezone.now)
+
+    undone_at = models.DateTimeField(null=True, blank=True)  # NULL = standing
+    undone_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='bos_deliveries_undone')
+    undo_reason = models.TextField(blank=True, default='')  # mandatory once undone
+
+    class Meta:
+        ordering = ['-confirmed_at', '-pk']
+        constraints = [
+            # One STANDING row per site. Backstop for two people confirming at once: the
+            # writer locks the BOS task, so this fires only if that lock is bypassed.
+            models.UniqueConstraint(
+                fields=['project'],
+                condition=models.Q(undone_at__isnull=True, kind='all_bos'),
+                name='uniq_bos_confirmation_standing'),
+            # An undo is when, who and why together, or none of them.
+            models.CheckConstraint(
+                condition=((models.Q(undone_at__isnull=True)
+                            & models.Q(undone_by__isnull=True)
+                            & models.Q(undo_reason=''))
+                           | (models.Q(undone_at__isnull=False)
+                              & models.Q(undone_by__isnull=False)
+                              & ~models.Q(undo_reason=''))),
+                name='bos_confirmation_undo_fields'),
+            models.CheckConstraint(
+                condition=(models.Q(undone_at__isnull=True)
+                           | models.Q(undone_at__gte=models.F('confirmed_at'))),
+                name='bos_confirmation_undone_after'),
+            models.CheckConstraint(
+                condition=~models.Q(note=''),
+                name='bos_confirmation_note_required'),
+        ]
+
+    def __str__(self):
+        return f"{self.project_id} — all BOS delivered, {self.confirmed_at:%d %b %Y}"
+
+    def accepted_by_line(self):
+        """`accepted_lines` as {DCLineItem pk: (received, damaged)}."""
+        return {entry['line']: (Decimal(entry['received']), entry['damaged'])
+                for entry in self.accepted_lines}
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise AppendOnlyViolation(
+                'BOSDeliveryConfirmation is append-only — a confirmation is undone through '
+                'bos_delivery.undo_bos_delivery(), never edited.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise AppendOnlyViolation(
+            'BOSDeliveryConfirmation is append-only — an undone confirmation stays.')
+
+
 def first_component_received(project):
     """True once any material in the DC_CATEGORY_TO_MIRROR_CODE categories has
     physically reached `project` — phase rule R3 (phase_rules.py) asks this before an
@@ -3878,11 +3966,20 @@ def get_material_status(project):
     """
     # import inside function to avoid circular import at module level
     from django.db.models import Sum
+    # Imported inside the function to avoid a circular import: bos_delivery imports this
+    # module.
+    from .bos_delivery import bos_material_status
 
     categories = ['Solar Modules', 'Structure', 'Inverter', 'BOS']
     status = {}
+    # BOS-B1 (C10): on a RESCO or CAPEX site BOS reads what its task says, 'Received',
+    # 'In Progress' or 'Pending'. None (Residential) keeps the sums below.
+    bos_status = bos_material_status(project)
 
     for category in categories:
+        if category == 'BOS' and bos_status is not None:
+            status[category] = bos_status
+            continue
         items = DCLineItem.objects.filter(
             challan__project=project,
             boq_category=category

@@ -165,6 +165,11 @@ and the approval panel's PP-2 list links down to it.
   {% include 'projects/partials/_task_approval.html' %}
 </div>
 
+{# ── All BOS delivered (BOS-B1) — only on the BOS delivery task ── #}
+{% if bos_card %}
+  {% include 'projects/partials/_bos_delivery_card.html' %}
+{% endif %}
+
 {# ── Delivery consignments (T4) — only for the four OPEX delivery mirrors ── #}
 {% if delivery_detail %}
   {% include 'projects/partials/_task_delivery_detail.html' %}

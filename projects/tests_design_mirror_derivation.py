@@ -1057,23 +1057,26 @@ class CallerDisciplineTests(TestCase):
                 f'call the writer')
 
     def test_01b_sync_delivery_mirrors_is_called_only_by_the_delivery_paths(self):
-        """The DC create and the DC status recalculation. Both are named.
+        """The DC create, the DC status recalculation and SCM's BOS confirmation. All
+        three are named.
 
         The delivery analogue of test_02, and it exists for the same reason: a
         derivation nobody can reach from an unexpected place is what makes "read-derived"
         true. `recalculate_dc_status` (models.py) covers both GRN endpoints because they
         both funnel through it; `create_delivery_challan` (views.py) is separate only
-        because that view deliberately does not call it.
+        because that view deliberately does not call it. BOS-B1 added
+        `bos_delivery.py` on purpose (C6): confirming or undoing "all BOS delivered"
+        moves the BOS task, and both writers share the one call.
         """
         callers = self._call_sites(
             'sync_delivery_mirrors',
             exclude_files=('tests_design_mirror_derivation.py',))
         files = sorted({c.split(':')[0] for c in callers})
-        self.assertEqual(files, ['models.py', 'views.py'],
+        self.assertEqual(files, ['bos_delivery.py', 'models.py', 'views.py'],
                          'sync_delivery_mirrors() gained a caller:\n'
                          + '\n'.join(callers))
-        self.assertEqual(len(callers), 2,
-                         'sync_delivery_mirrors() is called more than twice:\n'
+        self.assertEqual(len(callers), 3,
+                         'sync_delivery_mirrors() is not called exactly three times:\n'
                          + '\n'.join(callers))
 
     def test_01c_sync_cod_mirror_is_called_only_by_the_cod_writers(self):

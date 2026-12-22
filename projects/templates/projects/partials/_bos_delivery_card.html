@@ -1,0 +1,106 @@
+{% comment %}
+"All BOS delivered" (BOS-B1), on the BOS delivery task page only. `bos_card` is
+bos_delivery.bos_card_context(); everything here is decided there and asked again by the
+two writers, so this file only draws it. SCM gets the buttons (`can_act`); everyone else
+reads the same text without them.
+{% endcomment %}
+<div class="card shadow-sm mb-4" id="bosDeliveryCard">
+  <div class="card-header fw-semibold">All BOS delivered</div>
+  <div class="card-body">
+
+    {% if bos_card.stage == 'none' %}
+      <p class="small text-muted mb-0">No BOS challan has been raised on this site yet.</p>
+    {% endif %}
+
+    {% if bos_card.standing %}
+      <p class="mb-1">
+        <span class="fw-semibold" style="color:#1a7a4a">Confirmed</span>
+        by {{ bos_card.standing.confirmed_by.user.get_full_name|default:bos_card.standing.confirmed_by.user.username }},
+        {{ bos_card.standing.confirmed_at|date:"d M Y, H:i" }}
+      </p>
+      <p class="small mb-1" style="white-space:pre-line; overflow-wrap:anywhere;">{{ bos_card.standing.note }}</p>
+    {% endif %}
+
+    {% if bos_card.waiting_challans %}
+      <p class="mb-1">{% if bos_card.standing %}A BOS line was added after the confirmation. {% endif %}Waiting for receipts on:</p>
+      <ul class="mb-2">
+        {% for pk, number in bos_card.waiting_challans %}
+          <li><a href="{% url 'delivery_challan_detail' project.project_id pk %}" style="overflow-wrap:anywhere;">{{ number }}</a></li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+
+    {% if bos_card.stage == 'ready' %}
+      {% if bos_card.done_unconfirmed %}
+        <p class="mb-2">This task was marked Done before SCM confirmations began. Without one, it goes back to In Progress at the next challan, receipt or edit.</p>
+      {% elif bos_card.problem_lines %}
+        <p class="mb-2">Every challan has a receipt, but some lines are short or damaged. Waiting for SCM to confirm that all BOS is delivered.</p>
+      {% else %}
+        <p class="mb-2">All challans received. Waiting for SCM to confirm that all BOS is delivered.</p>
+      {% endif %}
+    {% endif %}
+
+    {% if bos_card.problem_lines %}
+      <div class="border border-warning rounded p-2 mb-2">
+        <div class="small fw-semibold mb-1">
+          {% if bos_card.standing %}Short or damaged, and not covered by the confirmation{% else %}Short or damaged lines{% endif %}
+        </div>
+        {% include 'projects/partials/_bos_problem_lines.html' with lines=bos_card.problem_lines %}
+        {% if bos_card.can_act %}
+          <div class="small text-muted mt-1">
+            {% if bos_card.standing %}If the missing material has arrived, undo the confirmation and confirm again.{% else %}Confirming accepts these lines as they are now.{% endif %}
+          </div>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    {% if bos_card.accepted_lines %}
+      <div class="border rounded p-2 mb-2">
+        <div class="small fw-semibold mb-1">Short or damaged lines accepted by SCM</div>
+        {% include 'projects/partials/_bos_problem_lines.html' with lines=bos_card.accepted_lines %}
+      </div>
+    {% endif %}
+
+    {% if bos_card.last_received %}
+      <p class="small text-muted mb-2">Last material received on {{ bos_card.last_received|date:"d M Y" }}</p>
+    {% endif %}
+
+    {% if bos_card.can_act and bos_card.stage == 'ready' %}
+      <form method="post" action="{% url 'bos_delivery_confirm' project.project_id %}">
+        {% csrf_token %}
+        {# The figures this page was drawn from; the server refuses if they have changed. #}
+        <input type="hidden" name="seen" value="{{ bos_card.token }}">
+        <label for="bosNote" class="form-label small mb-1">Note <span class="text-muted">(at least {{ bos_card.text_min }} characters)</span></label>
+        <textarea id="bosNote" name="text" rows="3" required minlength="{{ bos_card.text_min }}"
+                  class="form-control mb-2">{{ bos_draft }}</textarea>
+        <button type="submit" class="btn btn-brand w-100">Confirm all BOS delivered</button>
+      </form>
+    {% endif %}
+
+    {% if bos_card.can_act and bos_card.standing %}
+      <details{% if bos_draft %} open{% endif %}>
+        <summary class="small text-muted py-2" style="cursor:pointer;">Undo</summary>
+        <form method="post" action="{% url 'bos_delivery_undo' project.project_id bos_card.standing.pk %}">
+          {% csrf_token %}
+          <label for="bosUndo" class="form-label small mb-1">Reason <span class="text-muted">(at least {{ bos_card.text_min }} characters)</span></label>
+          <textarea id="bosUndo" name="text" rows="3" required minlength="{{ bos_card.text_min }}"
+                    class="form-control mb-2">{{ bos_draft }}</textarea>
+          <button type="submit" class="btn btn-outline-danger w-100">Undo the confirmation</button>
+        </form>
+      </details>
+    {% endif %}
+
+    {% if bos_card.past %}
+      <details>
+        <summary class="small text-muted py-2" style="cursor:pointer;">Earlier confirmations ({{ bos_card.past|length }})</summary>
+        {% for row in bos_card.past %}
+          <div class="small border-top py-2" style="overflow-wrap:anywhere;">
+            <div>Confirmed by {{ row.confirmed_by.user.get_full_name|default:row.confirmed_by.user.username }}, {{ row.confirmed_at|date:"d M Y, H:i" }}: {{ row.note }}</div>
+            <div class="text-muted">Undone by {{ row.undone_by.user.get_full_name|default:row.undone_by.user.username }}, {{ row.undone_at|date:"d M Y, H:i" }}: {{ row.undo_reason }}</div>
+          </div>
+        {% endfor %}
+      </details>
+    {% endif %}
+
+  </div>
+</div>

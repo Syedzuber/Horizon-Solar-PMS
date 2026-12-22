@@ -73,6 +73,8 @@ from .boq_modules import sync_module_group_membership
 # DW-14E (G7, G8): the new item's group question and the gap note, once the editor is live.
 from . import formula_groups
 from . import formula_versions
+# BOS-B1: the BOS task's rule and lock. That module imports this one inside a function only.
+from .bos_delivery import BOS_MIRROR_CODE, BosLine, bos_state, lock_bos_task
 from .models import (
     # Session E — the Design mirror derivation. `Task` is read and written ONLY by
     # apply_mirror_status() below, never by a view in this module: the design workspace
@@ -994,6 +996,14 @@ def sync_delivery_mirrors(project):
         all confirmed, every line green        Done
         all confirmed, any short or damaged    In Progress
 
+    EXCEPT THE BOS BUCKET (BOS-B1, 22 Dec 2026), which is Done only while SCM's "all BOS
+    delivered" confirmation also stands. bos_delivery.bos_state() holds that rule and this
+    function asks it. It also amends the last row, FOR BOS ONLY AND ONLY THROUGH THAT
+    CONFIRMATION: a short or damaged line SCM saw and accepted no longer holds the bucket,
+    because the missing part may have come on another challan and a received line can never
+    be made full honestly. It holds again if it gets worse than SCM saw it. For the other
+    three buckets the row stands as written.
+
     THE LAST ROW IS DELIBERATE AND IS THE POINT OF THE FUNCTION. A bucket reading Done
     while material is missing is worse than one reading In Progress: Done is what a PM
     scans for to stop worrying about a category. The shortfall itself is carried by the
@@ -1077,19 +1087,28 @@ def sync_delivery_mirrors(project):
             )
         return 0
 
+    # BOS-B1 (Q3): lock the BOS task FIRST, then read the lines, so two receipts on this
+    # site, or a receipt and SCM's confirmation, are decided one after the other on
+    # committed figures. See bos_delivery.lock_bos_task().
+    # TODO: the other three buckets have the same race (two receipts at once on different
+    # challans). Deferred: ruling Q3 covers BOS only (SECONDARY_FINDINGS, BOS-B1).
+    if BOS_MIRROR_CODE in tasks:
+        tasks[BOS_MIRROR_CODE] = lock_bos_task(tasks[BOS_MIRROR_CODE])
+
     # ONE QUERY FOR THE WHOLE SITE, across every challan (H7: a project may carry
     # several, and one category may span them). `values_list` rather than model
-    # instances because the only thing wanted is four numbers per row, and a site with
+    # instances because the only thing wanted is a few numbers per row, and a site with
     # a long delivery history should not build a DCLineItem for each.
     lines = (DCLineItem.objects
              .filter(challan__project=project)
              .values_list('boq_category', 'received_quantity',
-                          'ordered_quantity', 'damaged_quantity'))
+                          'ordered_quantity', 'damaged_quantity', 'pk'))
 
     # Bucket by MIRROR CODE, not by category — this is what lets T4's sixteen OPEX
     # categories fan into the same four buckets with no change to the logic below.
     buckets = {code: [] for code in tasks}
-    for category, received, ordered, damaged in lines:
+    bos_rows = []   # the BOS lines themselves: its rule needs to know which line is which
+    for category, received, ordered, damaged, pk in lines:
         code = DC_CATEGORY_TO_MIRROR_CODE.get(category)
         # An unmapped category is skipped rather than raised on. During T4 the form may
         # legitimately offer a category this dict has not been extended to cover yet,
@@ -1097,10 +1116,15 @@ def sync_delivery_mirrors(project):
         if code in buckets:
             buckets[code].append(
                 _dc_item_severity(received, ordered, damaged))
+            if code == BOS_MIRROR_CODE:
+                bos_rows.append(BosLine(pk, received, ordered, damaged,
+                                        None, '', '', '', None))
 
     written = 0
     for code, severities in buckets.items():
-        if not severities:
+        if code == BOS_MIRROR_CODE:
+            state = bos_state(project, bos_rows)
+        elif not severities:
             state = Task.NOT_STARTED
         elif all(sev == 'green' for sev in severities):
             # `_dc_item_severity()` returns None for an unconfirmed line, so this is
@@ -1277,7 +1301,8 @@ def delivery_detail_for_task(task):
     `sync_delivery_mirrors()`, and 'received' means the same "every line green" that
     the sync requires for Done. So every challan reading fully received is precisely
     the condition under which the bucket reads Done, and this panel reports the state —
-    it does not decide it.
+    it does not decide it. BOS is the exception (BOS-B1): its bucket also waits for SCM's
+    confirmation, which the "All BOS delivered" card above the panel explains.
 
     ONE QUERY. The lines come back with their challan attached and are grouped in
     Python; a page with four of these (an OPEX site's four delivery mirrors) costs four
