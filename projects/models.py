@@ -9500,6 +9500,125 @@ class ResidentialEquipmentUpload(models.Model):
         return f"{self.project.project_id} — {self.filename} ({self.rows_added})"
 
 
+class Pallet(models.Model):
+    """One supplier pallet of modules delivered to a RESCO (OPEX) site (WRN-B1, WR3): the
+    printed sheet's facts, and through ResidentialEquipment.pallet one register row per
+    serial on it.
+
+    HU NUMBER. The supplier's pallet number. Unique among a site's ACTIVE pallets only,
+    never globally (WR3): a voided pallet's number is free again, and the same number may
+    appear on another site. `hu_normalised` uses the serials' rule (normalise_serial), so
+    "HU 123" and "hu123" are one pallet.
+
+    THREE REASONS, EACH WITH ONE USE. `on_behalf_reason` when SCM adds in place of the
+    site team; `backfill_note` when a manager or Admin adds with no challan;
+    `shortfall_reason` when fewer serials were entered than the sheet prints. The writer
+    refuses a reason given where it is not used, so nothing typed is dropped silently.
+
+    AUDIT TRAIL: this row and its items (who, when, why). There are no change rows for an
+    add or a void: ResidentialEquipmentChange records field edits only.
+
+    CORRECTIONS (WR4). Never edited, moved or deleted: voided with a note, which voids its
+    active items in the same transaction, and added again.
+
+    WRITTEN BY equipment_pallets' writers only (add_pallet, void_pallet). No save()
+    override. The sheet photo columns are empty until WRN-B3 writes them.
+    """
+    # PROTECT throughout: an accountability record; projects soft-delete.
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name='pallets')
+    challan = models.ForeignKey(
+        DeliveryChallan, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='pallets')  # NULL only on a manager's or Admin's backfill (CHECK below)
+    grn = models.ForeignKey(
+        GoodsReceipt, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='pallets')  # optional; always a receipt of `challan` (writer rule)
+    hu_number = models.CharField(max_length=100)      # as typed, trimmed; for display
+    hu_normalised = models.CharField(max_length=100)  # normalise_serial(hu_number); the uniqueness key
+    item_code = models.CharField(max_length=64, blank=True, default='')  # the supplier's code on the sheet, not our catalogue's
+    model = models.CharField(max_length=120)
+    watts = models.PositiveIntegerField()               # Wp of one module; copied to each item's rating
+    printed_count = models.PositiveSmallIntegerField()  # modules the sheet says are on the pallet, not how many were entered
+    shortfall_reason = models.TextField(blank=True, default='')  # set exactly when fewer serials than printed_count were entered
+    on_behalf_reason = models.TextField(blank=True, default='')  # SCM's reason for adding in place of the site team
+    backfill_note = models.TextField(blank=True, default='')     # why there is no challan
+
+    # WR3a: the sheet's photo belongs to the pallet, never to the receipt documents.
+    # Private: no URL is stored, a link is signed at the click.
+    sheet_photo_name = models.CharField(max_length=255, blank=True, default='')    # as uploaded; never used in the path
+    sheet_photo_bucket = models.CharField(max_length=100, blank=True, default='')  # SUPABASE_DELIVERY_BUCKET at write time
+    sheet_photo_path = models.CharField(max_length=500, blank=True, default='')    # <project_id>/pallet-sheet/<uuid>.<ext>
+    sheet_photo_mime = models.CharField(max_length=100, blank=True, default='')    # the checked type, not the browser's claim
+    sheet_photo_size = models.PositiveIntegerField(null=True, blank=True)          # bytes
+    sheet_photo_uploaded_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='pallet_sheet_photos_uploaded')
+    sheet_photo_uploaded_at = models.DateTimeField(null=True, blank=True)
+
+    created_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, related_name='pallets_added')
+    created_at = models.DateTimeField(default=timezone.now)
+    voided_at = models.DateTimeField(null=True, blank=True)  # NULL = active
+    voided_by = models.ForeignKey(
+        'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='pallets_voided')
+    void_note = models.TextField(blank=True, default='')  # mandatory once voided
+
+    class Meta:
+        ordering = ['project', 'created_at', 'pk']
+        constraints = [
+            # WR3: per site, among active pallets. The writer pre-checks to name the
+            # pallet; this is the backstop.
+            models.UniqueConstraint(
+                fields=['project', 'hu_normalised'],
+                condition=models.Q(voided_at__isnull=True),
+                name='uniq_pallet_active_hu_per_site'),
+            models.CheckConstraint(
+                condition=~models.Q(hu_number='') & ~models.Q(hu_normalised=''),
+                name='pallet_hu_required'),
+            models.CheckConstraint(condition=models.Q(printed_count__gte=1),
+                                   name='pallet_printed_count'),
+            models.CheckConstraint(condition=models.Q(watts__gt=0), name='pallet_watts'),
+            models.CheckConstraint(
+                condition=models.Q(grn__isnull=True) | models.Q(challan__isnull=False),
+                name='pallet_grn_needs_challan'),
+            # A pallet that names no delivery says why.
+            models.CheckConstraint(
+                condition=models.Q(challan__isnull=False) | ~models.Q(backfill_note=''),
+                name='pallet_challan_or_backfill_note'),
+            # Void is when, who and why together, or none of them.
+            models.CheckConstraint(
+                condition=((models.Q(voided_at__isnull=True)
+                            & models.Q(voided_by__isnull=True)
+                            & models.Q(void_note=''))
+                           | (models.Q(voided_at__isnull=False)
+                              & models.Q(voided_by__isnull=False)
+                              & ~models.Q(void_note=''))),
+                name='pallet_void_fields'),
+            # The photo is all of its columns, or none of them.
+            models.CheckConstraint(
+                condition=((models.Q(sheet_photo_name='', sheet_photo_bucket='',
+                                     sheet_photo_path='', sheet_photo_mime='')
+                            & models.Q(sheet_photo_size__isnull=True)
+                            & models.Q(sheet_photo_uploaded_by__isnull=True)
+                            & models.Q(sheet_photo_uploaded_at__isnull=True))
+                           | (~models.Q(sheet_photo_name='')
+                              & ~models.Q(sheet_photo_bucket='')
+                              & ~models.Q(sheet_photo_path='')
+                              & ~models.Q(sheet_photo_mime='')
+                              & models.Q(sheet_photo_size__isnull=False)
+                              & models.Q(sheet_photo_uploaded_by__isnull=False)
+                              & models.Q(sheet_photo_uploaded_at__isnull=False))),
+                name='pallet_sheet_photo_fields'),
+        ]
+
+    def __str__(self):
+        return f"{self.project.project_id} — pallet {self.hu_number}"
+
+    @property
+    def is_active(self):
+        return self.voided_at is None
+
+
 class ResidentialEquipment(models.Model):
     """One installed item at a Residential site — a panel, inverter, meter, battery or
     other item, by serial (OM-R-B2; rulings RR-5, B2-P1 to B2-P8). B3's warranty tickets
@@ -9525,8 +9644,13 @@ class ResidentialEquipment(models.Model):
     Type, meter kind and serial are not editable: the item is voided (note required) and
     added again. Never hard-deleted.
 
-    WRITTEN BY om_equipment's writers only (add_equipment, import_equipment,
-    edit_equipment, void_equipment). No save() override; the constraints below are the
+    ONE REGISTER FOR EVERY SITE TYPE (WRN-B1, WR1). The class keeps its name, but a RESCO
+    (OPEX) site's modules are here too, each with the `pallet` it came on and a `status`.
+    Residential rows leave both NULL and no Residential screen reads them.
+
+    WRITTEN BY om_equipment's writers on Residential sites (add_equipment,
+    import_equipment, edit_equipment, void_equipment) and equipment_pallets' writers on
+    RESCO sites (add_pallet, void_pallet, void_opex_item). No save() override; the constraints below are the
     database's part, and the cross-row rules (the site may take items, who is acting) are
     the writers'.
     """
@@ -9548,6 +9672,12 @@ class ResidentialEquipment(models.Model):
     METER_KIND_CHOICES = [
         (METER_NET,        'Net meter'),
         (METER_GENERATION, 'Generation meter'),
+    ]
+    STATUS_RECEIVED  = 'received'
+    STATUS_INSTALLED = 'installed'
+    STATUS_CHOICES = [
+        (STATUS_RECEIVED,  'Received'),
+        (STATUS_INSTALLED, 'Installed'),
     ]
     #: B2-P3: the types that carry a rating, and its unit. Meters and "other" carry none.
     RATING_UNITS = {PANEL: 'Wp', INVERTER: 'kW', BATTERY: 'kWh'}
@@ -9579,6 +9709,12 @@ class ResidentialEquipment(models.Model):
     upload = models.ForeignKey(
         ResidentialEquipmentUpload, on_delete=models.PROTECT, null=True, blank=True,
         related_name='items')  # NULL = added one at a time
+    pallet = models.ForeignKey(
+        Pallet, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='items')  # the pallet it was delivered on (WRN-B1); NULL on every Residential row
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, null=True,
+        blank=True)  # NULL = not tracked (every Residential row, WR3b); pallet adds set 'received'
     voided_at = models.DateTimeField(null=True, blank=True)  # NULL = active
     voided_by = models.ForeignKey(
         'UserProfile', on_delete=models.PROTECT, null=True, blank=True,
@@ -9602,6 +9738,11 @@ class ResidentialEquipment(models.Model):
             models.CheckConstraint(
                 condition=~models.Q(serial='') & ~models.Q(serial_normalised=''),
                 name='residential_equipment_serial_required'),
+            # WR3b: NULL is "not tracked", never ''.
+            models.CheckConstraint(
+                condition=(models.Q(status__isnull=True)
+                           | models.Q(status__in=['received', 'installed'])),
+                name='residential_equipment_status_valid'),
             # Void is when, who and why together, or none of them (B2-P8).
             models.CheckConstraint(
                 condition=((models.Q(voided_at__isnull=True)

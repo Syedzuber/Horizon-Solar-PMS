@@ -2939,6 +2939,108 @@ def user_can_edit_residential_equipment(user, project):
 
 
 # ---------------------------------------------------------------------------
+# Equipment register on RESCO (OPEX) sites — WRN-B1, WR2 and WR5
+#
+# Read by equipment_pallets.py. No Residential path calls any of these, and none of them
+# reads or widens om_residential_candidate() or the O&M head's view grant.
+# ---------------------------------------------------------------------------
+
+#: user_can_add_pallet()'s answers: which rule admitted the person, so the writer can ask
+#: for the reason or note that rule needs. '' (falsy) is a refusal.
+PALLET_PATH_ADMIN = 'admin'
+PALLET_PATH_MANAGER = 'manager'
+PALLET_PATH_SITE_ENGINEER = 'site_engineer'
+PALLET_PATH_SCM = 'scm'
+#: The paths that may add with no challan (a backfill, with a note) and may void.
+PALLET_MANAGER_PATHS = frozenset({PALLET_PATH_ADMIN, PALLET_PATH_MANAGER})
+
+
+def equipment_site_writable_opex(project):
+    """Return True if `project`'s equipment register may be written as a RESCO site (WR2):
+    OPEX, not deleted, and any status but Cancelled. Test sites are allowed. Draft,
+    On Hold and Completed count: modules arrive before, during and after the build. The
+    site half only; who may write is asked separately. No query."""
+    return (project is not None and project.project_type == 'OPEX'
+            and not project.is_deleted and project.status != PROJECT_STATUS_CANCELLED)
+
+
+def user_can_receive_on_challan(user, challan):
+    """Return True if `user` is a Site Engineer who may record receipts on `challan`:
+    active login and profile, role Site Engineer, sees the site and works on it.
+
+    THE SAME PEOPLE AS views.confirm_grn, whose gate is written inside that view: the role,
+    user_can_view_project and user_works_on_site. A test drives both and fails if they
+    drift. Two deliberate differences:
+      - not asked here: "the challan is not Received". A pallet's serials are entered
+        after its material arrives, when the challan is usually fully received (answer 1).
+      - asked only here: UserProfile.is_active. confirm_grn does not ask it.
+
+    Blocked: every other role, a Site Engineer with no task on the site, and the site's
+    QA/QC engineer, who inspects and does not receive (user_works_on_site).
+    """
+    profile = _user_and_profile_active(user)
+    if profile is None or challan is None or profile.role != 'Site Engineer':
+        return False
+    return (user_can_view_project(user, challan.project)
+            and user_works_on_site(user, challan.project))
+
+
+def user_can_add_pallet(user, project, challan):
+    """Return the PALLET_PATH_* by which `user` may add a pallet to `project`, delivered on
+    `challan` (None = no challan), or '' when they may not (WR5).
+
+    Allowed, with an active login and profile, on a writable RESCO site:
+      admin          role 'Admin' only (not System Admin)
+      manager        the site's PM or a coordinator (user_can_manage_project)
+      site_engineer  whoever may receive on the challan (user_can_receive_on_challan)
+      scm            role SCM, on behalf of the site team; the writer demands a reason
+    The widest right is answered first, so a manager is never asked for SCM's reason.
+
+    Blocked: BD, Finance, the CEO, Design, System Admin and other sites' managers, who do
+    not handle deliveries; the O&M head beyond any site they manage (WR5); and, with no
+    challan, the Site Engineer and SCM, whose right comes from the delivery.
+    """
+    profile = _user_and_profile_active(user)
+    if profile is None or not equipment_site_writable_opex(project):
+        return ''
+    # A challan of another site never opens this one, whoever asks.
+    if challan is not None and challan.project_id != project.pk:
+        return ''
+    if profile.role == 'Admin':
+        return PALLET_PATH_ADMIN
+    if user_can_manage_project(user, project):
+        return PALLET_PATH_MANAGER
+    if challan is None:
+        return ''
+    if user_can_receive_on_challan(user, challan):
+        return PALLET_PATH_SITE_ENGINEER
+    # The visibility term matches views.override_grn, SCM's on-behalf receipt.
+    if profile.role == 'SCM' and user_can_view_project(user, project):
+        return PALLET_PATH_SCM
+    return ''
+
+
+def user_can_void_opex_equipment(user, project):
+    """Return True if `user` may void a pallet or an item on `project` (WR5): the site's PM
+    or a coordinator, or role 'Admin', with an active login and profile, on a writable
+    RESCO site. Blocked: Site Engineers and SCM, who only add; everyone else; and every
+    Residential site, which has its own rule (user_can_edit_residential_equipment)."""
+    profile = _user_and_profile_active(user)
+    if profile is None or not equipment_site_writable_opex(project):
+        return False
+    return profile.role == 'Admin' or user_can_manage_project(user, project)
+
+
+def user_can_view_opex_equipment(user, project):
+    """Return True if `user` may read `project`'s register as a RESCO site: whoever can see
+    the site (user_can_view_project), a Cancelled one included, since its record stays
+    readable. Blocked: anyone who cannot see the site, and every other site type."""
+    if project is None or project.project_type != 'OPEX':
+        return False
+    return user_can_view_project(user, project)
+
+
+# ---------------------------------------------------------------------------
 # O&M Residential tickets (OM-R-B3a, RR-4, RR-6, docs/om-r-b3a-preflight-answers.md)
 #
 # THE ASSIGNMENT GRANTS NO SITE VIEW (answer Q1 (c)). A Site Engineer holding a ticket

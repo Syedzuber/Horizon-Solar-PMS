@@ -1677,3 +1677,11 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 - **The goods-receipt email shows item names without codes,** so a Ring and a Pin lug still read the same there (`grn_notify.py`). Log only.
 - **Four older refusals name an item without its code:** the damage-photo messages and "Receipts changed" use `grn_damage._line_label`, which the damage Issue's comments share. On a challan with both a Ring and a Pin lug the engineer cannot tell which one is meant. Not changed: messages were to stay as they are.
 - **Correcting a recorded line while many others are still to come takes many taps.** The question must be answered first; "No" would record the others, so each one needs a tick and "Not arrived yet" (two taps an item). Closed by BOS-B3b: later receipts have a third answer, "None came".
+
+## From WRN-B1 — Pallets and the equipment register on RESCO sites (2026-12-23)
+
+- **CAPEX sites have no way to add equipment.** WR1 gives every site type one register, but the write rules (WR2, WR5) cover RESCO only, so the new writers refuse a CAPEX site. Deferred by Zuber (answer 8).
+- **The register's duplicate lookup filters on serial alone.** `om_equipment._clash_lookup` compares the type in Python, so it cannot use the unique index, which starts with the type. RESCO pallets use their own lookup on type and serial. The Residential one was left as it is (P7 answer); it matters only once the register holds many thousands of rows. Log only.
+- **`om_equipment.py` still says it is the only writer of the register.** RESCO rows are now written by `equipment_pallets.py`. That file was read-only in this session. For the next session that opens it: correct the module docstring.
+- **A deactivated Site Engineer whose login still works can record a receipt.** `confirm_grn` never asks `UserProfile.is_active`; `user_can_receive_on_challan` does, so the same person cannot add a pallet. `tests_wrn_b1` pins the difference. Not changed: `views.py` was read-only. For Zuber.
+- **The demo-data teardowns would refuse a challan or site that has a pallet** (PROTECT). No seed makes one today. Log only.
