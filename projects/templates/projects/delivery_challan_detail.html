@@ -39,9 +39,11 @@
   .grn-answer .btn { min-height: 48px; display: flex; align-items: center; justify-content: center; }
   #grnAnswerNo:checked ~ .grn-answer [for="grnAnswerNo"] { background: #198754; color: #fff; }
   #grnAnswerYes:checked ~ .grn-answer [for="grnAnswerYes"] { background: #dc3545; color: #fff; }
+  #grnAnswerNone:checked ~ .grn-answer [for="grnAnswerNone"] { background: #6c757d; color: #fff; }
+  #grnAnswerNone:focus-visible ~ .grn-answer [for="grnAnswerNone"],
   #grnAnswerNo:focus-visible ~ .grn-answer [for="grnAnswerNo"],
   #grnAnswerYes:focus-visible ~ .grn-answer [for="grnAnswerYes"] { outline: 3px solid #86b7fe; }
-  .grn-when-yes, .grn-new .grn-tick, .grn-new .grn-in-full, .grn-new .grn-panel { display: none; }
+  .grn-when-yes, .grn-when-none, .grn-new .grn-tick, .grn-new .grn-in-full, .grn-new .grn-panel { display: none; }
   .grn-new li { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: .5rem; }
   /* The label ticks its box, so it must not take a tap while that box is not shown. */
   .grn-new .grn-row { display: flex; justify-content: space-between; gap: .5rem;
@@ -51,7 +53,7 @@
   .grn-new .grn-panel { flex: 0 0 100%; padding: .5rem 0 0 2rem; }
   #grnAnswerNo:checked ~ .grn-new li:not(.grn-show) .grn-in-full { display: inline; }
   #grnAnswerNo:checked ~ .grn-new li:not(.grn-show) .grn-qty { display: none; }
-  #grnAnswerYes:checked ~ .grn-when-yes { display: block; }
+  #grnAnswerYes:checked ~ .grn-when-yes, #grnAnswerNone:checked ~ .grn-when-none { display: block; }
   #grnAnswerYes:checked ~ .grn-new .grn-tick, .grn-new .grn-show .grn-tick { display: inline-block; }
   #grnAnswerYes:checked ~ .grn-new .grn-row, .grn-new .grn-show .grn-row { pointer-events: auto; min-height: 28px; cursor: pointer; }
   #grnAnswerYes:checked ~ .grn-new .grn-tick:checked ~ .grn-panel, .grn-new .grn-show .grn-panel { display: block; }
@@ -985,6 +987,7 @@ document.addEventListener('DOMContentLoaded', function () {
          decides from the answer, the ticks and the figures (views._apply_receipt_answer). */
       var ask = form.querySelector('[data-grn-ask]');
       var yes = form.querySelector('#grnAnswerYes'), no = form.querySelector('#grnAnswerNo');
+      var none = form.querySelector('#grnAnswerNone');   /* BOS-B3b: later receipts only */
       if (ask && yes && no) {
         var rows = ask.querySelectorAll('[data-grn-new-line]');
         var submit = form.querySelector('.grn-submit');
@@ -1007,6 +1010,8 @@ document.addEventListener('DOMContentLoaded', function () {
               (rows.length === 1 ? '' : 's') + ' as received in full';
           } else if (yes.checked) {
             submit.textContent = 'Record receipt';
+          } else if (none && none.checked) {
+            submit.textContent = 'Save changes to recorded items';
           }
         };
         /* With one line there is nothing to pick from, so Yes opens it. */

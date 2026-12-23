@@ -15,6 +15,7 @@ from decimal import Decimal
 from django.urls import reverse
 
 from . import grn_damage
+from .goods_receipts import NOTHING_TO_RECORD, RECEIPT_PHOTO_REQUIRED
 from .grn_damage import RECEIPTS_CHANGED
 from .models import (
     DCLineDamagePhoto, DCLineItem, DeliveryChallan, GoodsReceipt, GoodsReceiptLine, Issue,
@@ -448,3 +449,106 @@ class PageTests(QuestionBase):
 
     def test_no_template_comment_leaks(self):
         self.assertNotIn('BOS-B3 —', self.html())
+
+
+class NoneCameTests(QuestionBase):
+    """BOS-B3b — "None of the remaining items came", on a later receipt only."""
+
+    LONG_NO = 'No, all remaining items came in good condition'
+    THIRD = 'None of the remaining items came'
+    NOT_OFFERED = ('"None of the remaining items came" can be chosen only when some items are '
+                   'already recorded and others are still to come.')
+
+    def first_receipt(self):
+        """6 of 10 panels recorded; the inverters and the cable still to come."""
+        self.send('yes', self.typed(self.panels, '6'), self.typed(self.inverter, away=True),
+                  self.typed(self.cable, away=True))
+        self.assertEqual(self.figures(), {self.panels.pk: (Decimal('6'), 0),
+                                          self.inverter.pk: (None, 0), self.cable.pk: (None, 0)})
+
+    def rows(self):
+        return list(DCLineItem.objects.filter(challan=self.dc).order_by('pk').values())
+
+    def assert_not_saved(self, response, *messages):
+        self.assertEqual(self.messages_of(response)[-len(messages):], list(messages))
+        self.assertEqual(GoodsReceipt.objects.count(), 1)
+
+    def test_only_the_recorded_change_is_saved(self):
+        self.first_receipt()
+        others = [r for r in self.rows() if r['id'] != self.panels.pk]
+        self.send('none', self.typed(self.panels, '10', tick=False))
+        self.assertEqual(self.figures()[self.panels.pk], (Decimal('10'), 0))
+        self.assertEqual([r for r in self.rows() if r['id'] != self.panels.pk], others)
+        self.assertEqual([x.dc_line_id for x in GoodsReceipt.objects.last().lines.all()],
+                         [self.panels.pk])
+        self.assertEqual(self.status(), DeliveryChallan.PARTIALLY_RECEIVED)
+
+    def test_nothing_changed_is_nothing_to_record(self):
+        self.first_receipt()
+        before = self.rows()
+        self.assert_not_saved(self.send('none', photo=False), NOTHING_TO_RECORD)
+        self.assertEqual(self.rows(), before)
+
+    def test_a_raise_still_needs_a_photo_and_damage_its_own(self):
+        self.first_receipt()
+        before = self.rows()
+        response = self.send('none', self.typed(self.panels, '10', tick=False), photo=False)
+        self.assert_not_saved(response, RECEIPT_PHOTO_REQUIRED, CLOSING)
+        response = self.send('none', self.typed(self.panels, '10', '1', tick=False),
+                             damage_description='One panel cracked across the glass')
+        self.assert_not_saved(response, 'Solar Modules — Panel 540Wp: 1 damaged — attach at '
+                                        'least one photo of the damage.', CLOSING)
+        self.assertEqual(self.rows(), before)
+
+    def test_a_figure_or_a_tick_on_a_remaining_line_is_refused(self):
+        self.first_receipt()
+        before = self.rows()
+        refusal = ('4Sqmm*Cu (OPX-101): something is entered or ticked for it, but you '
+                   'answered that none of the remaining items came. Answer Yes, or clear it.')
+        for typed in ({'received': '3'}, {'received': '0'}, {'received': '12.50'},
+                      {'damaged': '0'}, {'note': 'on Monday'}, {'tick': True}, {'away': True}):
+            with self.subTest(typed=typed):
+                response = self.send('none', self.typed(self.panels, '10', tick=False),
+                                     self.typed(self.cable, **{'tick': False, **typed}))
+                self.assert_not_saved(response, refusal, CLOSING)
+                self.assertEqual(self.rows(), before)
+
+    def test_the_answer_is_refused_where_it_is_not_offered(self):
+        self.assert_refused(self.send('none'), self.NOT_OFFERED)      # a first receipt
+        self.send('yes', self.typed(self.panels, '6'))                # every line recorded
+        before = self.rows()
+        self.assert_not_saved(self.send('none', self.typed(self.panels, '10', tick=False)),
+                              self.NOT_OFFERED, CLOSING)
+        self.assertEqual(self.rows(), before)
+
+    def test_the_page_offers_it_on_a_later_receipt_only(self):
+        page = self.html()
+        self.assertNotIn('value="none"', page)
+        self.assertNotIn(self.LONG_NO, page)
+        self.assertNotIn(self.THIRD + '</label>', page)
+        self.first_receipt()
+        page = self.html()
+        self.assertEqual(page.count('name="receipt_problem"'), 3)
+        self.assertNotIn(' checked', self.tag(page, 'receipt_problem" value="none'))
+        self.assertIn(f'for="grnAnswerNo">{self.LONG_NO}</label>', page)
+        self.assertIn(f'for="grnAnswerNone">{self.THIRD}</label>', page)
+        self.assertIn("submit.textContent = 'Save changes to recorded items';", page)
+        self.send('no')                                               # nothing left to ask
+        page = self.html()
+        self.assertNotIn('name="receipt_problem"', page)
+        self.assertNotIn(self.LONG_NO, page)
+
+    def test_an_old_page_is_refused_first(self):
+        self.first_receipt()
+        page = self.page_fields()
+        DCLineItem.objects.filter(pk=self.inverter.pk).update(received_quantity=Decimal('1'))
+        response = self.send('none', self.typed(self.panels, '10', tick=False), page=page)
+        self.assertIn(RECEIPTS_CHANGED, self.messages_of(response))
+        self.assertEqual(self.figures()[self.panels.pk], (Decimal('6'), 0))
+
+    def test_a_refusal_keeps_the_answer_and_the_figure(self):
+        self.first_receipt()
+        self.send('none', self.typed(self.panels, '10', tick=False), photo=False)
+        page = self.html(login=False)
+        self.assertIn(' checked', self.tag(page, 'receipt_problem" value="none'))
+        self.assertIn('value="10"', self.tag(page, f'received_qty_{self.panels.pk}'))

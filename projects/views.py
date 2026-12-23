@@ -439,8 +439,8 @@ from .delivery_storage import (
 from .grn_damage import (
     ChallanChangedMeanwhile, DamageIssueClosed, GRN_CHANGED_MEANWHILE, GRN_DRAFT_CONFIRM,
     GRN_DRAFT_OVERRIDE, GRN_RECEIPT_FIELDS, NOT_ARRIVED_FIELD, OPEN_DAMAGE_ISSUE_STATUSES,
-    PROBLEM_FIELD, RECEIPT_ANSWER_FIELD, RECEIPT_ANSWER_NO, RECEIPT_ANSWER_YES,
-    ReceiptsChanged,
+    PROBLEM_FIELD, RECEIPT_ANSWER_FIELD, RECEIPT_ANSWER_NO, RECEIPT_ANSWER_NONE,
+    RECEIPT_ANSWER_YES, ReceiptsChanged,
     check_page_figures, damage_message, discard_stored, lock_challan,
     notify_delivery_issue_raised, plan_damage, pop_grn_draft, recheck_damage_plan,
     photo_field, record_damage, reload_grn_lines, stash_grn_draft, upload_planned_photos,
@@ -19484,7 +19484,10 @@ def _apply_receipt_answer(request, line_items, grn_lines):
     can post any mix:
       No    every unrecorded line is received in full, none damaged;
       Yes   so is every line NOT ticked. A ticked line keeps its typed figures, or stays
-            unrecorded when marked "Not arrived yet".
+            unrecorded when marked "Not arrived yet";
+      None  (BOS-B3b) every unrecorded line stays unrecorded; only the recorded lines'
+            changes are saved. Offered, and accepted, only when the page carried both a
+            recorded and an unrecorded line: on a first receipt it would mean nothing.
     A line whose figures disagree with its tick is refused and named, never guessed at.
 
     Asked only of lines this page carried (their received box is in the POST, blank or
@@ -19497,10 +19500,15 @@ def _apply_receipt_answer(request, line_items, grn_lines):
     post = request.POST
     unrecorded = [item for item in line_items
                   if item.received_quantity is None and f'received_qty_{item.pk}' in post]
+    answer = post.get(RECEIPT_ANSWER_FIELD)
+    if answer == RECEIPT_ANSWER_NONE and not (unrecorded and any(
+            item.received_quantity is not None and f'received_qty_{item.pk}' in post
+            for item in line_items)):
+        return grn_lines, ['"None of the remaining items came" can be chosen only when some '
+                           'items are already recorded and others are still to come.']
     if not unrecorded:
         return grn_lines, []
-    answer = post.get(RECEIPT_ANSWER_FIELD)
-    if answer not in (RECEIPT_ANSWER_NO, RECEIPT_ANSWER_YES):
+    if answer not in (RECEIPT_ANSWER_NO, RECEIPT_ANSWER_YES, RECEIPT_ANSWER_NONE):
         return grn_lines, ['Answer the question first: is anything damaged, short or '
                            'missing?']
 
@@ -19517,6 +19525,13 @@ def _apply_receipt_answer(request, line_items, grn_lines):
         notes = post.get(f'grn_notes_{item.pk}', '').strip()
         ticked = PROBLEM_FIELD.format(item.pk) in post
         not_arrived = NOT_ARRIVED_FIELD.format(item.pk) in post
+        if answer == RECEIPT_ANSWER_NONE:
+            # Any entry contradicts the answer, 0 included: 0 is a record, "never came".
+            if received or damaged or notes or ticked or not_arrived:
+                errors.append(f'{label}: something is entered or ticked for it, but you '
+                              f'answered that none of the remaining items came. Answer Yes, '
+                              f'or clear it.')
+            continue
         if received and item.pk not in read:
             continue   # Not a usable number: _read_grn_lines has already refused it.
         if item.pk in read:
