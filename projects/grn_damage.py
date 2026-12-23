@@ -116,7 +116,7 @@ SEEN_LINE_FIELD = 'seen_line_{}'
 RECEIPT_ANSWER_FIELD = 'receipt_problem'
 RECEIPT_ANSWER_NO = 'no'
 RECEIPT_ANSWER_YES = 'yes'
-RECEIPT_ANSWER_NONE = 'none'   # BOS-B3b: none of the remaining items came; later receipts only
+RECEIPT_ANSWER_NONE = 'none'   # BOS-B3b: "None came", on later receipts only
 PROBLEM_FIELD = 'problem_{}'
 NOT_ARRIVED_FIELD = 'not_arrived_{}'
 

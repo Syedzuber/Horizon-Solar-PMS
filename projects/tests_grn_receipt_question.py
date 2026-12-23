@@ -452,12 +452,14 @@ class PageTests(QuestionBase):
 
 
 class NoneCameTests(QuestionBase):
-    """BOS-B3b — "None of the remaining items came", on a later receipt only."""
+    """BOS-B3b — a third answer, on a later receipt only; BOS-B3c — that receipt's words."""
 
-    LONG_NO = 'No, all remaining items came in good condition'
-    THIRD = 'None of the remaining items came'
-    NOT_OFFERED = ('"None of the remaining items came" can be chosen only when some items are '
-                   'already recorded and others are still to come.')
+    LATER_ASK = 'What about the remaining items?'
+    ALL = 'All came in good condition'
+    SOME = 'Some came, or something is wrong'
+    NONE = 'None came'
+    NOT_OFFERED = ('"None came" can be chosen only when some items are already recorded and '
+                   'others are still to come.')
 
     def first_receipt(self):
         """6 of 10 panels recorded; the inverters and the cable still to come."""
@@ -504,7 +506,8 @@ class NoneCameTests(QuestionBase):
         self.first_receipt()
         before = self.rows()
         refusal = ('4Sqmm*Cu (OPX-101): something is entered or ticked for it, but you '
-                   'answered that none of the remaining items came. Answer Yes, or clear it.')
+                   'answered "None came". Answer "Some came, or something is wrong", or clear '
+                   'it.')
         for typed in ({'received': '3'}, {'received': '0'}, {'received': '12.50'},
                       {'damaged': '0'}, {'note': 'on Monday'}, {'tick': True}, {'away': True}):
             with self.subTest(typed=typed):
@@ -524,19 +527,42 @@ class NoneCameTests(QuestionBase):
     def test_the_page_offers_it_on_a_later_receipt_only(self):
         page = self.html()
         self.assertNotIn('value="none"', page)
-        self.assertNotIn(self.LONG_NO, page)
-        self.assertNotIn(self.THIRD + '</label>', page)
+        self.assertIn('id="grnAsk">' + ASK, page)
+        self.assertIn('for="grnAnswerNo">No</label>', page)
+        self.assertIn('for="grnAnswerYes">Yes</label>', page)
+        for text in (self.LATER_ASK + '</p>', self.ALL, self.SOME, self.NONE + '</label>'):
+            self.assertNotIn(text, page)
         self.first_receipt()
         page = self.html()
         self.assertEqual(page.count('name="receipt_problem"'), 3)
         self.assertNotIn(' checked', self.tag(page, 'receipt_problem" value="none'))
-        self.assertIn(f'for="grnAnswerNo">{self.LONG_NO}</label>', page)
-        self.assertIn(f'for="grnAnswerNone">{self.THIRD}</label>', page)
+        self.assertIn(f'id="grnAsk">{self.LATER_ASK}</p>', page)
+        self.assertNotIn(ASK, page)
+        labels = re.findall(r'for="grnAnswer\w+">([^<]+)</label>', page)
+        self.assertEqual(labels, [self.ALL, self.SOME, self.NONE])
+        self.assertIn(f'Choose “{self.SOME}”, tick the', page)
+        self.assertIn('Tick each item that did not come or has a problem.', page)
         self.assertIn("submit.textContent = 'Save changes to recorded items';", page)
         self.send('no')                                               # nothing left to ask
         page = self.html()
         self.assertNotIn('name="receipt_problem"', page)
-        self.assertNotIn(self.LONG_NO, page)
+        self.assertNotIn(self.LATER_ASK, page)
+
+    def test_a_later_receipts_refusals_quote_its_own_words(self):
+        self.first_receipt()
+        entered = self.typed(self.cable, '3', tick=False)
+        for answer, lines, refusal in (
+                (None, (), 'Answer the question first: what about the remaining items?'),
+                ('yes', (), f'You answered "{self.SOME}". Tick each item that is damaged, '
+                            f'short or missing, or answer "{self.ALL}".'),
+                ('no', (self.typed(self.cable),),
+                 f'4Sqmm*Cu (OPX-101): it is ticked as a problem, but you answered '
+                 f'"{self.ALL}". Answer "{self.SOME}", or untick it.'),
+                ('no', (entered,),
+                 f'4Sqmm*Cu (OPX-101): something is entered for it, but it is not ticked as a '
+                 f'problem. Answer "{self.SOME}" and tick it, or clear what is entered.')):
+            with self.subTest(refusal=refusal):
+                self.assert_not_saved(self.send(answer, *lines), refusal, CLOSING)
 
     def test_an_old_page_is_refused_first(self):
         self.first_receipt()

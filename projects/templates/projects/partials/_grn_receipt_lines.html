@@ -13,8 +13,9 @@ ifchanged prints a heading on the first line that needs it: received_quantity is
 every line inside its `if`, so it "changes" once. With no such line there is no heading and,
 for the second list, no question (Q1).
 
-BOS-B3b: a later receipt, with some lines recorded and some not, has a third answer and a
-longer "No". The groups below say which it is: the question is drawn only when some line is
+BOS-B3b/B3c: a later receipt, with some lines recorded and some not, asks "What about the
+remaining items?" and has a third answer. The posted values are the same; the server's
+refusals quote these words (views._apply_receipt_answer), so change both together. The groups below say which it is: the question is drawn only when some line is
 None, so a second group can only be a recorded line.
 {% endcomment %}
 {% regroup line_items by received_quantity as received_groups %}
@@ -39,16 +40,16 @@ None, so a second group can only be a recorded line.
 
 <div class="mb-3" data-grn-ask>
   {% for item in line_items %}{% if item.received_quantity is None %}{% ifchanged item.received_quantity %}
-  <p class="fw-semibold mb-1 mt-3" id="grnAsk">Is anything damaged, short or missing?</p>
+  <p class="fw-semibold mb-1 mt-3" id="grnAsk">{% if received_groups|length > 1 %}What about the remaining items?{% else %}Is anything damaged, short or missing?{% endif %}</p>
   <p class="small text-muted mb-2">About the items not recorded yet, listed below.</p>
   <input type="radio" class="btn-check" name="receipt_problem" value="no" id="grnAnswerNo" required aria-describedby="grnAsk"{% if grn_draft.answer == 'no' %} checked{% endif %}>
   <input type="radio" class="btn-check" name="receipt_problem" value="yes" id="grnAnswerYes" required aria-describedby="grnAsk"{% if grn_draft.answer == 'yes' %} checked{% endif %}>
   {% if received_groups|length > 1 %}
   <input type="radio" class="btn-check" name="receipt_problem" value="none" id="grnAnswerNone" required aria-describedby="grnAsk"{% if grn_draft.answer == 'none' %} checked{% endif %}>
   <div class="d-flex flex-column flex-lg-row gap-2 mb-2 grn-answer">
-    <label class="btn btn-outline-success flex-fill" for="grnAnswerNo">No, all remaining items came in good condition</label>
-    <label class="btn btn-outline-danger flex-fill" for="grnAnswerYes">Yes</label>
-    <label class="btn btn-outline-secondary flex-fill" for="grnAnswerNone">None of the remaining items came</label>
+    <label class="btn btn-outline-success flex-fill" for="grnAnswerNo">All came in good condition</label>
+    <label class="btn btn-outline-danger flex-fill" for="grnAnswerYes">Some came, or something is wrong</label>
+    <label class="btn btn-outline-secondary flex-fill" for="grnAnswerNone">None came</label>
   </div>
   <p class="small mb-2 grn-when-none">The items below stay open until they come. Only your changes to the recorded items above are saved.</p>
   {% else %}
@@ -57,8 +58,8 @@ None, so a second group can only be a recorded line.
     <label class="btn btn-outline-danger flex-fill" for="grnAnswerYes">Yes</label>
   </div>
   {% endif %}
-  <p class="small mb-2 grn-when-yes">Tick each item with a problem. Every other item is recorded as received in full, in good condition.</p>
-  <p class="small text-muted mb-2">More came than the challan lists? Choose Yes, tick the item and type the total received.</p>
+  <p class="small mb-2 grn-when-yes">{% if received_groups|length > 1 %}Tick each item that did not come or has a problem.{% else %}Tick each item with a problem.{% endif %} Every other item is recorded as received in full, in good condition.</p>
+  <p class="small text-muted mb-2">More came than the challan lists? Choose {% if received_groups|length > 1 %}“Some came, or something is wrong”{% else %}Yes{% endif %}, tick the item and type the total received.</p>
   {% endifchanged %}{% endif %}{% endfor %}
   <ul class="list-unstyled mb-0 grn-new">
     {% for item in line_items %}{% if item.received_quantity is None %}

@@ -19501,22 +19501,29 @@ def _apply_receipt_answer(request, line_items, grn_lines):
     unrecorded = [item for item in line_items
                   if item.received_quantity is None and f'received_qty_{item.pk}' in post]
     answer = post.get(RECEIPT_ANSWER_FIELD)
-    if answer == RECEIPT_ANSWER_NONE and not (unrecorded and any(
-            item.received_quantity is not None and f'received_qty_{item.pk}' in post
-            for item in line_items)):
-        return grn_lines, ['"None of the remaining items came" can be chosen only when some '
-                           'items are already recorded and others are still to come.']
+    # BOS-B3c: a later receipt (some lines recorded, some not) words its question and
+    # answers differently, so a refusal quotes the words that page showed. The same words
+    # are in partials/_grn_receipt_lines.html.
+    later = bool(unrecorded) and any(
+        item.received_quantity is not None and f'received_qty_{item.pk}' in post
+        for item in line_items)
+    said_no, said_yes, question = (
+        ('"All came in good condition"', '"Some came, or something is wrong"',
+         'what about the remaining items?') if later else
+        ('No', 'Yes', 'is anything damaged, short or missing?'))
+    if answer == RECEIPT_ANSWER_NONE and not later:
+        return grn_lines, ['"None came" can be chosen only when some items are already '
+                           'recorded and others are still to come.']
     if not unrecorded:
         return grn_lines, []
     if answer not in (RECEIPT_ANSWER_NO, RECEIPT_ANSWER_YES, RECEIPT_ANSWER_NONE):
-        return grn_lines, ['Answer the question first: is anything damaged, short or '
-                           'missing?']
+        return grn_lines, [f'Answer the question first: {question}']
 
     errors = []
     if (answer == RECEIPT_ANSWER_YES
             and not any(PROBLEM_FIELD.format(item.pk) in post for item in unrecorded)):
-        errors.append('You answered Yes. Tick each item that is damaged, short or missing, '
-                      'or answer No.')
+        errors.append(f'You answered {said_yes}. Tick each item that is damaged, short or '
+                      f'missing, or answer {said_no}.')
     read = {line[0].pk: line for line in grn_lines}
     for item in unrecorded:
         label = _grn_item_label(item)
@@ -19529,8 +19536,7 @@ def _apply_receipt_answer(request, line_items, grn_lines):
             # Any entry contradicts the answer, 0 included: 0 is a record, "never came".
             if received or damaged or notes or ticked or not_arrived:
                 errors.append(f'{label}: something is entered or ticked for it, but you '
-                              f'answered that none of the remaining items came. Answer Yes, '
-                              f'or clear it.')
+                              f'answered "None came". Answer {said_yes}, or clear it.')
             continue
         if received and item.pk not in read:
             continue   # Not a usable number: _read_grn_lines has already refused it.
@@ -19542,8 +19548,8 @@ def _apply_receipt_answer(request, line_items, grn_lines):
             in_full = not notes and damaged in ('', '0')   # blank boxes, as rendered
 
         if ticked and answer == RECEIPT_ANSWER_NO:
-            errors.append(f'{label}: it is ticked as a problem, but you answered No. Answer '
-                          f'Yes, or untick it.')
+            errors.append(f'{label}: it is ticked as a problem, but you answered {said_no}. '
+                          f'Answer {said_yes}, or untick it.')
         elif ticked and not_arrived:
             if received or damaged or notes:
                 errors.append(f'{label}: "Not arrived yet" is ticked, but a figure or note '
@@ -19559,7 +19565,8 @@ def _apply_receipt_answer(request, line_items, grn_lines):
                               f'in good condition. Say what is wrong, or untick it.')
         elif not_arrived or not in_full:
             errors.append(f'{label}: something is entered for it, but it is not ticked as a '
-                          f'problem. Answer Yes and tick it, or clear what is entered.')
+                          f'problem. Answer {said_yes} and tick it, or clear what is '
+                          f'entered.')
         else:
             read[item.pk] = (item, item.ordered_quantity, 0, DCLineItem.GOOD, '')
     return [read[item.pk] for item in line_items if item.pk in read], errors
