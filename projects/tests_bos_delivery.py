@@ -34,8 +34,8 @@ from .bos_delivery import (
     undo_bos_delivery,
 )
 from .models import (
-    ActivityLog, AppendOnlyViolation, BOSDeliveryConfirmation, DCLineItem, DeliveryChallan,
-    Project, StatusTransition, Task, first_component_received, get_material_status,
+    ActivityLog, AppendOnlyViolation, BOQItemMaster, BOSDeliveryConfirmation, DCLineItem,
+    DeliveryChallan, Project, StatusTransition, Task, first_component_received, get_material_status,
     recalculate_dc_status,
 )
 from .tests_capex_template import _activate, _profile, _project, _seed_capex, _seed_opex
@@ -75,6 +75,12 @@ class BosHelpers:
                                       ordered_quantity=Decimal(ordered))
         recalculate_dc_status(dc)
         return dc
+
+    def lugs(self):
+        """A BOS catalogue item: since BOS-B2a the create form names one."""
+        return BOQItemMaster.objects.create(
+            code='T-LUG', description='Lugs', unit='Nos', category='Ring Type Lug',
+            project_type='OPEX')
 
     def client_for(self, profile):
         client = Client(SERVER_NAME='localhost')
@@ -182,9 +188,8 @@ class RuleTests(BosBase):
         # Raised through the real create view, one of the derivation's callers.
         response = self.client_for(self.scm).post(
             reverse('create_delivery_challan', args=[self.site.project_id]),
-            {'dc_number': 'DC-2', 'dc_date': '2026-12-20', 'line_item_category_0': 'BOS',
-             'line_item_description_0': 'Lugs', 'line_item_qty_0': '1',
-             'line_item_unit_0': 'Nos'})
+            {'dc_number': 'DC-2', 'dc_date': '2026-12-20',
+             'line_item_item_0': str(self.lugs().pk), 'line_item_qty_0': '1'})
         self.assertEqual(response.status_code, 302)
         self.assert_state(Task.IN_PROGRESS)
         self.receive(DeliveryChallan.objects.get(dc_number='DC-2'))
@@ -494,9 +499,8 @@ class InsideATransactionTests(BosHelpers, TransactionTestCase):
                 mock.patch('projects.design_views.lock_bos_task', spy):
             locks(lambda: client.post(
                 reverse('create_delivery_challan', args=[self.site.project_id]),
-                {'dc_number': 'DC-T', 'dc_date': '2026-12-20', 'line_item_category_0': 'BOS',
-                 'line_item_description_0': 'Lugs', 'line_item_qty_0': '1',
-                 'line_item_unit_0': 'Nos'}))
+                {'dc_number': 'DC-T', 'dc_date': '2026-12-20',
+                 'line_item_item_0': str(self.lugs().pk), 'line_item_qty_0': '1'}))
             dc = DeliveryChallan.objects.get(dc_number='DC-T')
             line = dc.line_items.get()
             locks(lambda: client.post(

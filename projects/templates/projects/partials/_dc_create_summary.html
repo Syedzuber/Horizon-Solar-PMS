@@ -1,0 +1,174 @@
+{% comment %}
+BOS-B2a — the numbered list of everything on the challan, above Save, and the script of the
+RESCO/CAPEX form. The numbers are the ones a refusal uses ("Line 3"): the script counts the
+rows in field-number order, as dc_create_lines._item_rows() does.
+{% endcomment %}
+  <div class="card shadow-sm mb-4" id="dclSummary">
+    <div class="card-header fw-semibold">On this challan</div>
+    <div class="card-body py-2">
+      <div class="text-muted small" id="dclNone"{% if bos_form.summary %} hidden{% endif %}>Nothing yet.</div>
+      <ol class="mb-0" id="dclLines">
+        {% for line in bos_form.summary %}<li value="{{ line.number }}">{{ line.name }} · {{ line.qty }}</li>
+        {% endfor %}
+      </ol>
+    </div>
+  </div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var form = document.getElementById('dcForm');
+  var bos = document.getElementById('dclBos');
+  var search = document.getElementById('dclSearch');
+  var bosRows = Array.prototype.slice.call(bos.querySelectorAll('.dcl-bos'));
+  // What the search looks through: each row's name, code and category, as shown.
+  var searchText = bosRows.map(function (row) {
+    return row.querySelector('.dcl-name').textContent.toLowerCase();
+  });
+  var openBefore = null;   // which categories were open when the search began
+
+  function all(root, selector) { return Array.prototype.slice.call(root.querySelectorAll(selector)); }
+  function value(row, selector) { var box = row.querySelector(selector); return box ? box.value.trim() : ''; }
+
+  // A row's place in the challan. BOS rows are drawn grouped, so their place is carried
+  // separately from where they stand on the page.
+  function seq(row) {
+    return Number(row.dataset.seq || row.querySelector('.dcl-q').name.split('_').pop());
+  }
+
+  // The rows the server will read as lines, in its order.
+  function lines() {
+    var rows = [];
+    all(form, '.dcl-section:not([hidden])').forEach(function (section) {
+      all(section, '.dcl-rows > .dcl-plain').forEach(function (row) { rows.push(row); });
+      all(section, '.dcl-bos').forEach(function (row) {
+        if (row.querySelector('.dcl-tick').checked) rows.push(row);
+      });
+      all(section, '.dcl-rows > .dcl-typed').forEach(function (row) {
+        if (value(row, '.dcl-text') || value(row, '.dcl-q') || value(row, '.dcl-unit')) rows.push(row);
+      });
+    });
+    return rows.sort(function (a, b) { return seq(a) - seq(b); });
+  }
+
+  function hint(row) {
+    var typed = value(row, '.dcl-q'), left = row.dataset.left, text = '';
+    if (typed.indexOf(',') > -1) {
+      text = 'Type it without commas.';
+    } else if (left !== undefined && /^\d*\.?\d+$|^\d+\.$/.test(typed)) {
+      // In hundredths, because 0.3 - 0.1 is not 0.2 in the browser's arithmetic.
+      var more = Math.round(Number(typed) * 100) - Math.round(Number(left) * 100);
+      if (more > 0) text = (more / 100) + ' more than still needed';
+    }
+    return text;
+  }
+
+  function refresh() {
+    var list = document.getElementById('dclLines'), found = lines();
+    list.textContent = '';
+    all(form, '.dcl-no, .dcl-hint').forEach(function (cell) { cell.textContent = ''; });
+    found.forEach(function (row, index) {
+      var label = row.querySelector('.dcl-label'), unit = row.querySelector('.dcl-unit');
+      // The code first: four lug sizes have the same name as a Ring and as a Pin type.
+      var name = label ? (row.dataset.code + ' ' + label.textContent).trim() : value(row, '.dcl-text');
+      var rating = value(row, '.dcl-rating'), typed = value(row, '.dcl-q');
+      var unitText = unit.value === undefined ? unit.textContent : unit.value;
+      var item = document.createElement('li'), more = hint(row);
+      item.textContent = (name || 'no name yet') + (rating ? ' ' + rating : '') + ' · ' +
+        (typed ? (typed + ' ' + unitText).trim() : 'no quantity yet') + (more ? ' (' + more + ')' : '');
+      list.appendChild(item);
+      row.querySelector('.dcl-no').textContent = 'Line ' + (index + 1);
+      row.querySelector('.dcl-hint').textContent = more;
+    });
+    document.getElementById('dclNone').hidden = found.length > 0;
+    all(form, '.dcl-section, #dclTyped').forEach(function (section) {
+      var rows = all(section, '.dcl-rows > .dcl-row');
+      rows.forEach(function (row) { row.querySelector('.dcl-remove').hidden = rows.length < 2; });
+    });
+  }
+
+  // Hidden sections stay in the form, so their boxes must not be `required`: the browser
+  // would block Save on a box nobody can see.
+  function showSections() {
+    all(form, '#dclMaterials input').forEach(function (box) {
+      var section = form.querySelector('.dcl-section[data-material="' + box.value + '"]');
+      section.hidden = !box.checked;
+      all(section, '.dcl-plain .dcl-text, .dcl-plain .dcl-q').forEach(function (field) {
+        field.required = box.checked;
+      });
+    });
+    refresh();
+  }
+
+  function setTicked(row, on) {
+    var fields = row.querySelector('.dcl-fields');
+    fields.hidden = !on;
+    all(fields, 'input').forEach(function (field) { field.disabled = !on; });
+    row.classList.toggle('dcl-on', on);
+  }
+
+  function filter() {
+    var words = search.value.toLowerCase().split(/\s+/).filter(Boolean), shown = 0;
+    var categories = all(bos, '.dcl-cat');
+    if (words.length && !openBefore) openBefore = categories.map(function (c) { return c.open; });
+    bosRows.forEach(function (row, index) {
+      row.hidden = !words.every(function (word) { return searchText[index].indexOf(word) > -1; });
+      if (!row.hidden) shown++;
+    });
+    all(bos, '.dcl-group, .dcl-cat').forEach(function (group) {
+      group.hidden = !group.querySelector('.dcl-bos:not([hidden])');
+    });
+    categories.forEach(function (category, index) {
+      if (words.length) category.open = !category.hidden;
+      // Back as they were, but never closed over a row ticked during the search.
+      else if (openBefore) category.open = openBefore[index] || !!category.querySelector('.dcl-tick:checked');
+    });
+    if (!words.length) openBefore = null;
+    document.getElementById('dclFound').textContent =
+      words.length ? shown + (shown === 1 ? ' item' : ' items') + ' found' : '';
+  }
+
+  form.addEventListener('change', function (event) {
+    if (event.target.name === 'materials') { showSections(); return; }
+    if (event.target.classList.contains('dcl-tick')) {
+      var row = event.target.closest('.dcl-bos');
+      setTicked(row, event.target.checked);
+      refresh();
+      if (event.target.checked) {
+        var box = row.querySelector('.dcl-rating') || row.querySelector('.dcl-q');
+        box.focus();
+        box.select();
+      }
+      return;
+    }
+    refresh();
+  });
+  form.addEventListener('input', function (event) {
+    if (event.target === search) filter(); else refresh();
+  });
+  // Enter in the search box looks things up; it must not save the challan.
+  search.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') event.preventDefault();
+  });
+  form.addEventListener('click', function (event) {
+    if (event.target.classList.contains('dcl-add')) {
+      var holder = event.target.closest('#dclTyped') || event.target.closest('.dcl-section');
+      var number = Number(holder.dataset.next);
+      holder.dataset.next = number + 1;
+      holder.querySelector('.dcl-rows').insertAdjacentHTML(
+        'beforeend', holder.querySelector('template').innerHTML.replace(/__N__/g, number));
+      showSections();
+      holder.querySelector('.dcl-rows').lastElementChild.querySelector('.dcl-text').focus();
+    } else if (event.target.classList.contains('dcl-remove')) {
+      event.target.closest('.dcl-row').remove();
+      refresh();
+    }
+  });
+
+  // A reload or Back can restore ticks the server did not draw: follow the boxes.
+  function sync() {
+    bosRows.forEach(function (row) { setTicked(row, row.querySelector('.dcl-tick').checked); });
+    showSections();
+  }
+  window.addEventListener('pageshow', sync);
+  sync();
+});
+</script>

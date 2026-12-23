@@ -1334,12 +1334,20 @@ class Command(BaseCommand):
 
         vendor = m.Vendor.objects.get(name='WALK Modules & Structure Supplies')
         warehouse = m.StockLocation.objects.get(code='WALK-WH-DEL')
+
+        def bos_item(category):
+            # BOS-B2a: a RESCO challan names each BOS item from the catalogue, so these
+            # lines carry an item id where the others carry free text.
+            return (m.BOQItemMaster.objects
+                    .filter(project_type='OPEX', is_active=True, category=category)
+                    .order_by('sort_order', 'code').first())
+
         plan = [
             ('WALK-DC-0001', [('Solar Modules', 'Module 550Wp', 40, 'Nos')]),
             ('WALK-DC-0002', [('Structure', 'MMS set', 12, 'Set'),
-                              ('BOS', 'DC cable 4 sqmm', 500, 'Mtr')]),
+                              ('BOS', bos_item('DC Cable'), 500, '')]),
             ('WALK-DC-0003', [('Inverter', 'String inverter 50 kW', 2, 'Nos')]),
-            ('WALK-DC-0004', [('BOS', 'ACDB panel', 1, 'Nos')]),
+            ('WALK-DC-0004', [('BOS', bos_item('ACDB'), 1, '')]),
             ('WALK-DC-0005', [('Solar Modules', 'Module 550Wp (lot 2)', 20, 'Nos')]),
         ]
         dcs = {}
@@ -1351,6 +1359,10 @@ class Command(BaseCommand):
                         'notes': 'Walkthrough challan.',
                         'issued_from_warehouse': str(warehouse.pk) if index == 0 else ''}
                 for n, (cat, desc, qty, unit) in enumerate(lines):
+                    if cat == 'BOS':
+                        data.update({f'line_item_item_{n}': str(desc.pk),
+                                     f'line_item_qty_{n}': str(qty)})
+                        continue
                     data.update({f'line_item_category_{n}': cat,
                                  f'line_item_description_{n}': desc,
                                  f'line_item_qty_{n}': str(qty), f'line_item_unit_{n}': unit})

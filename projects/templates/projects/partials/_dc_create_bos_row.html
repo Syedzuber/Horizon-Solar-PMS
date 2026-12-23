@@ -1,0 +1,10 @@
+{% comment %}
+BOS-B2a: one item of the BOS list. Its fields are disabled until it is ticked. data-left is
+what is still to send, absent off the BOQ. Not indented, and nothing said twice, because the
+page draws about 210 of these.
+{% endcomment %}<div class="dcl-row dcl-bos" data-seq="{{ row.suffix }}" data-code="{{ row.code }}"{% if row.left is not None %} data-left="{{ row.left }}"{% endif %}>
+<label class="dcl-name"><input type="checkbox" class="form-check-input dcl-tick"{% if row.ticked %} checked{% endif %}><span><span class="dcl-label">{{ row.name }}</span><br><small class="text-muted">{{ row.code }} · {{ row.category }}{% if not row.note %} · {{ row.unit }}{% endif %}</small></span></label>
+{% if row.note %}<span class="dcl-note small text-muted">{{ row.note }}</span>
+{% endif %}<span class="dcl-no small fw-semibold"></span>
+<span class="dcl-fields dcl-qty input-group input-group-sm"{% if not row.ticked %} hidden{% endif %}><input type="hidden" name="line_item_item_{{ row.suffix }}" value="{{ row.item_id }}"{% if not row.ticked %} disabled{% endif %}>{% if row.accb %}<input type="hidden" name="line_item_accb_{{ row.suffix }}" value="{{ row.accb }}"{% if not row.ticked %} disabled{% endif %}>{% endif %}{% if row.needs_rating %}<input type="text" class="form-control dcl-rating" name="line_item_rating_{{ row.suffix }}" value="{{ row.rating }}" placeholder="Rating" aria-label="Rating of the ACCB"{% if not row.ticked %} disabled{% endif %}>{% endif %}<input type="text" inputmode="decimal" autocomplete="off" class="form-control dcl-q" name="line_item_qty_{{ row.suffix }}" value="{{ row.qty }}" aria-label="Quantity of {{ row.code }}"{% if not row.ticked %} disabled{% endif %}><span class="input-group-text dcl-unit">{{ row.unit }}</span></span>
+<span class="dcl-hint small text-danger"></span></div>

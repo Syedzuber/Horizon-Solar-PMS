@@ -3166,6 +3166,20 @@ class DCLineItem(models.Model):
     item_description = models.CharField(max_length=255)
     ordered_quantity = models.DecimalField(max_digits=10, decimal_places=2)
     unit             = models.CharField(max_length=20, default='Nos')
+
+    # BOS-B2a: which catalogue item this line is, copying VendorOrderLine. Set on a BOS line
+    # of a RESCO or CAPEX challan by the server, never from posted text; empty on every
+    # other line, on lines from before BOS-B2a, and on an item SCM typed because it is not
+    # in the list. Never a link to a BOQItem: the BOQ picker, clear and ACCB remove delete
+    # and recreate those rows in normal design work.
+    item_master = models.ForeignKey(
+        'BOQItemMaster', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='dc_lines',
+    )
+    # db_default as well as default: code from before the migration names neither column,
+    # so its INSERT must still succeed while a deploy or a rollback is under way.
+    item_code       = models.CharField(max_length=32, blank=True, default='', db_default='')  # Saved copy of item_master.code, so the line still names its item if the catalogue row goes
+    accb_config_key = models.CharField(max_length=512, null=True, blank=True)  # OPX-273 only: ACCBConfig.config_key, which keeps two ACCB configurations apart
     # received_quantity and condition filled by SE during GRN confirmation
     received_quantity = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True
@@ -3650,6 +3664,7 @@ class GoodsReceiptLine(models.Model):
     item_description = models.CharField(max_length=255)    # snapshot of the DC line at this moment
     unit             = models.CharField(max_length=20)     # snapshot
     ordered_quantity = models.DecimalField(max_digits=10, decimal_places=2)  # snapshot
+    item_code        = models.CharField(max_length=32, blank=True, default='', db_default='')  # snapshot; '' on a line that names no catalogue item. db_default: see DCLineItem.item_code
 
     class Meta:
         ordering = ['receipt', 'pk']

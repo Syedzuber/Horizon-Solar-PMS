@@ -466,8 +466,11 @@ from .dc_edit import (
 )
 # BOS-B0 — reading the create form's rows and choices, and showing a refused form again.
 from .dc_create_lines import (
-    create_form_values, header_text_errors, read_create_lines, read_vendor_and_warehouse,
+    create_form_values, header_text_errors, item_form_values, read_create_lines,
+    read_item_lines, read_vendor_and_warehouse,
 )
+# BOS-B2a — which sites name each BOS item, and the list they pick from.
+from .bos_items import BosList, names_bos_items
 # DC-K — the create form's ?key= guard. Its already_submitted() answers a VendorOrder
 # only, so create_delivery_challan builds the challan's own answer from these.
 from .submission_guard import ALREADY_SUBMITTED, fresh_form_url, keyed_redirect, url_key
@@ -18700,6 +18703,10 @@ def create_delivery_challan(request, project_id):
     challan, and every refusal re-renders the form from the POST. Chosen files and the
     no-prices tick are the exceptions: neither is kept.
 
+    BOS-B2a: on a RESCO or CAPEX site SCM picks the materials first and ticks each BOS item
+    from the catalogue; a BOS line there must name an item (read_item_lines). Residential
+    keeps the free-text rows.
+
     DC-B2: up to DC_DOCUMENTS_MAX_FILES vendor challan documents may be attached
     (optional). Site Engineers read them, so a chosen file refuses the whole create
     unless the no-prices confirmation is ticked, and every refusal — that one, a bad
@@ -18723,6 +18730,8 @@ def create_delivery_challan(request, project_id):
     # the same ordering StockLocation.Meta uses and the same short identifier that
     # appears on the paperwork.
     warehouses = StockLocation.objects.filter(is_active=True).order_by('code')
+    # None on Residential. Reads nothing until it is asked.
+    bos_list = BosList(project) if names_bos_items(project) else None
 
     # ONE SOURCE FOR THE FORM'S CONTEXT, because there are many render() calls below —
     # the GET plus one for each kind of refusal — and a field added to some of
@@ -18745,7 +18754,8 @@ def create_delivery_challan(request, project_id):
             'client_uuid':       key,
             # BOS-B0: a refused form comes back with everything typed. request.POST is
             # empty on the GET, which gives the blank form.
-            **create_form_values(request.POST),
+            **(create_form_values(request.POST) if bos_list is None
+               else item_form_values(request.POST, bos_list)),
         }
 
     def _challan_with_key():
@@ -18822,7 +18832,9 @@ def create_delivery_challan(request, project_id):
     # The length limits, and a vendor or warehouse that can no longer be chosen. Blank
     # is allowed for both: the warehouse is optional, and the browser asks for a vendor.
     vendor, warehouse, choice_errors = read_vendor_and_warehouse(request.POST)
-    line_items_data, line_errors = read_create_lines(request.POST)
+    line_items_data, line_errors = (
+        read_create_lines(request.POST) if bos_list is None
+        else read_item_lines(request.POST, bos_list))
     typed_errors = header_text_errors(dc_number, po_number) + choice_errors + line_errors
     if typed_errors:
         for error in typed_errors:
@@ -18945,9 +18957,12 @@ def _create_delivery_challan_rows(request, project, profile, vendor, warehouse, 
             reason_code=REASON_CREATED,
         )
         # Create line items after challan exists; recalculate_dc_status is NOT called
-        # here because all new items have no received_quantity → status stays Expected
-        for item_data in line_items_data:
-            DCLineItem.objects.create(challan=challan, **item_data)
+        # here because all new items have no received_quantity → status stays Expected.
+        # One INSERT however many lines, in form order, so their ids rise in that order as
+        # they did one by one. DCLineItem has no save() of its own and no signal, which is
+        # what bulk_create would skip (pinned in tests_dc_bos_items).
+        DCLineItem.objects.bulk_create(
+            [DCLineItem(challan=challan, **item_data) for item_data in line_items_data])
 
         # DC-B2: one row per stored document, in this block so a challan never commits
         # without the rows for objects already in storage. no_prices_confirmed is True

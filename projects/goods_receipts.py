@@ -315,7 +315,7 @@ def write_goods_receipt(challan, *, kind, recorded_by, receipt_date, entries,
             damaged_after=item.damaged_quantity,
             condition=item.condition or '', grn_notes=item.grn_notes or '',
             item_description=item.item_description, unit=item.unit,
-            ordered_quantity=item.ordered_quantity,
+            ordered_quantity=item.ordered_quantity, item_code=item.item_code,
         )
         for item, received_before, damaged_before in entries
     ])

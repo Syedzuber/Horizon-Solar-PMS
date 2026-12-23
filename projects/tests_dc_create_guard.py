@@ -235,7 +235,7 @@ class DcCreateGuardTests(TestCase):
         self.assertFalse(DeliveryChallanAttachment.objects.exists())
 
     def test_an_integrity_error_that_is_not_the_key_is_still_raised(self):
-        with mock.patch('projects.views.DCLineItem.objects.create',
+        with mock.patch('projects.views.DCLineItem.objects.bulk_create',
                         side_effect=IntegrityError('some other constraint')):
             with self.assertRaises(IntegrityError):
                 self.post(self.key)

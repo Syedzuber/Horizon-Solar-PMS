@@ -1,0 +1,14 @@
+{% comment %}BOS-B2a: one BOS item SCM names because the list does not have it. `suffix` as in _dc_create_plain_row.html.{% endcomment %}<div class="dcl-row dcl-typed">
+  <span class="dcl-no small fw-semibold"></span>
+  <span class="dcl-name"><input type="text" class="form-control dcl-text" name="line_item_typed_{{ suffix }}" value="{{ row.typed|default:'' }}" placeholder="Name of the item" aria-label="Name of an item not in the list"></span>
+  <span class="dcl-qty input-group input-group-sm">
+    <input type="text" inputmode="decimal" autocomplete="off" class="form-control dcl-q" name="line_item_qty_{{ suffix }}" value="{{ row.qty|default:'' }}" placeholder="Quantity" aria-label="Quantity">
+    <select class="form-select dcl-unit" name="line_item_unit_{{ suffix }}" aria-label="Unit">
+      <option value="">Unit</option>
+      {% if row.odd_unit %}<option value="{{ row.unit }}" selected>{{ row.unit }}</option>{% endif %}
+      {% for code, label in bos_form.units %}<option value="{{ code }}"{% if row.unit == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </span>
+  <button type="button" class="btn btn-outline-danger btn-sm dcl-remove" title="Remove" aria-label="Remove this row">×</button>
+  <span class="dcl-hint small text-danger"></span>
+</div>

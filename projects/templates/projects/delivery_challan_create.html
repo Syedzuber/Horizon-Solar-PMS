@@ -90,7 +90,7 @@
     </div>
   </div>
 
-  {# ── Line items ──────────────────────────────────────────────────────────── #}
+  {% if bos_form %}{% include "projects/partials/_dc_create_items.html" %}{% else %}{# ── Line items ──────────────────────────────────────────────────────────── #}
   <div class="card shadow-sm mb-4">
     <div class="card-header d-flex justify-content-between align-items-center">
       <span class="fw-semibold">Line Items <span class="text-danger">*</span></span>
@@ -152,7 +152,7 @@
         </table>
       </div>
     </div>
-  </div>
+  </div>{% endif %}
 
   {% comment %}
   DC-B2: the vendor's challan documents. Optional. Site Engineers open these, so the
@@ -183,7 +183,7 @@
     </div>
   </div>
 
-  <div class="d-flex gap-2 justify-content-end mb-4">
+{% if bos_form %}{% include "projects/partials/_dc_create_summary.html" %}{% endif %}  <div class="d-flex gap-2 justify-content-end mb-4">
     <a href="{% url 'project_overview' project.project_id %}" class="btn btn-outline-secondary">Cancel</a>
     <button type="submit" class="btn btn-primary" id="dcSubmit">Create Delivery Challan</button>
   </div>
@@ -192,7 +192,7 @@
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-  // New rows are numbered on from the ones already shown. The server reads every row
+{% if not bos_form %}  // New rows are numbered on from the ones already shown. The server reads every row
   // number present, so a removed row leaves a harmless gap in the field names.
   var rowCount = {{ line_rows|length }};
   var body     = document.getElementById('lineItemsBody');
@@ -262,7 +262,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   });
 
-  updateRemoveButtons();
+  updateRemoveButtons();{% endif %}
 
   /* DC-K, copied from the vendor order form. The submit event fires only after the
      browser's own required/min checks pass, so a refused field never leaves the button

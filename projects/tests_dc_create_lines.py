@@ -411,7 +411,8 @@ class DesignNotReleasedTests(PhaseRuleFixture):
         client.force_login(self.scm.user)
         data = {'dc_number': 'B0-R1', 'dc_date': date.today().isoformat()}
         for i in (0, 1, 3):
-            data.update(line(i))
+            # Not BOS: since BOS-B2a a RESCO site's BOS lines are picked from the list.
+            data.update(line(i, 'Solar Modules'))
         with self.captureOnCommitCallbacks(execute=True):
             response = client.post(
                 reverse('create_delivery_challan', args=[self.site.project_id]), data)

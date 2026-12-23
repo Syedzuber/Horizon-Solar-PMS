@@ -1,0 +1,11 @@
+{% comment %}BOS-B2a: one module, structure or inverter row. `suffix` is its field number, or __N__ in the template the script copies.{% endcomment %}<div class="dcl-row dcl-plain">
+  <input type="hidden" name="line_item_category_{{ suffix }}" value="{{ section.value }}">
+  <span class="dcl-no small fw-semibold"></span>
+  <span class="dcl-name"><input type="text" class="form-control dcl-text" name="line_item_description_{{ suffix }}" value="{{ row.description|default:'' }}" placeholder="Item description" aria-label="Item description"></span>
+  <span class="dcl-qty input-group input-group-sm">
+    <input type="text" inputmode="decimal" autocomplete="off" class="form-control dcl-q" name="line_item_qty_{{ suffix }}" value="{{ row.qty|default:'' }}" placeholder="Quantity" aria-label="Quantity">
+    <input type="text" class="form-control dcl-unit" name="line_item_unit_{{ suffix }}" value="{% if row %}{{ row.unit }}{% else %}Nos{% endif %}" aria-label="Unit">
+  </span>
+  <button type="button" class="btn btn-outline-danger btn-sm dcl-remove" title="Remove" aria-label="Remove this row">×</button>
+  <span class="dcl-hint small text-danger"></span>
+</div>

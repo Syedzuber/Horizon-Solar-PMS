@@ -1,0 +1,119 @@
+{% comment %}
+BOS-B2a — "What is on this challan?" for RESCO and CAPEX: the materials first, then one
+section per material. Included by delivery_challan_create.html inside its form; `bos_form`
+is dc_create_lines.item_form_values().
+
+A section that is not picked is hidden but still posted, so a refused form can show it
+again; the server leaves its rows out. An unticked BOS row is DISABLED, so it posts nothing.
+Field numbers rise in the order the summary lists the rows. The quantity boxes are plain
+text on purpose (ruling I10): no spinner, and arrow keys and the wheel change nothing.
+{% endcomment %}
+<style>
+  /* Bootstrap's display classes would otherwise win over the hidden attribute. */
+  #dcForm [hidden] { display: none !important; }
+  .dcl-row { display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: center;
+             padding: .5rem 1rem; border-top: 1px solid var(--bs-border-color); }
+  .dcl-name { flex: 1 1 260px; min-width: 0; min-height: 44px; display: flex; gap: .75rem;
+              align-items: center; overflow-wrap: anywhere; }
+  .dcl-name .form-check-input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; }
+  .dcl-note { flex: 0 0 auto; }
+  .dcl-qty { flex: 0 0 12rem; width: 12rem; }
+  .dcl-qty .input-group-text { min-width: 4rem; justify-content: center; }
+  .dcl-qty .form-control, .dcl-row .btn { min-height: 44px; }
+  .dcl-row .btn { min-width: 44px; }
+  .dcl-row .form-control { scroll-margin-top: 9rem; }  /* clear of the sticky search box */
+  .dcl-no { flex: 0 0 3.6rem; }
+  .dcl-hint { flex: 0 0 100%; text-align: right; }
+  .dcl-hint:empty, .dcl-no:empty { display: none; }
+  .dcl-on { background: rgba(26, 122, 74, .06); }
+  .dcl-head { padding: .5rem 1rem; font-weight: 600; background: var(--bs-tertiary-bg);
+              border-top: 1px solid var(--bs-border-color); }
+  summary.dcl-head { min-height: 44px; cursor: pointer; }
+  .dcl-search { position: sticky; top: 0; z-index: 2; background: var(--bs-body-bg); }
+  .dcl-pick { min-height: 44px; display: flex; align-items: center; gap: .5rem; }
+  .dcl-pick .form-check-input { width: 1.25rem; height: 1.25rem; margin: 0; }
+  @media (max-width: 575.98px) {
+    .dcl-name { flex-basis: 100%; }
+    .dcl-note { flex: 1 1 auto; }
+    .dcl-qty { flex: 1 1 100%; width: 100%; }
+    .dcl-hint { text-align: left; }
+  }
+</style>
+
+<input type="hidden" name="materials_shown" value="1">
+<div class="card shadow-sm mb-4">
+  <div class="card-header fw-semibold">What is on this challan? <span class="text-danger">*</span></div>
+  <div class="card-body d-flex flex-wrap gap-2 gap-md-4 py-2" id="dclMaterials">
+    {% for section in bos_form.sections %}
+    <label class="dcl-pick"><input type="checkbox" class="form-check-input" name="materials" value="{{ section.value }}"{% if section.picked %} checked{% endif %}> {{ section.label }}</label>
+    {% endfor %}
+    <label class="dcl-pick"><input type="checkbox" class="form-check-input" name="materials" value="BOS"{% if bos_form.bos_picked %} checked{% endif %}> BOS</label>
+  </div>
+</div>
+
+{% for section in bos_form.sections %}
+<div class="card shadow-sm mb-4 dcl-section" data-material="{{ section.value }}" data-next="{{ section.next }}"{% if not section.picked %} hidden{% endif %}>
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span class="fw-semibold">{{ section.label }}</span>
+    <button type="button" class="btn btn-outline-primary btn-sm dcl-add">+ Add another</button>
+  </div>
+  <div class="dcl-rows">
+    {% for row in section.rows %}{% include "projects/partials/_dc_create_plain_row.html" with suffix=row.suffix %}{% endfor %}
+  </div>
+  <template>{% include "projects/partials/_dc_create_plain_row.html" with suffix="__N__" row=None %}</template>
+</div>
+{% endfor %}
+
+<div class="card shadow-sm mb-4 dcl-section" data-material="BOS" id="dclBos"{% if not bos_form.bos_picked %} hidden{% endif %}>
+  <div class="card-header fw-semibold">BOS</div>
+  <div class="p-3 dcl-search">
+    <label class="form-label mb-1" for="dclSearch">Search, or open a category</label>
+    <input type="search" class="form-control" id="dclSearch" autocomplete="off" placeholder="Name or code, for example cable or OPX-059">
+    <div class="small text-muted mt-1" id="dclFound" role="status"></div>
+  </div>
+  {% if bos_form.unnamed_challans %}
+  <div class="alert alert-warning rounded-0 mb-0 small" id="dclUnnamed">Earlier BOS deliveries without item names are not counted here. Check challan(s) {{ bos_form.unnamed_challans|join:", " }} before sending.</div>
+  {% endif %}
+  {% if bos_form.gone %}
+  <div class="dcl-group">
+    <div class="dcl-head text-danger">No longer in the list: untick these</div>
+    {% for row in bos_form.gone %}
+    <div class="dcl-row dcl-bos" data-seq="{{ row.suffix }}" data-code="{{ row.code }}">
+      <label class="dcl-name"><input type="checkbox" class="form-check-input dcl-tick" checked><span><span class="dcl-label">{{ row.name }}</span>{% if row.code %}<br><small class="text-muted">{{ row.code }}</small>{% endif %}</span></label>
+      <span class="dcl-no small fw-semibold"></span>
+      <span class="dcl-fields dcl-qty input-group input-group-sm">
+        <input type="hidden" name="line_item_item_{{ row.suffix }}" value="{{ row.item }}">
+        <input type="hidden" name="line_item_accb_{{ row.suffix }}" value="{{ row.accb }}">
+        <input type="hidden" name="line_item_rating_{{ row.suffix }}" value="{{ row.rating }}">
+        <input type="text" inputmode="decimal" autocomplete="off" class="form-control dcl-q" name="line_item_qty_{{ row.suffix }}" value="{{ row.qty }}" aria-label="Quantity of {{ row.name }}">
+        <span class="input-group-text dcl-unit">{{ row.shown_unit }}</span>
+      </span>
+      <span class="dcl-hint small text-danger"></span>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% for group in bos_form.groups %}
+  <div class="dcl-group">
+    <div class="dcl-head">{{ group.title }} <span class="text-muted fw-normal">({{ group.rows|length }})</span></div>
+    {% for row in group.rows %}{% include "projects/partials/_dc_create_bos_row.html" %}{% endfor %}
+  </div>
+  {% endfor %}
+  {% if bos_form.groups %}<div class="dcl-head">Other BOS items</div>{% endif %}
+  {% for group in bos_form.categories %}
+  <details class="dcl-cat"{% if group.open %} open{% endif %}>
+    <summary class="dcl-head">{{ group.title }} <span class="text-muted fw-normal">({{ group.rows|length }})</span></summary>
+    {% for row in group.rows %}{% include "projects/partials/_dc_create_bos_row.html" %}{% endfor %}
+  </details>
+  {% endfor %}
+  <div id="dclTyped" data-next="{{ bos_form.typed_next }}">
+    <div class="dcl-head d-flex justify-content-between align-items-center">
+      <span>Not in the list? <span class="fw-normal text-muted small">Type its name and unit.</span></span>
+      <button type="button" class="btn btn-outline-primary btn-sm dcl-add">+ Add another</button>
+    </div>
+    <div class="dcl-rows">
+      {% for row in bos_form.typed_rows %}{% include "projects/partials/_dc_create_typed_row.html" with suffix=row.suffix %}{% endfor %}
+    </div>
+    <template>{% include "projects/partials/_dc_create_typed_row.html" with suffix="__N__" row=None %}</template>
+  </div>
+</div>
