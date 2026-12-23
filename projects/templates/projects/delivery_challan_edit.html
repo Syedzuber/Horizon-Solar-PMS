@@ -7,6 +7,8 @@ DC-B3: correcting a challan after creation. The header and line markup is COPIED
 delivery_challan_create.html (SECONDARY_FINDINGS): a field added to one form must be
 added to the other. Lines with a receipt show description and unit as inputs and
 category and ordered quantity as text only — the view refuses a change to them anyway.
+BOS-B2b: with bos_form (RESCO and CAPEX) the lines are drawn another way, see below;
+Residential's markup is unchanged.
 {% endcomment %}
 
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
@@ -19,7 +21,7 @@ category and ordered quantity as text only — the view refuses a change to them
 
 {# Flash messages are rendered by base.html above this block. #}
 
-<form method="post" action="{% url 'delivery_challan_edit' project.project_id challan.pk %}" enctype="multipart/form-data" id="dcEditForm">
+<form method="post" action="{% url 'delivery_challan_edit' project.project_id challan.pk %}" enctype="multipart/form-data" id="{% if bos_form %}dcForm{% else %}dcEditForm{% endif %}">
   {% csrf_token %}
   {# What this form was opened on. The server refuses the save if the challan changed since. #}
   <input type="hidden" name="revision_count" value="{{ revision_count }}">
@@ -85,7 +87,67 @@ category and ordered quantity as text only — the view refuses a change to them
     </div>
   </div>
 
-  {# ── Line items ──────────────────────────────────────────────────────────── #}
+  {% if bos_form %}{% comment %}
+BOS-B2b: RESCO and CAPEX. The lines already on the challan, then the New Challan form's own
+item list for the ones to add. What a line may change is dc_create_lines.ItemEdit's answer;
+the server asks it again. The form's id is dcForm because that is the one the shared list's
+styles and script look for. A link box posts '' while it is left alone. The items it offers
+are on the page once (#linkOptions) and copied into each box by the script below.
+{% endcomment %}
+  <div class="card shadow-sm mb-4" id="dcLines">
+    <div class="card-header fw-semibold">Lines on this challan</div>
+    <p class="small text-muted px-3 pt-2 mb-2">
+      A line marked <span class="badge bg-success">Received</span> has a receipt: its quantity cannot
+      change and it cannot be removed. To change the item of a line without a receipt, remove the
+      line and add another.
+    </p>
+    {% for row in line_rows %}{% with line=row.line %}
+    <div class="dcl-row" id="line-{{ line.pk }}">
+      {% if row.linked %}
+      <div class="dcl-name"><span>{{ line.item_description }}<br><small class="text-muted">{{ line.item_code }} · {{ line.boq_category }}{% if row.gone %} · no longer in the list{% endif %}</small></span></div>
+      {% else %}
+      <div class="dcl-name"><input type="text" class="form-control" name="line_{{ line.pk }}_description" required value="{{ row.description }}" aria-label="Description of {{ line.item_description }}"></div>
+      {% endif %}
+      {% if line.has_receipt %}
+      <span>{% if not row.linked %}<span class="badge bg-light text-dark border">{{ line.boq_category }}</span> {% endif %}<span class="badge bg-success">Received</span></span>
+      {% elif not row.linked %}
+      <select name="line_{{ line.pk }}_category" class="form-select form-select-sm dc-cat" required aria-label="Category of {{ line.item_description }}">
+        {% for val, label in category_choices %}{% if val != 'BOS' or row.is_bos %}<option value="{{ val }}"{% if row.category == val %} selected{% endif %}>{{ label }}</option>{% endif %}{% endfor %}
+      </select>
+      {% endif %}
+      <span class="dcl-qty input-group input-group-sm">
+        {% if line.has_receipt %}<span class="input-group-text flex-fill">{{ line.ordered_quantity }}</span>
+        {% else %}<input type="text" inputmode="decimal" autocomplete="off" class="form-control" name="line_{{ line.pk }}_qty" required value="{{ row.qty }}" aria-label="Quantity of {{ line.item_description }}">{% endif %}
+        {% if row.linked %}<span class="input-group-text">{{ line.unit }}</span>
+        {% elif row.is_bos %}<select class="form-select" name="line_{{ line.pk }}_unit" aria-label="Unit of {{ line.item_description }}">
+          {% if row.odd_unit %}<option value="{{ row.odd_unit }}" selected>{{ row.odd_unit }}</option>{% endif %}
+          {% for code, label in bos_form.units %}<option value="{{ code }}"{% if row.unit == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {% else %}<input type="text" class="form-control" name="line_{{ line.pk }}_unit" value="{{ row.unit }}" aria-label="Unit of {{ line.item_description }}">{% endif %}
+      </span>
+      {% if not line.has_receipt %}
+      <label class="dcl-pick small"><input class="form-check-input" type="checkbox" name="line_{{ line.pk }}_remove" value="1"{% if row.remove %} checked{% endif %} aria-label="Remove {{ line.item_description }}"> Remove</label>
+      {% endif %}
+      {% if row.link_choice %}
+      <label class="dc-link small">{% if row.linked and row.link_choice == 'any' %}Wrong item? Choose the right one{% elif row.linked %}Which ACCB on the BOQ is it?{% else %}Link to an item{% endif %}
+        <select class="form-select" name="line_{{ line.pk }}_link" data-value="{{ row.link }}" data-choice="{{ row.link_choice }}">
+          <option value="">{% if row.linked %}Leave as {{ line.item_code }}{% else %}Not linked{% endif %}</option>
+          {% if row.can_unlink %}<option value="{{ bos_form.unlink }}">Not linked</option>{% endif %}
+        </select>
+      </label>
+      {% elif row.is_lot %}<span class="dc-link small text-muted">A lot cannot be linked to an item.</span>{% endif %}
+    </div>
+    {% endwith %}{% endfor %}
+  </div>
+  <style>
+    .dc-link { flex: 0 0 100%; }
+    .dc-link .form-select { min-height: 44px; }
+    .dc-cat { flex: 0 0 9rem; width: 9rem; min-height: 44px; }
+    #dcLines .dcl-qty .form-select { min-height: 44px; }
+  </style>
+  <template id="linkOptions">{% for option in bos_form.link_options %}<option value="{{ option.value }}"{% if option.accb %} data-accb{% endif %}>{{ option.text }}</option>
+{% endfor %}</template>
+  {% include "projects/partials/_dc_create_items.html" %}{% else %}{# ── Line items ──────────────────────────────────────────────────────────── #}
   <div class="card shadow-sm mb-4">
     <div class="card-header d-flex justify-content-between align-items-center">
       <span class="fw-semibold">Line Items <span class="text-danger">*</span></span>
@@ -186,7 +248,7 @@ category and ordered quantity as text only — the view refuses a change to them
     </div>
   </div>
 
-  {% comment %}
+  {% endif %}{% comment %}
   DC-B2's documents card, for documents ADDED here. The confirmation is required whenever
   a file is chosen and is NEVER pre-ticked, not even on a re-render. Withdrawing a
   document stays on the challan page; nothing else about documents changes here.
@@ -216,7 +278,8 @@ category and ordered quantity as text only — the view refuses a change to them
     </div>
   </div>
 
-  <div class="card shadow-sm mb-4">
+  {% if bos_form %}{% include "projects/partials/_dc_create_summary.html" %}
+  {% endif %}<div class="card shadow-sm mb-4">
     <div class="card-body">
       <label class="form-label fw-semibold" for="dcEditReason">Reason for this edit <span class="text-danger">*</span></label>
       <textarea name="reason" id="dcEditReason" class="form-control" rows="2" required minlength="10"
@@ -233,7 +296,20 @@ category and ordered quantity as text only — the view refuses a change to them
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-  // New rows are numbered on from the ones already shown. The server reads every
+  {% if bos_form %}
+  // The items once, copied into every link box. A refused form's choice is put back, even
+  // one the list no longer has, so that the message above it still has its box.
+  var options = document.getElementById('linkOptions').content;
+  document.querySelectorAll('#dcLines select[data-choice]').forEach(function (box) {
+    var copy = options.cloneNode(true), value = box.dataset.value;
+    if (box.dataset.choice === 'accb') {
+      copy.querySelectorAll('option:not([data-accb])').forEach(function (o) { o.remove(); });
+    }
+    box.appendChild(copy);
+    box.value = value;
+    if (box.selectedIndex < 0) box.add(new Option('Item no longer in the list', value, true, true));
+  });
+{% else %}// New rows are numbered on from the ones already shown. The server reads every
   // new_line_* index present, so a row removed here leaves a harmless gap.
   var nextIndex = {{ new_rows|length }};
   var body      = document.getElementById('lineItemsBody');
@@ -267,10 +343,10 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   });
 
-  /* As on the create form: the submit event fires only after the browser's own checks
+  {% endif %}/* As on the create form: the submit event fires only after the browser's own checks
      pass, so a refused field never leaves the button disabled. The server refuses a
      stale form (revision count), so this only spares a second wait on a slow upload. */
-  document.getElementById('dcEditForm').addEventListener('submit', function () {
+  document.getElementById('{% if bos_form %}dcForm{% else %}dcEditForm{% endif %}').addEventListener('submit', function () {
     var btn = document.getElementById('dcEditSubmit');
     btn.dataset.label = btn.textContent;
     btn.disabled = true;

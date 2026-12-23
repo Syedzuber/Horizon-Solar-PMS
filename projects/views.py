@@ -460,7 +460,7 @@ from .models import GOODS_RECEIPT_CORRECTION, GOODS_RECEIPT_RECEIPT
 # DC-B3 — correcting a challan after creation. Every decision and write is in dc_edit;
 # delivery_challan_edit only checks access and calls it.
 from .dc_edit import (
-    CHANGED_ELSEWHERE, challan_revisions, edit_form_values, lines_for_edit,
+    CHANGED_ELSEWHERE, challan_revisions, edit_form_values, item_edit_for, lines_for_edit,
     live_document_count, pop_edit_draft, save_challan_edit, stash_edit_draft,
     vendor_choices, warehouse_choices,
 )
@@ -19148,6 +19148,9 @@ def delivery_challan_edit(request, project_id, dc_id):
     append-only DeliveryChallanRevision. A receipt is never rewritten and the status is
     recalculated, never edited. Every decision and write is dc_edit's.
 
+    BOS-B2b: on a RESCO or CAPEX site new BOS lines come from the item list, a line that
+    names an item keeps its name, and an old BOS line can be linked to its item.
+
     GET renders the form (with a refused POST's typed values, once). POST saves and goes
     to the challan page, or, refused, keeps what was typed and comes back here.
 
@@ -19181,6 +19184,8 @@ def delivery_challan_edit(request, project_id, dc_id):
         return redirect('delivery_challan_detail', project_id=project_id, dc_id=dc_id)
 
     lines = lines_for_edit(challan)
+    # None on Residential, whose form is as it was.
+    item_edit = item_edit_for(project, challan, lines)
     return render(request, 'projects/delivery_challan_edit.html', {
         'project':             project,
         'challan':             challan,
@@ -19190,7 +19195,7 @@ def delivery_challan_edit(request, project_id, dc_id):
         'documents_max':       DC_DOCUMENTS_MAX_FILES,
         'live_documents':      live_document_count(challan),
         'revision_count':      challan.revisions.count(),
-        **edit_form_values(challan, lines, pop_edit_draft(request, challan)),
+        **edit_form_values(challan, lines, pop_edit_draft(request, challan), item_edit),
     })
 
 

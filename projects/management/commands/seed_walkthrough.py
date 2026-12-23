@@ -91,6 +91,7 @@ from django.test import Client
 from django.test.utils import override_settings
 from django.urls import reverse
 
+from projects.grn_damage import seen_line_text
 from projects.management.commands._walkthrough_support import (
     AreaManifest, STUB_BUCKET, SimClock, StubSupabaseClient, WALK_EMAIL_DOMAIN,
     database_fingerprint, default_manifest_path, permitted_real_email, print_db_banner,
@@ -1382,6 +1383,7 @@ class Command(BaseCommand):
                                                        else str(item.received_quantity))
                 data[f'seen_damaged_{item.pk}'] = str(item.damaged_quantity)
                 data[f'seen_notes_{item.pk}'] = item.grn_notes
+                data[f'seen_line_{item.pk}'] = seen_line_text(item)
                 data[f'damaged_qty_{item.pk}'] = str(damaged)
                 data[f'grn_notes_{item.pk}'] = 'Checked at site.'
             # GRN dates are written with date.today(), which no clock can move — so the

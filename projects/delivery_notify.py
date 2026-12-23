@@ -193,20 +193,33 @@ def lines_from_snapshot(snapshot):
 # What counts as a change (D5)
 # ---------------------------------------------------------------------------
 
-#: The line fields a Site Engineer receives against; has_receipt is not one of them.
+#: The line fields a Site Engineer receives against; has_receipt is not one of them. Nor
+#: is the item a line is linked to (BOS-B2b E8): naming it changes nothing on the truck.
 _LINE_FIELDS = ('boq_category', 'item_description', 'ordered_quantity', 'unit')
+
+
+def _told_fields(line, other):
+    """What of a snapshot `line` a change is told about, against the same line in the
+    other snapshot. When a line that named an item now names another, its description
+    moved with the item (dc_create_lines.ItemEdit); that is SCM correcting the record of a
+    received line, so it is silent like any other link."""
+    relinked = (line.get('item_code') and other.get('item_code') and any(
+        line.get(name) != other.get(name) for name in ('item_code', 'accb_config_key')))
+    return tuple(line[name] for name in _LINE_FIELDS
+                 if not (relinked and name == 'item_description'))
 
 
 def is_material_change(before, after):
     """D5: True when a revision's snapshots differ in the lines (one added or removed,
     or a category, description, ordered quantity or unit changed) or in the expected
     delivery date. Header-only edits — vendor, DC number, DC date, warehouse, PO,
-    notes, documents — are not. Read from the snapshots, never from the form."""
+    notes, documents — are not, and nor is a link to an item. Read from the snapshots, never from the form."""
     if before['header'].get('expected_delivery_date') != after['header'].get('expected_delivery_date'):
         return True
-    old = {line['id']: tuple(line[f] for f in _LINE_FIELDS) for line in before['lines']}
-    new = {line['id']: tuple(line[f] for f in _LINE_FIELDS) for line in after['lines']}
-    return old != new
+    old = {line['id']: line for line in before['lines']}
+    new = {line['id']: line for line in after['lines']}
+    return old.keys() != new.keys() or any(
+        _told_fields(line, new[pk]) != _told_fields(new[pk], line) for pk, line in old.items())
 
 
 # ---------------------------------------------------------------------------

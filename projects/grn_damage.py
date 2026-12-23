@@ -43,6 +43,11 @@ showed when opened (seen_* fields); a line that no longer holds them refuses the
 (ReceiptsChanged). Those fields are only ever COMPARED: a receipt's "before" still comes
 from the rows read under the lock.
 
+BOS-B2b: AND WHAT THE LINE IS. A challan edit saved between opening the page and pressing
+Save was accepted, because DG-L compares two reads of the same request. Each line now also
+posts its category, ordered quantity, unit, item and name as shown (seen_line), checked by
+the same function and refused in the same words.
+
 This module imports models, storage, permissions and the notification senders; it is
 imported by views.py and never imports it, so there is no cycle.
 """
@@ -58,8 +63,8 @@ from .delivery_storage import (
     validate_damage_photo,
 )
 from .models import (
-    Comment, DCLineDamagePhoto, DeliveryChallan, GoodsReceiptLine, Issue, REASON_CREATED,
-    _qty_text, log_activity,
+    Comment, DCLineDamagePhoto, DeliveryChallan, DeliveryChallanRevision, GoodsReceiptLine,
+    Issue, REASON_CREATED, _qty_text, log_activity,
 )
 from .notifications import send_notification
 from .notify import notify, resolve_recipients
@@ -102,15 +107,18 @@ RECEIPTS_CHANGED_RECEIVED = ('Receipts changed after you opened this page. This 
 SEEN_RECEIVED_FIELD = 'seen_received_{}'
 SEEN_DAMAGED_FIELD = 'seen_damaged_{}'
 SEEN_NOTES_FIELD = 'seen_notes_{}'
+#: BOS-B2b: what the line itself said, one value per text line (seen_line_text()).
+SEEN_LINE_FIELD = 'seen_line_{}'
 
 #: GRN-S: a note longer than this is cut in the refusal message; the page shows it whole.
 _NOTE_IN_MESSAGE_MAX = 60
 
 #: DG-L: what the GRN form shows about a line, and so what the person relied on. A change
-#: to any of these on a posted line refuses the GRN (ruling Q1). The same four columns as
+#: to any of these on a posted line refuses the GRN (ruling Q1). The same columns as
 #: dc_edit.LINE_EDIT_FIELDS — repeated, not imported: dc_edit imports this module, so the
 #: import would be a cycle. tests_grn_damage pins that the two stay equal.
-GRN_LINE_BASIS = ('boq_category', 'item_description', 'ordered_quantity', 'unit')
+GRN_LINE_BASIS = ('boq_category', 'item_description', 'ordered_quantity', 'unit',
+                  'item_master_id', 'item_code', 'accb_config_key')
 
 #: DG-L: the columns a GRN writes, and the only ones its line saves name — the same set as
 #: dc_edit.RECEIPT_FIELDS. With update_fields a save can never write another column back,
@@ -178,6 +186,7 @@ def _posted_entry(post, item):
         'seen_received': post.get(SEEN_RECEIVED_FIELD.format(item.pk), ''),
         'seen_damaged': post.get(SEEN_DAMAGED_FIELD.format(item.pk), ''),
         'seen_notes': post.get(SEEN_NOTES_FIELD.format(item.pk), ''),
+        'seen_line': post.get(SEEN_LINE_FIELD.format(item.pk), ''),
     }
 
 
@@ -217,7 +226,8 @@ def _refreshed_entry(post, item):
         entry['notes'] = item.grn_notes or ''
     return entry, {'seen_received': stored_received,
                    'seen_damaged': str(item.damaged_quantity),
-                   'seen_notes': item.grn_notes or ''}
+                   'seen_notes': item.grn_notes or '',
+                   'seen_line': seen_line_text(item)}
 
 
 def pop_grn_draft(request, challan):
@@ -499,6 +509,57 @@ def _seen_figures(post, item):
     return received, damaged, _plain_note(notes)
 
 
+def seen_line_text(item):
+    """What a GRN form shows a line to BE, as its hidden seen_line field carries it. The
+    template writes the same six values in this order; the name is last because it is the
+    only free text of any length. The item is its code: item_master can be emptied by a
+    catalogue delete without the line becoming another item."""
+    return '\n'.join((item.boq_category, str(item.ordered_quantity), item.unit,
+                      item.item_code, item.accb_config_key or '', item.item_description))
+
+
+def _line_parts(text):
+    """seen_line_text() taken apart for comparing, or None when it is not one."""
+    parts = text.replace('\r\n', '\n').replace('\r', '\n').split('\n', 5)
+    if len(parts) != 6:
+        return None
+    parts[1] = _number(parts[1])
+    return tuple(part.strip() if isinstance(part, str) else part for part in parts)
+
+
+def _line_change_message(item, seen, editor, actor):
+    """'BOS — DC cable: ordered 10 → 12, item none → OPX-059, changed by Asha Rao (challan
+    edit).' `seen` is the page's _line_parts(); `editor` who made the challan's last edit."""
+    now = _line_parts(seen_line_text(item))
+    parts = []
+    for i, label in ((0, 'category'), (5, 'name'), (1, 'ordered'), (2, 'unit')):
+        if seen[i] != now[i]:
+            old, new = (_qty_text(value[i]) if i == 1 and isinstance(value[i], Decimal)
+                        else value[i] or 'blank' for value in (seen, now))
+            parts.append(f'{label} {old} → {new}')
+    if seen[3] != now[3]:
+        parts.append(f"item {seen[3] or 'none'} → {now[3] or 'none'}")
+    elif seen[4] != now[4]:
+        parts.append(f'ACCB configuration of {now[3]} changed')
+    who = ''
+    if editor is not None:
+        who = f', changed by {"you" if editor.pk == actor.pk else _name(editor)} (challan edit)'
+    return f'{_line_label(item)}: {", ".join(parts)}{who}.'
+
+
+def _last_editor(items):
+    """{line pk: who made the challan's newest edit}, for the lines that edit left as they
+    are now. A line it left otherwise (an admin edit since) is not in the answer: naming
+    the editor would blame the wrong person. One query, on a refusal only."""
+    last = (DeliveryChallanRevision.objects.filter(challan_id=items[0].challan_id)
+            .select_related('revised_by__user').order_by('-revision_no').first())
+    after = {line['id']: line for line in last.after['lines']} if last else {}
+    return {item.pk: last.revised_by for item in items if item.pk in after and (
+        after[item.pk]['item_description'], after[item.pk]['unit'],
+        after[item.pk].get('item_code', item.item_code)) == (
+        item.item_description, item.unit, item.item_code)}
+
+
 def _last_changes(items):
     """{line pk: its newest GoodsReceiptLine}. Every write of these figures leaves one,
     so the newest says who made the line what it is now. One query, asked only when a
@@ -543,7 +604,8 @@ def _changed_message(item, seen, last, actor):
 
 def check_page_figures(post, lines, actor, *, form_closed=False):
     """GRN-S (S2, S5): raise ReceiptsChanged unless every line the form posted still holds
-    the received, damaged and note the page showed. Writes nothing.
+    the received, damaged and note the page showed, and (BOS-B2b E9) still is the line it
+    showed. Writes nothing.
 
     Both views ask it twice. FIRST, before any other refusal or upload, so an old page is
     told so rather than asked for a photo. Again under the lock, from reload_grn_lines(),
@@ -552,21 +614,31 @@ def check_page_figures(post, lines, actor, *, form_closed=False):
     `form_closed` is confirm_grn's, True on a Received challan: it picks the wording only.
     """
     lines = list(lines)
-    missing, changed = False, []
+    missing, changed, edited = False, [], []
     for item in lines:
         if f'received_qty_{item.pk}' not in post:
             continue
+        shown = _line_parts(post.get(SEEN_LINE_FIELD.format(item.pk), ''))
+        if shown is None:
+            # Not asked on a completed challan: the engineer's form saves nothing there,
+            # and the view's own refusal is the one that applies.
+            missing = missing or not form_closed
+        elif shown != _line_parts(seen_line_text(item)):
+            edited.append((item, shown))
         seen = _seen_figures(post, item)
         if seen is None:
             missing = True
         elif seen != (item.received_quantity, item.damaged_quantity,
                       _plain_note(item.grn_notes)):
             changed.append((item, seen))
-    if not missing and not changed:
+    if not missing and not changed and not edited:
         return
     last = _last_changes([item for item, _seen in changed]) if changed else {}
+    editors = _last_editor([item for item, _shown in edited]) if edited else {}
     raise ReceiptsChanged(
         [RECEIPTS_CHANGED_RECEIVED if form_closed else RECEIPTS_CHANGED] + [
+            _line_change_message(item, shown, editors.get(item.pk), actor)
+            for item, shown in edited] + [
             _changed_message(item, seen, last.get(item.pk), actor) for item, seen in changed],
         lines)
 

@@ -13,7 +13,9 @@ its revisions in order and compares each `after` with the next revision's `befor
 taken under the lock), and the last `after` with the challan as it is now. Nothing else
 writes the compared columns, so any difference means a writer that was not an edit.
 Compared: the header (vendor id, DC number, DC date, expected delivery, warehouse id, PO
-reference, notes) and, by line id, category, description, ordered quantity and unit.
+reference, notes) and, by line id, category, description, ordered quantity, unit and the
+item the line names. A revision from before BOS-B2b did not record the item; it is "not
+known" there and is not compared.
 has_receipt is not compared: a GRN changes it legitimately.
 
   SUSPECT      a GRN was logged on the challan inside the interval — the race's shape.
@@ -49,7 +51,8 @@ from projects.models import (
 
 HEADER_FIELDS = ('vendor', 'dc_number', 'dc_date', 'expected_delivery_date',
                  'issued_from_warehouse', 'po_number', 'notes')
-LINE_FIELDS = ('boq_category', 'item_description', 'ordered_quantity', 'unit')
+LINE_FIELDS = ('boq_category', 'item_description', 'ordered_quantity', 'unit',
+               'item_master_id', 'item_code', 'accb_config_key')
 
 # The two GRN views' activity lines, as they begin (views.confirm_grn / override_grn).
 GRN_ACTIONS = Q(action__startswith='SE confirmed GRN for DC ') | Q(
@@ -78,7 +81,8 @@ def _differences(earlier, later, seen_line_ids):
             found.append((f'line {pk}', 'present', 'missing', 'missing'))
             continue
         for name in LINE_FIELDS:
-            if line[name] != lines_b[pk][name]:
+            # A field missing on either side was not recorded then: not known, no difference.
+            if name in line and name in lines_b[pk] and line[name] != lines_b[pk][name]:
                 found.append((f'line {pk} {name}', line[name], lines_b[pk][name], 'line'))
     for pk in lines_b.keys() - lines_a.keys():
         # No path but an edit adds a line to an existing challan, so a line that appears

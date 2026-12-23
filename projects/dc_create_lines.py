@@ -15,12 +15,20 @@ none of them imports it, so there is no cycle.
 BOS-B2a: RESCO AND CAPEX HAVE THEIR OWN READER, the second half of this file. There SCM
 picks the materials first and ticks BOS items from a list, so a row is one of three kinds.
 Residential keeps the first half, unchanged.
+
+BOS-B2b: THE EDIT FORM of a RESCO or CAPEX challan adds lines with that same reader and
+partials. ItemEdit, the last part, is what it asks about the lines already on the challan;
+dc_edit reaches it with an import inside a function, because this module imports dc_edit.
 """
 import re
 from decimal import Decimal
+from functools import cached_property
 
-from .bos_items import still_to_send
-from .dc_edit import _CATEGORIES, _check_text, _read_line_fields, _read_qty, _resolve_choice
+from .accb import ACCB_CONFIGURED_CODE
+from .bos_items import BosList, same_unit, still_to_send
+from .dc_edit import (
+    ITEM_FIELDS, _CATEGORIES, _check_text, _read_line_fields, _read_qty, _resolve_choice,
+)
 from .models import DCLineItem, StockLocation, Vendor
 from .units import UNIT_CHOICES, UNIT_CODES, canonical_unit
 
@@ -151,6 +159,7 @@ BOS_UNIT_CHOICES = tuple((code, label) for code, label in UNIT_CHOICES
 _BOS_UNIT_CODES = frozenset(code for code, _label in BOS_UNIT_CHOICES)
 
 NAME_EACH_ITEM = "Name each item. '1 LOT' is not accepted."
+ALREADY_ON_CHALLAN = 'Already on this challan. Change its quantity instead.'
 
 # Words that say "a load of BOS" and not which item. A name made only of these is refused.
 _LOT_WORDS = frozenset(
@@ -174,6 +183,28 @@ def _names_no_item(name):
 
 def _is_lot_unit(unit):
     return re.sub(r'[\W_]+', '', unit.casefold()) in _LOT_UNITS
+
+
+def _codes_named(name, bos_list):
+    """The codes of the list's items whose name or code is `name`: SCM must pick those."""
+    typed = _squash(name)
+    return list(dict.fromkeys(
+        entry.code for entry in bos_list.entries
+        if entry.available and typed in (_squash(entry.name), _squash(entry.code))))
+
+
+def _has_typed_rating(line):
+    """True for an ACCB sent before the site had a BOQ: it names the item, but SCM typed
+    which one it is. `line` is a dict of a line's column values."""
+    return line['item_code'] == ACCB_CONFIGURED_CODE and not line['accb_config_key']
+
+
+def _same_item_key(line):
+    """What two BOS lines of ONE item share (ruling E3): the item and its ACCB
+    configuration, or the name where SCM typed it. `line` as in _has_typed_rating()."""
+    if line.get('item_master_id') and not _has_typed_rating(line):
+        return line['item_master_id'], line['accb_config_key'] or ''
+    return _squash(line['item_description'])
 
 
 def _picked_materials(post):
@@ -238,7 +269,7 @@ def _item_rows(post, bos_list):
 def _read_item_row(row, bos_list, errors):
     """One ticked row. Everything but the quantity (and an unconfigured ACCB's rating) is
     the server's own: the entry's name, unit and code, whatever the POST says."""
-    entry, label = row['entry'], f'Line {row["number"]}'
+    entry, label = row['entry'], row['label']
     if entry is None:
         item_id = int(row['item']) if re.fullmatch(r'[0-9]{1,15}', row['item']) else None
         if item_id in bos_list.other_materials:
@@ -272,7 +303,7 @@ def _read_item_row(row, bos_list, errors):
 
 def _read_typed_row(row, bos_list, errors):
     """One item named under "Not in the list" (rulings I8 and Q3)."""
-    label = f'Line {row["number"]}'
+    label = row['label']
     name, unit = row['typed'].strip(), row['unit'].strip()
     if not name:
         errors.append(f'{label}: type the name of the item.')
@@ -280,10 +311,7 @@ def _read_typed_row(row, bos_list, errors):
         errors.append(f'{label}: {NAME_EACH_ITEM}')
     else:
         _check_text(name, f'{label}: name', 255, errors)
-        typed = _squash(name)
-        codes = list(dict.fromkeys(
-            entry.code for entry in bos_list.entries
-            if entry.available and typed in (_squash(entry.name), _squash(entry.code))))
+        codes = _codes_named(name, bos_list)
         if codes:
             errors.append(f'{label}: This item is in the list: {", ".join(codes)}. '
                           f'Tick it there.')
@@ -298,7 +326,7 @@ def _read_typed_row(row, bos_list, errors):
 def _read_plain_row(post, row, errors):
     """A module, structure or inverter row, read as on Residential. A BOS row without an
     item is refused here: only the list or "Not in the list" may add one (ruling Q3)."""
-    label = f'Line {row["number"]}'
+    label = row['label']
     if row['material'] == DCLineItem.BOS:
         if _names_no_item(row['description']) or _is_lot_unit(row['unit']):
             errors.append(f'{label}: {NAME_EACH_ITEM}')
@@ -310,14 +338,18 @@ def _read_plain_row(post, row, errors):
         post, lambda name: f'line_item_{name}_{row["suffix"]}', label, errors)
 
 
-def read_item_lines(post, bos_list):
+def read_item_lines(post, bos_list, word='Line', on_challan=frozenset()):
     """Read a RESCO or CAPEX form. Returns (lines, errors), as read_create_lines() does:
     any error means the caller must save nothing. Rows of a material that is not picked are
-    left out without a word: un-picking it said so (ruling I4)."""
+    left out without a word: un-picking it said so (ruling I4).
+
+    BOS-B2b, the edit form: `word` is "New line", because the challan has lines already,
+    and `on_challan` the _same_item_key()s it may not add again (E3)."""
     lines, errors, seen = [], [], {}
     for row in _item_rows(post, bos_list):
         if row['number'] is None:
             continue
+        row['label'] = f'{word} {row["number"]}'
         if row['kind'] == 'item':
             lines.append(_read_item_row(row, bos_list, errors))
             same = row['entry'] and id(row['entry'])
@@ -329,10 +361,12 @@ def read_item_lines(post, bos_list):
             same = None
         # The same item twice would be two figures for one thing (ruling I7).
         if same and same in seen:
-            errors.append(f'Line {row["number"]}: this item is already on line {seen[same]}. '
-                          f'Put the whole quantity on one line.')
+            errors.append(f'{row["label"]}: this item is already on {word.lower()} '
+                          f'{seen[same]}. Put the whole quantity on one line.')
         elif same:
             seen[same] = row['number']
+            if lines[-1] and _same_item_key({'item_code': '', **lines[-1]}) in on_challan:
+                errors.append(f'{row["label"]}: {ALREADY_ON_CHALLAN}')
     return lines, errors
 
 
@@ -473,3 +507,189 @@ def item_form_values(post, bos_list):
             'summary': _summary(posted_rows),
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# BOS-B2b — the lines already on a RESCO or CAPEX challan, when it is edited
+# ---------------------------------------------------------------------------
+
+UNLINK = 'none'      # the link box's value for "not linked"; blank means "leave it as it is"
+_LINK = re.compile(r'([0-9]{1,15})(?:\.([0-9a-f]{16}))?')
+
+LINKED_IS_FIXED = ('it is linked to an item, so its name, category and unit cannot be '
+                   'typed over.')
+
+
+def _values(line):
+    return {name: getattr(line, name) for name in ITEM_FIELDS + ('item_description', 'unit')}
+
+
+class ItemEdit:
+    """What the edit form of one RESCO or CAPEX challan may do to its existing lines.
+
+    A LINE NAMES AN ITEM when item_code is set. The code and not item_master, because the
+    code stays when a catalogue row is deleted, and the line still is that item.
+
+    WHERE ITS NAME CAME FROM decides what correcting the item does (Zuber, 23 Dec 2026):
+    a name taken from the list follows the item; a name SCM typed is what the vendor's
+    paper said, and stays. No column records it, and none is needed: a typed line gets its
+    item only through an edit, and that edit's `before` snapshot shows it without one.
+    """
+
+    def __init__(self, project, challan, lines):
+        self.bos_list = BosList(project)
+        self.challan = challan
+        self.lines = lines
+
+    @cached_property
+    def _typed_lines(self):
+        """Ids of the lines some earlier edit saw without an item (or with an ACCB whose
+        rating was typed). Snapshots from before BOS-B2b hold no item_code and say nothing."""
+        return {line['id'] for before in self.challan.revisions.values_list('before', flat=True)
+                for line in before['lines']
+                if 'item_code' in line and (not line['item_code'] or _has_typed_rating(line))}
+
+    def named_by_list(self, line):
+        return (bool(line.item_code) and not _has_typed_rating(_values(line))
+                and line.pk not in self._typed_lines)
+
+    @staticmethod
+    def is_lot(line):
+        """A line that says no more than "a load of BOS": it can never be one item (E5)."""
+        return not line.item_code and (_names_no_item(line.item_description)
+                                       or _is_lot_unit(line.unit))
+
+    def link_choice(self, line):
+        """Which items `line` may be linked to: 'any', 'accb' (a configuration of the ACCB
+        it already is), or '' for none.
+
+        Any BOS line without an item, received or not (E4); any received line, to put a
+        wrong link right (E6). An unreceived line that has its item is removed and added
+        again instead (E1), except an ACCB whose rating was typed (Q6)."""
+        if line.boq_category != DCLineItem.BOS or self.is_lot(line):
+            return ''
+        if not line.item_code or line.has_receipt:
+            return 'any'
+        if _has_typed_rating(_values(line)) and any(
+                entry.accb_key and entry.item_id == line.item_master_id
+                for entry in self.bos_list.entries):
+            return 'accb'
+        return ''
+
+    def can_unlink(self, line):
+        """Only a received line whose name SCM typed: without its item, a line named by
+        the list would say something nobody typed."""
+        return bool(line.item_code) and line.has_receipt and not self.named_by_list(line)
+
+    def check_typed(self, line, values, linking, label, errors):
+        """A BOS line without an item whose name or unit was changed on this form must pass
+        the typed names' rules (Q7), or "1 LOT" could be written over a good name. An
+        untouched line is not asked, so old lines never block a save (E7)."""
+        name, unit = values['item_description'], values['unit']
+        new_name, new_unit = name != line.item_description, unit != line.unit
+        if values['boq_category'] == DCLineItem.BOS != line.boq_category:
+            errors.append(f'{label}: a line cannot be changed into BOS. Remove it and add '
+                          f'the BOS item from the list.')
+        elif values['boq_category'] == DCLineItem.BOS and (new_name or new_unit):
+            if _names_no_item(name) or _is_lot_unit(unit):
+                errors.append(f'{label}: {NAME_EACH_ITEM}')
+                return
+            codes = _codes_named(name, self.bos_list) if new_name and not linking else []
+            if codes:
+                errors.append(f'{label}: This item is in the list: {", ".join(codes)}. '
+                              f'Link the line to it.')
+            if new_unit:
+                values['unit'] = canonical_unit(unit)
+                if values['unit'] not in _BOS_UNIT_CODES:
+                    errors.append(f'{label}: choose a unit from the list.')
+
+    def read_link(self, line, raw, label, errors):
+        """The columns the line's link box changes, {} when it changes nothing. Any refusal
+        is added to `errors`. The line's SAVED unit is compared, not one typed beside the
+        link: correcting a unit and linking are two edits, and the history shows both."""
+        if not raw:
+            return {}
+        choice, linked_to = self.link_choice(line), (line.item_master_id, line.accb_config_key)
+        if self.is_lot(line):
+            errors.append(f'{label}: a lot is not one item, so it cannot be linked.')
+        elif not choice:
+            errors.append(f'{label}: to change its item, remove the line and add another.')
+        elif raw == UNLINK:
+            if self.can_unlink(line):
+                return {'item_master_id': None, 'item_code': '', 'accb_config_key': None}
+            if line.item_code:
+                errors.append(f'{label}: its name came from the item list, so it cannot be '
+                              f'set back to not linked. Choose the right item.')
+        else:
+            match = _LINK.fullmatch(raw)
+            entry = match and self.bos_list.by_ref.get((int(match[1]), match[2] or ''))
+            if not entry:
+                errors.append(f'{label}: the item chosen is not in the list. Choose another.')
+            elif (entry.item_id, entry.accb_key) == linked_to:
+                return {}
+            elif not entry.available:
+                errors.append(f'{label}: {entry.code} is no longer in the list. Choose another.')
+            elif choice == 'accb' and not (entry.accb_key
+                                           and entry.item_id == line.item_master_id):
+                errors.append(f"{label}: choose one of the ACCBs on the site's BOQ, or remove "
+                              f'the line and add another.')
+            elif not same_unit(line.unit, entry.unit):
+                errors.append(f'{label}: the line is in {line.unit} and {entry.code} is in '
+                              f'{entry.unit}. The units must be the same, so it cannot be '
+                              f'linked.')
+            elif self.named_by_list(line) and entry.needs_rating:
+                # The list's name for this row is only "ACCB (configured)": it would say
+                # less than the name it replaces.
+                errors.append(f'{label}: the list does not say which ACCB this is, so the '
+                              f'line cannot be changed to it.')
+            else:
+                values = {'item_master_id': entry.item_id, 'item_code': entry.code,
+                          'accb_config_key': entry.accb_key}
+                if self.named_by_list(line):
+                    values['item_description'] = entry.name
+                return values
+        return {}
+
+    def _waiting(self, kept):
+        """{line pk: _same_item_key()} of the BOS lines in `kept` ({pk: values}) that have
+        no receipt: the ones E3 says to change instead of adding to."""
+        return {line.pk: _same_item_key(kept[line.pk]) for line in self.lines
+                if line.pk in kept and not line.has_receipt
+                and kept[line.pk]['boq_category'] == DCLineItem.BOS}
+
+    def check_links(self, kept, linked, errors):
+        """A new link must not leave two unreceived lines of one item (E3, Q8)."""
+        waiting = self._waiting(kept)
+        for line in self.lines:
+            key = waiting.get(line.pk)
+            if line.pk in linked and list(waiting.values()).count(key) > 1:
+                errors.append(f'Line "{line.item_description}": {ALREADY_ON_CHALLAN}')
+
+    def read_new_lines(self, rows, kept):
+        """The lines added on this form, by the New Challan form's own reader (E2)."""
+        return read_item_lines(rows, self.bos_list, 'New line',
+                               frozenset(self._waiting(kept).values()))
+
+    def form_values(self, line_rows, typed, rows):
+        """What the form shows. `line_rows` are dc_edit's, given what an item line needs;
+        `typed` is the draft's values and `rows` its added lines, both empty on a GET."""
+        available = [entry for entry in self.bos_list.entries if entry.available]
+        for row in line_rows:
+            line = row['line']
+            row.update(
+                linked=bool(line.item_code), is_bos=line.boq_category == DCLineItem.BOS,
+                is_lot=self.is_lot(line) and line.boq_category == DCLineItem.BOS,
+                link=typed.get(f'line_{line.pk}_link', ''),
+                link_choice=self.link_choice(line), can_unlink=self.can_unlink(line),
+                # The saved unit as it is spelt: showing "Meter" for "Mtr" would save it.
+                odd_unit=row['unit'] if row['unit'] not in _BOS_UNIT_CODES else '',
+                # Retired, or off the BOQ, since it was sent (P5). Its own figures stay.
+                gone=bool(line.item_code) and not any(
+                    (entry.item_id, entry.accb_key) == (line.item_master_id, line.accb_config_key)
+                    for entry in available) and not _has_typed_rating(_values(line)))
+        bos_form = item_form_values(rows, self.bos_list)['bos_form']
+        bos_form.update(editing=True, unlink=UNLINK, link_options=[
+            {'value': f'{entry.item_id}.{entry.ref}' if entry.ref else str(entry.item_id),
+             'text': f'{entry.code} · {entry.name} · {entry.unit}', 'accb': bool(entry.accb_key)}
+            for entry in available])
+        return {'bos_form': bos_form}

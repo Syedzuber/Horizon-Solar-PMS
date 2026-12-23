@@ -1,7 +1,8 @@
 {% comment %}
 BOS-B2a — "What is on this challan?" for RESCO and CAPEX: the materials first, then one
 section per material. Included by delivery_challan_create.html inside its form; `bos_form`
-is dc_create_lines.item_form_values().
+is dc_create_lines.item_form_values(). BOS-B2b: included by delivery_challan_edit.html too, for
+the lines it adds; bos_form.editing is set there and changes only the headings.
 
 A section that is not picked is hidden but still posted, so a refused form can show it
 again; the server leaves its rows out. An unticked BOS row is DISABLED, so it posts nothing.
@@ -42,7 +43,7 @@ text on purpose (ruling I10): no spinner, and arrow keys and the wheel change no
 
 <input type="hidden" name="materials_shown" value="1">
 <div class="card shadow-sm mb-4">
-  <div class="card-header fw-semibold">What is on this challan? <span class="text-danger">*</span></div>
+  <div class="card-header fw-semibold">{% if bos_form.editing %}Add to this challan <span class="text-muted fw-normal">(optional)</span>{% else %}What is on this challan? <span class="text-danger">*</span>{% endif %}</div>
   <div class="card-body d-flex flex-wrap gap-2 gap-md-4 py-2" id="dclMaterials">
     {% for section in bos_form.sections %}
     <label class="dcl-pick"><input type="checkbox" class="form-check-input" name="materials" value="{{ section.value }}"{% if section.picked %} checked{% endif %}> {{ section.label }}</label>
@@ -72,7 +73,7 @@ text on purpose (ruling I10): no spinner, and arrow keys and the wheel change no
     <div class="small text-muted mt-1" id="dclFound" role="status"></div>
   </div>
   {% if bos_form.unnamed_challans %}
-  <div class="alert alert-warning rounded-0 mb-0 small" id="dclUnnamed">Earlier BOS deliveries without item names are not counted here. Check challan(s) {{ bos_form.unnamed_challans|join:", " }} before sending.</div>
+  <div class="alert alert-warning rounded-0 mb-0 small" id="dclUnnamed">Earlier BOS lines that are not linked to the item list are not counted here. Check challan(s) {{ bos_form.unnamed_challans|join:", " }} before sending.</div>
   {% endif %}
   {% if bos_form.gone %}
   <div class="dcl-group">

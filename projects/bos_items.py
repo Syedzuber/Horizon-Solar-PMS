@@ -11,8 +11,8 @@ THE FIGURES (ruling I6) are computed when asked and never stored:
     on the way     the quantity of lines with nothing recorded yet
     still to send  BOQ quantity - received good - on the way, never below 0
 
-A line that names no item counts for nothing in any of them; the form names those challans
-instead (BosList.unnamed_challans).
+A line that names no item counts for nothing in any of them; the forms name those challans
+instead (BosList.unnamed_challans), until SCM links the line to its item (BOS-B2b).
 
 item_totals(), still_to_send(), material_of() and accb_name() are pure. BosList reads the
 database, one query per thing it needs and only when it is needed.
@@ -29,6 +29,7 @@ from functools import cached_property
 from .accb import ACCB_CONFIGURED_CODE
 from .models import BOQItem, BOQItemMaster, DCLineItem
 from .site_drawings_views import STATE_RELEASED, _design_state
+from .units import UNIT_CODES, UNIT_SPELLINGS
 
 #: material_of()'s answer for work: labour and civil lines, which no challan delivers.
 WORK = 'work'
@@ -61,6 +62,28 @@ def material_of(code, category):
 def names_bos_items(project):
     """True when a BOS line on `project`'s challans must name a catalogue item."""
     return project.project_type in BOS_ITEM_PROJECT_TYPES
+
+
+# ---------------------------------------------------------------------------
+# Units (BOS-B2b)
+# ---------------------------------------------------------------------------
+
+#: Spellings that count as one unit when an old line is linked to an item (ruling E4, Q5),
+#: lower case and without a final dot. Wider than units.UNIT_SPELLINGS on purpose: that
+#: list REWRITES a stored unit, this one only compares two. No conversion, ever: a bottle
+#: is not a Nos.
+_SAME_UNITS = {
+    **{code.lower(): code for code in UNIT_CODES},
+    **{old.lower().rstrip('.'): code for old, code in UNIT_SPELLINGS.items()},
+    'm': 'Meter', 'mtrs': 'Meter', 'metre': 'Meter', 'metres': 'Meter', 'meters': 'Meter',
+    'pkts': 'Pkt', 'packet': 'Pkt', 'packets': 'Pkt', 'pairs': 'Pair', 'sets': 'Set',
+}
+
+
+def same_unit(first, second):
+    """True when two unit texts are one unit, spelt the same or in a way listed above."""
+    first, second = (text.strip().lower().rstrip('.') for text in (first, second))
+    return _SAME_UNITS.get(first, first) == _SAME_UNITS.get(second, second)
 
 
 # ---------------------------------------------------------------------------
@@ -229,9 +252,14 @@ class BosList:
 
     @cached_property
     def unnamed_challans(self):
-        """DC numbers of the site's challans with a BOS line that names no item, oldest
-        first, each once. Read from the lines already loaded."""
-        return list(dict.fromkeys(row[6] for row in self._challan_lines if row[0] is None))
+        """DC numbers of the site's challans with a BOS line the figures leave out, oldest
+        first, each once: one that names no item, or an ACCB sent with a typed rating on a
+        site whose BOQ now names the configurations (BOS-B2b, Q6). Read from the lines
+        already loaded."""
+        configured = {entry.item_id for entry in self.entries if entry.accb_key}
+        return list(dict.fromkeys(
+            row[6] for row in self._challan_lines
+            if row[0] is None or (row[0] in configured and not row[1])))
 
     @cached_property
     def entries(self):

@@ -4,7 +4,7 @@ RESCO/CAPEX form. The numbers are the ones a refusal uses ("Line 3"): the script
 rows in field-number order, as dc_create_lines._item_rows() does.
 {% endcomment %}
   <div class="card shadow-sm mb-4" id="dclSummary">
-    <div class="card-header fw-semibold">On this challan</div>
+    <div class="card-header fw-semibold">{% if bos_form.editing %}New lines to add{% else %}On this challan{% endif %}</div>
     <div class="card-body py-2">
       <div class="text-muted small" id="dclNone"{% if bos_form.summary %} hidden{% endif %}>Nothing yet.</div>
       <ol class="mb-0" id="dclLines">
@@ -75,7 +75,7 @@ document.addEventListener('DOMContentLoaded', function () {
       item.textContent = (name || 'no name yet') + (rating ? ' ' + rating : '') + ' · ' +
         (typed ? (typed + ' ' + unitText).trim() : 'no quantity yet') + (more ? ' (' + more + ')' : '');
       list.appendChild(item);
-      row.querySelector('.dcl-no').textContent = 'Line ' + (index + 1);
+      row.querySelector('.dcl-no').textContent = '{% if bos_form.editing %}New {% endif %}Line ' + (index + 1);
       row.querySelector('.dcl-hint').textContent = more;
     });
     document.getElementById('dclNone').hidden = found.length > 0;

@@ -518,10 +518,12 @@ for SCM and Admin (the view splits them off), and only they see the Withdraw con
               form only; the SCM override form below keeps its boxes (W5).{% endcomment %}
               <td class="grn-field" data-label="Total received so far (including earlier deliveries)">
                 {% comment %}GRN-S: what this line showed when the page was opened, compared on save
-                (grn_damage.check_page_figures). A refused page carries the values it came with.{% endcomment %}
+                (grn_damage.check_page_figures). A refused page carries the values it came with.
+                seen_line is seen_line_text(): six values, a line break between them.{% endcomment %}
                 <input type="hidden" name="seen_received_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_received }}{% else %}{{ item.received_quantity|default_if_none:'' }}{% endif %}">
                 <input type="hidden" name="seen_damaged_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_damaged }}{% else %}{{ item.damaged_quantity }}{% endif %}">
                 <input type="hidden" name="seen_notes_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}">
+                <input type="hidden" name="seen_line_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_line }}{% else %}{{ item.boq_category }}&#10;{{ item.ordered_quantity }}&#10;{{ item.unit }}&#10;{{ item.item_code }}&#10;{{ item.accb_config_key|default_if_none:'' }}&#10;{{ item.item_description }}{% endif %}">
                 <input type="number" name="received_qty_{{ item.pk }}"
                        class="form-control form-control-sm"
                        step="any" min="0" inputmode="decimal"
@@ -854,10 +856,12 @@ document.addEventListener('DOMContentLoaded', function () {
                   <td class="text-end text-muted grn-ordered" data-label="Ordered">{{ item.ordered_quantity }} {{ item.unit }}</td>
                   <td class="grn-field" data-label="Total received so far (including earlier deliveries)">
                     {% comment %}GRN-S: what this line showed when the page was opened, compared on save
-                    (grn_damage.check_page_figures). A refused page carries the values it came with.{% endcomment %}
+                    (grn_damage.check_page_figures). A refused page carries the values it came with.
+                seen_line is seen_line_text(): six values, a line break between them.{% endcomment %}
                     <input type="hidden" name="seen_received_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_received }}{% else %}{{ item.received_quantity|default_if_none:'' }}{% endif %}">
                     <input type="hidden" name="seen_damaged_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_damaged }}{% else %}{{ item.damaged_quantity }}{% endif %}">
                     <input type="hidden" name="seen_notes_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}">
+                    <input type="hidden" name="seen_line_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_line }}{% else %}{{ item.boq_category }}&#10;{{ item.ordered_quantity }}&#10;{{ item.unit }}&#10;{{ item.item_code }}&#10;{{ item.accb_config_key|default_if_none:'' }}&#10;{{ item.item_description }}{% endif %}">
                     <input type="number" name="received_qty_{{ item.pk }}"
                            class="form-control form-control-sm"
                            step="any" min="0" inputmode="decimal"

@@ -1661,3 +1661,11 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 - **An ACCB sent with a typed rating is not counted once the site has a released BOQ.** Without a BOQ the line has no configuration, so after a release "still to send" shows every configured ACCB in full, and the "without item names" note does not name that challan, because the line does name an item. For BOS-B2b, with the linking of old lines.
 - **An item typed under "Not in the list" is named by the note on the next challan too.** It has a name but no catalogue item, so it is not counted and the note lists its challan. True, but the wording says "without item names". For Zuber.
 - **The edit form can still change a linked line's name, category or unit,** and can still add a free-text BOS line, on RESCO and CAPEX. The link and code stay as they were. Closed by BOS-B2b, which ships with this.
+
+## From BOS-B2b — Edit Delivery Challan uses the item list (2026-12-23)
+
+- **Closed here, from the BOS-B2a list:** an ACCB sent with a typed rating (it can now be linked to its configuration, and the note names its challan until then), the note's wording, and the edit form's free-text BOS lines.
+- **A unit can be corrected first and the line linked afterwards.** "PU Foam, 2 bottle" cannot be linked to OPX-196 (Nos), but SCM may change the unit to Nos in one edit and link in the next. Both edits stay in the challan history with their reasons. Accepted (answer Q5). Log only.
+- **An Admin-site change to a challan line is not in the challan history.** The receipt page still refuses and says what changed, but names nobody. Not changed.
+- **The challan and receipt pages still do not print the item code,** so a corrected lug reads "4Sqmm*Cu" before and after on them; only the history shows OPX-101 → OPX-105. For BOS-B3, with the B2a finding.
+- **The edit form is now about 222 KB on RESCO and CAPEX** (23 KB compressed; it was 22 KB). Same cause and same open question as the New Challan form above.

@@ -508,11 +508,11 @@ class InsideATransactionTests(BosHelpers, TransactionTestCase):
                 {'revision_count': '0', 'line_ids': str(line.pk),
                  'editable_line_ids': str(line.pk), 'dc_number': 'DC-T', 'vendor_id': '',
                  'po_number': '', 'issued_from_warehouse': '', 'dc_date': '2026-12-20',
-                 'expected_delivery_date': '', 'notes': '', 'reason': 'Wrong description',
-                 f'line_{line.pk}_description': 'Ring lugs', f'line_{line.pk}_unit': 'Nos',
-                 f'line_{line.pk}_category': 'BOS', f'line_{line.pk}_qty': '1'}))
+                 'expected_delivery_date': '', 'notes': '', 'reason': 'Wrong quantity',
+                 # BOS-B2b: a line that names an item can change its quantity only.
+                 f'line_{line.pk}_qty': '2'}))
             line.refresh_from_db()
-            self.assertEqual(line.item_description, 'Ring lugs')
+            self.assertEqual(line.ordered_quantity, 2)
             locks(lambda: self.receive(dc, client=client))
             row = locks(self.confirm)
             locks(lambda: undo_bos_delivery(self.site, self.scm.user, row.pk, REASON))

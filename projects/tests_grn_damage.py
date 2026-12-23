@@ -108,16 +108,17 @@ def _files(value):
 
 def with_page_figures(data):
     """`data` (a POST to either GRN view) plus GRN-S's hidden fields: the received,
-    damaged and note each posted line holds NOW, as the page would have shown them had it
+    damaged and note each posted line holds NOW, and what the line is (BOS-B2b), as the page would have shown them had it
     been opened a moment ago. A field a test sets itself is left alone, so a test of an
     old page passes its own old figures."""
     data = dict(data)
     posted = [int(key.rsplit('_', 1)[1]) for key in data if key.startswith('received_qty_')]
-    for pk, received, damaged, notes in DCLineItem.objects.filter(pk__in=posted).values_list(
-            'pk', 'received_quantity', 'damaged_quantity', 'grn_notes'):
+    for item in DCLineItem.objects.filter(pk__in=posted):
+        pk, received = item.pk, item.received_quantity
         data.setdefault(f'seen_received_{pk}', '' if received is None else str(received))
-        data.setdefault(f'seen_damaged_{pk}', str(damaged))
-        data.setdefault(f'seen_notes_{pk}', notes)
+        data.setdefault(f'seen_damaged_{pk}', str(item.damaged_quantity))
+        data.setdefault(f'seen_notes_{pk}', item.grn_notes)
+        data.setdefault(f'seen_line_{pk}', grn_damage.seen_line_text(item))
     return data
 
 
@@ -814,7 +815,8 @@ class ChangedMeanwhileTests(GrnDamageBase):
 
     def test_a_line_edit_in_the_window_is_not_reverted_and_refuses_the_grn(self):
         edits = {'boq_category': 'BOS', 'item_description': 'Panel 545Wp',
-                 'ordered_quantity': Decimal('12.00'), 'unit': 'Pcs'}
+                 'ordered_quantity': Decimal('12.00'), 'unit': 'Pcs',
+                 'item_code': 'OPX-059', 'accb_config_key': 'Type-1|IN:|OUT:'}
         for name, value in edits.items():
             with self.subTest(column=name):
                 before = getattr(self.panels, name)

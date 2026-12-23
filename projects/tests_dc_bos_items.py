@@ -446,7 +446,7 @@ class ListTests(Base):
         self.assertEqual((row['note'], row['qty'], row['left'], row['ticked']),
                          ('100 of 1,200 Meter to send · 120 on the way', '100', '100', False))
         self.assertEqual(form['groups'][1]['rows'][0]['qty'], '')
-        self.assertIn('Earlier BOS deliveries without item names are not counted here. Check '
+        self.assertIn('Earlier BOS lines that are not linked to the item list are not counted here. Check '
                       'challan(s) B before sending.', page)
 
     def test_without_a_boq(self):

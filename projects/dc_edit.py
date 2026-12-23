@@ -10,10 +10,14 @@ WHAT MAY CHANGE (rulings E2-E4, E8):
     quantity, unit; it may be removed;
   * a line WITH a receipt: description and unit only — never removed;
   * new lines, in any status; at least one line always remains;
+  * RESCO and CAPEX (BOS-B2b): new BOS lines come from the item list only; a line that
+    names an item keeps its name, category and unit; an old BOS line, received or not, can
+    be linked to its item. The rules are dc_create_lines.ItemEdit's; the writes are here;
   * new challan documents, with DC-B2's checks, at most DC_DOCUMENTS_MAX_FILES live.
 The status is never edited: recalculate_dc_status() runs after every save, exactly as
 after a GRN, and an edit cannot move it (only received lines decide it, and their
-quantities are untouchable here).
+quantities are untouchable here). The one save it skips is a save that only says which
+item a line is (_only_items_changed()).
 
 THE ORDER, which is what makes it all-or-nothing (the GRN views' shape):
 
@@ -26,9 +30,10 @@ THE ORDER, which is what makes it all-or-nothing (the GRN views' shape):
 
 and on ANY exception from the block the uploads are discarded.
 
-This module imports models, storage, forms, number_input, grn_damage's lock and
+This module imports models, storage, forms, number_input, bos_items, grn_damage's lock and
 delivery_notify (NTF-DCG 3b); it is imported by views.py and never imports it, so there
-is no cycle (delivery_notify reaches views only lazily, at call time).
+is no cycle (delivery_notify reaches views only lazily, at call time). dc_create_lines
+imports this module, so item_edit_for() imports it inside the function.
 """
 import re
 from dataclasses import dataclass, field
@@ -38,7 +43,9 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Exists, OuterRef
+from django.utils.datastructures import MultiValueDict
 
+from .bos_items import accb_name, names_bos_items
 from .delivery_notify import notify_dc_updated
 from .delivery_storage import (
     DC_DOCUMENTS_MAX_FILES, DeliveryStorageError, delivery_bucket,
@@ -77,10 +84,13 @@ EDIT_STORAGE_OFF = ('Challan documents cannot be stored right now: the private d
 RECEIPT_FIELDS = ('received_quantity', 'damaged_quantity', 'condition', 'grn_date',
                   'grn_confirmed_by', 'grn_notes', 'grn_on_behalf', 'grn_on_behalf_reason')
 
-#: The four columns this module writes on an existing line, and the only ones: saved
-#: with update_fields, so a line instance read before a GRN can never write its stale
-#: receipt columns back.
-LINE_EDIT_FIELDS = ('boq_category', 'item_description', 'ordered_quantity', 'unit')
+#: Which catalogue item a line is (BOS-B2b): the link, its saved code, the ACCB key.
+ITEM_FIELDS = ('item_master_id', 'item_code', 'accb_config_key')
+
+#: The columns this module writes on an existing line, and the only ones: saved with
+#: update_fields, so a line instance read before a GRN can never write its stale receipt
+#: columns back.
+LINE_EDIT_FIELDS = ('boq_category', 'item_description', 'ordered_quantity', 'unit') + ITEM_FIELDS
 
 _CATEGORIES = frozenset(value for value, _label in DCLineItem.CATEGORY_CHOICES)
 _NEW_LINE_KEY = re.compile(r'^new_line_(?:category|description|qty|unit)_(\d+)$')
@@ -126,6 +136,17 @@ def lines_for_edit(challan):
     return lines
 
 
+def item_edit_for(project, challan, lines):
+    """The item rules for a RESCO or CAPEX challan's lines, or None: Residential keeps free
+    text. Reads nothing until it is asked."""
+    if not names_bos_items(project):
+        return None
+    # Imported inside the function to avoid a circular import: dc_create_lines imports
+    # this module's field checks.
+    from .dc_create_lines import ItemEdit
+    return ItemEdit(project, challan, lines)
+
+
 def live_document_count(challan):
     """Live challan documents on `challan`; withdrawn ones do not count (ruling Q-D).
     NTF-DCG 4b: nor do documents attached at receipt (receipt set) — they have their own
@@ -164,7 +185,12 @@ def challan_snapshot(challan, lines):
       schema, header {vendor {id, name} | null, dc_number, dc_date, expected_delivery_date
                       (ISO | null), issued_from_warehouse {id, code, name} | null,
                       po_number, notes},
-      lines [{id, boq_category, item_description, ordered_quantity, unit, has_receipt}]
+      lines [{id, boq_category, item_description, ordered_quantity, unit, has_receipt,
+              item_master_id, item_code, accb_config_key}]
+
+    The last three came with BOS-B2b (still schema 1: nothing older changed). A line in an
+    earlier revision has none of them, so read them with .get(): missing means "not
+    recorded then", never "no item".
 
     Lines in pk order; ordered_quantity a string with two places ("12.00") — a JSON
     number would be a float. save_challan_edit() adds documents_added [ids] to `after`.
@@ -190,6 +216,7 @@ def challan_snapshot(challan, lines):
             'ordered_quantity': f'{line.ordered_quantity:.2f}',
             'unit': line.unit,
             'has_receipt': line.has_receipt,
+            **{name: getattr(line, name) for name in ITEM_FIELDS},
         } for line in sorted(lines, key=lambda line: line.pk)],
     }
 
@@ -215,8 +242,16 @@ def _shown(key, value):
     return value
 
 
+def _item_text(line):
+    """The item one snapshot line names: 'OPX-059', 'OPX-273 (ACCB Type-1 · …)', 'none'."""
+    code, accb_key = line.get('item_code'), line.get('accb_config_key')
+    return f'{code} ({accb_name(accb_key)})' if code and accb_key else code or 'none'
+
+
 def _line_text(line):
-    return (f"{line['boq_category']} — {line['item_description']} "
+    # The code too: four pairs of lugs share one name.
+    code = f"{line['item_code']} " if line.get('item_code') else ''
+    return (f"{line['boq_category']} — {code}{line['item_description']} "
             f"({line['ordered_quantity']} {line['unit']})")
 
 
@@ -255,6 +290,8 @@ def revision_changes(revision):
         else:
             parts = [f'{label} {old[key]} → {new[key]}'
                      for key, label in _LINE_LABELS if old[key] != new[key]]
+            if _item_text(old) != _item_text(new):
+                parts.append(f'Item: {_item_text(old)} → {_item_text(new)}')
             if parts:
                 changes.append(f'Line "{old["item_description"]}": ' + '; '.join(parts))
 
@@ -287,6 +324,9 @@ def stash_edit_draft(request, challan, keep_typed=True):
         'values': values,
         'documents_dropped': any(f and f.name for f in request.FILES.getlist('challan_documents')),
     }
+    # BOS-B2b: the one field that posts several values; `values` keeps only the last.
+    if keep_typed and 'materials' in post:
+        request.session[_DRAFT_SESSION_KEY]['materials'] = post.getlist('materials')
 
 
 def pop_edit_draft(request, challan):
@@ -299,10 +339,29 @@ def pop_edit_draft(request, challan):
     return draft
 
 
-def edit_form_values(challan, lines, draft):
+def _added_rows(values, materials):
+    """The rows added on a RESCO or CAPEX edit form, in the New Challan form's own field
+    names, for its reader. `materials` are the ticks, which post more than one value.
+
+    A page opened before BOS-B2b posts new_line_* instead. Those rows are renamed, so that
+    reader refuses their free-text BOS lines and shows them again: ignoring them would lose
+    what was typed without a word."""
+    rows = MultiValueDict({key: [values[key]] for key in values if key.startswith('line_item_')})
+    for key in values:
+        old = _NEW_LINE_KEY.match(key)
+        if old:
+            rows[f"line_item_{key.split('_')[2]}_{old.group(1)}"] = values[key]
+    if rows and 'materials_shown' in values:
+        rows['materials_shown'] = values['materials_shown']
+        rows.setlist('materials', materials)
+    return rows
+
+
+def edit_form_values(challan, lines, draft, item_edit=None):
     """What the edit form shows: the draft's typed strings where there is a draft, the
     challan's own values otherwise. The hidden revision count and line ids are never
-    taken from the draft — they always describe the challan as it is now."""
+    taken from the draft — they always describe the challan as it is now. `item_edit` is
+    item_edit_for()'s answer; with one, the item list is added."""
     typed = draft['values'] if draft else {}
 
     def value(key, current):
@@ -337,7 +396,12 @@ def edit_form_values(challan, lines, draft):
         'qty': typed.get(f'new_line_qty_{i}', ''),
         'unit': typed.get(f'new_line_unit_{i}', 'Nos'),
     } for i in _new_line_indexes(typed)]
+    item_values = {}
+    if item_edit is not None:
+        materials = draft.get('materials', []) if draft else []
+        item_values = item_edit.form_values(rows, typed, _added_rows(typed, materials))
     return {
+        **item_values,
         'form': header,
         'line_rows': rows,
         'new_rows': new_rows,
@@ -365,6 +429,7 @@ class EditPlan:
     removed: set = field(default_factory=set)       # pks
     new_lines: list = field(default_factory=list)   # [{LINE_EDIT_FIELDS: value}]
     documents: list = field(default_factory=list)   # the chosen files, in the order posted
+    linked: set = field(default_factory=set)        # pks whose item changes (BOS-B2b)
 
 
 def _int_or_none(raw):
@@ -485,9 +550,27 @@ def _read_line_fields(post, key, label, errors, *, category_and_qty=True):
     return values
 
 
-def _read_lines(post, lines, errors):
-    """The existing lines. Returns ({pk: values}, removed pks)."""
-    values, removed = {}, set()
+def _read_linked_line(post, key, line, label, errors):
+    """A line that names an item: only an unreceived one's quantity is read (BOS-B2b E1).
+    The form has no box for the rest, so a different value comes from a hand-made POST or
+    a page opened before BOS-B2b, and is refused rather than ignored."""
+    # Imported inside the function to avoid a circular import: dc_create_lines imports
+    # this module's field checks.
+    from .dc_create_lines import LINKED_IS_FIXED
+    for name, column in (('category', 'boq_category'), ('description', 'item_description'),
+                         ('unit', 'unit')):
+        if post.get(key(name), getattr(line, column)).strip() != getattr(line, column).strip():
+            errors.append(f'{label}: {LINKED_IS_FIXED}')
+            break
+    values = {name: getattr(line, name) for name in LINE_EDIT_FIELDS}
+    if not line.has_receipt:
+        values['ordered_quantity'] = _read_qty(post.get(key('qty')), label, errors)
+    return values
+
+
+def _read_lines(post, lines, errors, item_edit=None):
+    """The existing lines. Returns ({pk: values}, removed pks, pks whose item changes)."""
+    values, removed, linked = {}, set(), set()
     for line in lines:
         prefix = f'line_{line.pk}_'
 
@@ -505,30 +588,44 @@ def _read_lines(post, lines, errors):
             else:
                 removed.add(line.pk)
                 continue
-        if not line.has_receipt:
-            values[line.pk] = _read_line_fields(post, key, label, errors)
-            continue
-        # E4: a received line keeps its category and ordered quantity. The form renders
-        # neither, so they arrive only from a page opened before the GRN (caught as
-        # CHANGED_ELSEWHERE first) or a hand-made POST; a value that differs is refused.
-        posted_category = post.get(prefix + 'category')
-        posted_qty = (post.get(prefix + 'qty') or '').strip()
-        if posted_category is not None and posted_category.strip() != line.boq_category:
-            errors.append(f'{label}: material has been received against it, so its '
-                          f'category cannot change.')
-        if posted_qty:
-            try:
-                same = parse_decimal_input(posted_qty, places=2, field_label=label) \
-                    == line.ordered_quantity
-            except ValidationError:
-                same = False
-            if not same:
+        if line.has_receipt:
+            # E4: a received line keeps its category and ordered quantity. The form renders
+            # neither, so they arrive only from a page opened before the GRN (caught as
+            # CHANGED_ELSEWHERE first) or a hand-made POST; a value that differs is refused.
+            posted_category = post.get(prefix + 'category')
+            posted_qty = (post.get(prefix + 'qty') or '').strip()
+            if posted_category is not None and posted_category.strip() != line.boq_category:
                 errors.append(f'{label}: material has been received against it, so its '
-                              f'ordered quantity cannot change.')
-        values[line.pk] = dict(
-            _read_line_fields(post, key, label, errors, category_and_qty=False),
-            boq_category=line.boq_category, ordered_quantity=line.ordered_quantity)
-    return values, removed
+                              f'category cannot change.')
+            if posted_qty:
+                try:
+                    same = parse_decimal_input(posted_qty, places=2, field_label=label) \
+                        == line.ordered_quantity
+                except ValidationError:
+                    same = False
+                if not same:
+                    errors.append(f'{label}: material has been received against it, so its '
+                                  f'ordered quantity cannot change.')
+        if item_edit is not None and line.item_code:
+            read = _read_linked_line(post, key, line, label, errors)
+        elif line.has_receipt:
+            read = dict(
+                _read_line_fields(post, key, label, errors, category_and_qty=False),
+                boq_category=line.boq_category, ordered_quantity=line.ordered_quantity)
+        else:
+            read = _read_line_fields(post, key, label, errors)
+        values[line.pk] = {**{name: getattr(line, name) for name in ITEM_FIELDS}, **read}
+        if item_edit is not None:
+            link = post.get(prefix + 'link', '').strip()
+            if not line.item_code:
+                item_edit.check_typed(line, values[line.pk], bool(link), label, errors)
+            # Its own columns only, so linking a received line leaves the rest of it, its
+            # receipts and its photos as they are (E6).
+            change = item_edit.read_link(line, link, label, errors)
+            if change:
+                values[line.pk].update(change)
+                linked.add(line.pk)
+    return values, removed, linked
 
 
 def _read_new_lines(post, errors):
@@ -568,7 +665,7 @@ def _document_errors(documents, live):
     return errors
 
 
-def read_edit(request, challan, lines):
+def read_edit(request, challan, lines, item_edit=None):
     """Parse and check one posted edit against the challan as read before the lock.
     Returns (plan, errors). Writes nothing and uploads nothing, so a refusal here leaves
     no trace. A challan that changed since the form was opened answers CHANGED_ELSEWHERE
@@ -588,8 +685,14 @@ def read_edit(request, challan, lines):
         errors.append(f'Give a reason for the edit of at least {DC_EDIT_REASON_MIN} '
                       f'characters. Nothing was saved.')
     plan.header = _read_header(post, challan, errors)
-    plan.lines, plan.removed = _read_lines(post, lines, errors)
-    plan.new_lines = _read_new_lines(post, errors)
+    plan.lines, plan.removed, plan.linked = _read_lines(post, lines, errors, item_edit)
+    if item_edit is None:
+        plan.new_lines = _read_new_lines(post, errors)
+    else:
+        item_edit.check_links(plan.lines, plan.linked, errors)
+        plan.new_lines, new_errors = item_edit.read_new_lines(
+            _added_rows(post, post.getlist('materials')), plan.lines)
+        errors += new_errors
     if len(plan.lines) + len(plan.new_lines) < 1:
         errors.append('A challan keeps at least one line. Nothing was saved.')
 
@@ -646,6 +749,24 @@ def _has_changes(plan, challan, lines):
                for line in lines if line.pk in plan.lines)
 
 
+def _only_items_changed(plan, challan, lines):
+    """True when the save does nothing but say which item one or more lines are (BOS-B2b,
+    Q2): no other column, line, document or header value moves. The description is let
+    through on such a line only as the list's name following its item: a description typed
+    beside a new link is a change of its own."""
+    if (not plan.linked or plan.removed or plan.new_lines or plan.documents
+            or _planned_header_values(plan) != _header_values(challan)):
+        return False
+    for line in lines:
+        changed = {name for name in LINE_EDIT_FIELDS
+                   if getattr(line, name) != plan.lines[line.pk][name]}
+        if line.pk in plan.linked and line.item_code:
+            changed.discard('item_description')
+        if changed - set(ITEM_FIELDS):
+            return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # The save
 # ---------------------------------------------------------------------------
@@ -656,7 +777,7 @@ def save_challan_edit(request, project, challan, profile):
     nothing was written and nothing uploaded is left in storage. Any failure that is not
     a refusal discards the uploads and is re-raised."""
     lines = lines_for_edit(challan)
-    plan, errors = read_edit(request, challan, lines)
+    plan, errors = read_edit(request, challan, lines, item_edit_for(project, challan, lines))
     if errors:
         return None, errors
     # E6: a save that changes nothing is refused before any upload. A save that only
@@ -711,6 +832,7 @@ def _write_edit(plan, project, challan, profile, stored):
     if not _has_changes(plan, locked, lines):
         raise EditRefused(NOTHING_CHANGED)
 
+    only_items = _only_items_changed(plan, locked, lines)
     before = challan_snapshot(locked, lines)
     revision_no = plan.opened_revision + 1
 
@@ -745,7 +867,11 @@ def _write_edit(plan, project, challan, profile, stored):
     # the ledger row it writes on a change appears only when an old challan's stored
     # status was already wrong; REASON_DC_EDITED names that correction. It also re-derives
     # the OPEX delivery buckets, which a category change, removal or new line can move.
-    recalculate_dc_status(locked, actor=profile, reason_code=REASON_DC_EDITED)
+    # Skipped when only items were named (BOS-B2b, Q2): nothing the status or a bucket is
+    # worked out from has moved, and the BOS bucket of a site finished before SCM's
+    # confirmation existed would reopen for a link that says nothing about delivery.
+    if not only_items:
+        recalculate_dc_status(locked, actor=profile, reason_code=REASON_DC_EDITED)
 
     after = challan_snapshot(locked, lines_for_edit(locked))
     if added:
