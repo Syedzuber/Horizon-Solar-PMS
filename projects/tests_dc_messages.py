@@ -26,7 +26,7 @@ from django.urls import reverse
 from .models import (
     BOQ, DCLineItem, DeliveryChallan, Project, ProjectPhase, Task, UserProfile,
 )
-from .tests_grn_damage import stub_delivery_storage, with_grn_photo
+from .tests_grn_damage import stub_delivery_storage, with_grn_photo, with_page_figures
 
 
 def _profile(username, role):
@@ -92,11 +92,11 @@ class DcDetailMessageTests(TestCase):
     def test_grn_overridden_is_shown_once(self):
         # A first-time line through the override takes the on-behalf branch, so it needs
         # the reason; without one the view refuses and no success message is set.
-        page = self._post_and_follow(self.scm, 'override_grn', {
+        page = self._post_and_follow(self.scm, 'override_grn', with_page_figures({
             f'received_qty_{self.line.pk}': '10',
             f'damaged_qty_{self.line.pk}': '0',
             'grn_on_behalf_reason': 'Site engineer unreachable; verified over call',
-        })
+        }))
         self.assertEqual(page.count('GRN overridden'), 1)
 
 

@@ -50,7 +50,7 @@ from .models import (
     DCLineItem, DeliveryChallan, Project, ProjectPhase, StatusTransition, Task,
     TaskTemplate, TaskTemplatePhase, TaskTemplateTask, UserProfile,
 )
-from .tests_grn_damage import stub_delivery_storage, with_grn_photo
+from .tests_grn_damage import stub_delivery_storage, with_grn_photo, with_page_figures
 from .utils import resolve_residential_template
 
 
@@ -145,7 +145,7 @@ class GrnOnBehalfBase(TestCase):
     def _override(self, payload, actor=None):
         return _client_for(actor or self.scm).post(
             reverse('override_grn', args=[self.project.project_id, self.challan.pk]),
-            payload,
+            with_page_figures(payload),   # GRN-S
         )
 
     def _confirm_as_se(self, line, qty='10', damaged='0'):
@@ -640,9 +640,9 @@ class TaskPanelDisplayTests(TestCase):
     def _client_override(self, reason):
         response = _client_for(self.scm).post(
             reverse('override_grn', args=[self.site.project_id, self.challan.pk]),
-            {f'received_qty_{self.line.pk}': '10',
-             f'damaged_qty_{self.line.pk}': '0',
-             'grn_on_behalf_reason': reason},
+            with_page_figures({f'received_qty_{self.line.pk}': '10',
+                               f'damaged_qty_{self.line.pk}': '0',
+                               'grn_on_behalf_reason': reason}),
         )
         self.assertEqual(response.status_code, 302)
         self.line.refresh_from_db()

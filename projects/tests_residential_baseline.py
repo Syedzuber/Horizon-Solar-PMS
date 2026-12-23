@@ -80,7 +80,7 @@ from .models import (
     PaymentMilestone, PaymentRequest, Project, ProjectDocument, SystemSettings, Task,
     UserProfile, Vendor, VendorOrder, get_standard_boq_items,
 )
-from .tests_grn_damage import stub_delivery_storage, with_grn_photo
+from .tests_grn_damage import stub_delivery_storage, with_grn_photo, with_page_figures
 from .utils import (
     INVOICE_TASK_NAMES, RESIDENTIAL_FINANCE_ASSIGNEE_EMAIL,
     RESIDENTIAL_FINANCE_CONFIRMATION_TASK_NAMES, add_calendar_days, assign_tasks_to,
@@ -765,9 +765,10 @@ class DeliveryGRNWorkflowTests(ResidentialBaselineBase):
                 patch('projects.delivery_storage._client'):
             _client_for(self.se_a).post(
                 reverse('confirm_grn', args=[self.project_a.project_id, challan.pk]),
-                {f'received_qty_{item.pk}': '6', f'damaged_qty_{item.pk}': '2',
-                 f'damage_photos_{item.pk}': photo,
-                 'damage_description': 'Two panels cracked across the glass'},
+                with_page_figures({
+                    f'received_qty_{item.pk}': '6', f'damaged_qty_{item.pk}': '2',
+                    f'damage_photos_{item.pk}': photo,
+                    'damage_description': 'Two panels cracked across the glass'}),
             )
         item.refresh_from_db(); challan.refresh_from_db()
         self.assertEqual(item.condition, DCLineItem.PARTIAL)
@@ -790,7 +791,7 @@ class DeliveryGRNWorkflowTests(ResidentialBaselineBase):
         )
         _client_for(self.scm).post(
             reverse('override_grn', args=[self.project_a.project_id, challan.pk]),
-            {f'received_qty_{item.pk}': '10', f'damaged_qty_{item.pk}': '0'},
+            with_page_figures({f'received_qty_{item.pk}': '10', f'damaged_qty_{item.pk}': '0'}),
         )
         item.refresh_from_db(); challan.refresh_from_db()
         self.assertEqual(item.received_quantity, Decimal('10.00'))

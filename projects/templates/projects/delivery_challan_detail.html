@@ -484,8 +484,11 @@ for SCM and Admin (the view splits them off), and only they see the Withdraw con
       refused submission, and neither can documents, so attach the photos and documents again.
     </div>
     {% endif %}
+    {% comment %}GRN-S: autocomplete off on both GRN forms. After the Back button Chrome fetches the
+    page again, new hidden figures included, then puts the typed figures back in the boxes,
+    so an old figure would pass the check. Off, the boxes stay as the server drew them.{% endcomment %}
     <form method="post" action="{% url 'confirm_grn' project.project_id challan.pk %}"
-          enctype="multipart/form-data" data-grn-form>
+          enctype="multipart/form-data" data-grn-form autocomplete="off">
       {% csrf_token %}
       <div class="table-responsive">
         <table class="table table-sm grn-lines">
@@ -514,6 +517,11 @@ for SCM and Admin (the view splits them off), and only they see the Withdraw con
               box skips the line, and a blank Damaged box on a recorded line counts as 0. SE
               form only; the SCM override form below keeps its boxes (W5).{% endcomment %}
               <td class="grn-field" data-label="Total received so far (including earlier deliveries)">
+                {% comment %}GRN-S: what this line showed when the page was opened, compared on save
+                (grn_damage.check_page_figures). A refused page carries the values it came with.{% endcomment %}
+                <input type="hidden" name="seen_received_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_received }}{% else %}{{ item.received_quantity|default_if_none:'' }}{% endif %}">
+                <input type="hidden" name="seen_damaged_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_damaged }}{% else %}{{ item.damaged_quantity }}{% endif %}">
+                <input type="hidden" name="seen_notes_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}">
                 <input type="number" name="received_qty_{{ item.pk }}"
                        class="form-control form-control-sm"
                        step="any" min="0" inputmode="decimal"
@@ -774,7 +782,7 @@ document.addEventListener('DOMContentLoaded', function () {
   <div class="modal-dialog modal-xl">
     <div class="modal-content">
       <form method="post" action="{% url 'override_grn' project.project_id challan.pk %}"
-            enctype="multipart/form-data" data-grn-form>
+            enctype="multipart/form-data" data-grn-form autocomplete="off">
         {% csrf_token %}
         <div class="modal-header">
           <h5 class="modal-title" id="editGrnModalLabel">
@@ -845,6 +853,11 @@ document.addEventListener('DOMContentLoaded', function () {
                   <td class="small grn-desc">{{ item.item_description }}</td>
                   <td class="text-end text-muted grn-ordered" data-label="Ordered">{{ item.ordered_quantity }} {{ item.unit }}</td>
                   <td class="grn-field" data-label="Total received so far (including earlier deliveries)">
+                    {% comment %}GRN-S: what this line showed when the page was opened, compared on save
+                    (grn_damage.check_page_figures). A refused page carries the values it came with.{% endcomment %}
+                    <input type="hidden" name="seen_received_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_received }}{% else %}{{ item.received_quantity|default_if_none:'' }}{% endif %}">
+                    <input type="hidden" name="seen_damaged_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_damaged }}{% else %}{{ item.damaged_quantity }}{% endif %}">
+                    <input type="hidden" name="seen_notes_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}">
                     <input type="number" name="received_qty_{{ item.pk }}"
                            class="form-control form-control-sm"
                            step="any" min="0" inputmode="decimal"

@@ -12,11 +12,13 @@ set back to 0 leaves its photos and the Issue alone and adds a Comment (R7).
 
 THE ORDER, which is what makes it all-or-nothing (R8). The two views call, in turn:
 
+    check_page_figures()    GRN-S: the figures the page showed against the stored ones
     plan_damage()           reads, writes nothing, uploads nothing; every refusal is here
     upload_planned_photos() before the transaction; a partial run discards itself
     -- transaction.atomic() --
     lock_challan()          the challan row, so two GRNs cannot both raise an Issue
-    reload_grn_lines()      DG-L: the lines again, as they are under the lock
+    reload_grn_lines()      DG-L: the lines again, as they are under the lock, and
+                            GRN-S: check_page_figures() again, on those fresh rows
     recheck_damage_plan()   DG-L: plan_damage's checks again, on those fresh rows
     (the view's line saves, on the fresh rows, receipt columns only)
     record_damage()         Issue / Comment / photo rows, after a fresh Issue lookup
@@ -34,10 +36,18 @@ the lock, and a GRN whose basis moved meanwhile is refused with the draft kept
 (ChallanChangedMeanwhile). The damage Issue appearing or closing is NOT such a move: that
 race stays record_damage()'s (ruling QK, DG-L Q2).
 
+GRN-S, WHY THE FORM CARRIES FIGURES. DG-L sees only a change made after Save was pressed.
+Both forms post every recorded line back, so a page opened before a correction put the old
+figure back over it, without a word. Each line now posts the received, damaged and note it
+showed when opened (seen_* fields); a line that no longer holds them refuses the whole GRN
+(ReceiptsChanged). Those fields are only ever COMPARED: a receipt's "before" still comes
+from the rows read under the lock.
+
 This module imports models, storage, permissions and the notification senders; it is
 imported by views.py and never imports it, so there is no cycle.
 """
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef
@@ -48,7 +58,8 @@ from .delivery_storage import (
     validate_damage_photo,
 )
 from .models import (
-    Comment, DCLineDamagePhoto, DeliveryChallan, Issue, REASON_CREATED, log_activity,
+    Comment, DCLineDamagePhoto, DeliveryChallan, GoodsReceiptLine, Issue, REASON_CREATED,
+    _qty_text, log_activity,
 )
 from .notifications import send_notification
 from .notify import notify, resolve_recipients
@@ -76,6 +87,24 @@ _GRN_DRAFT_SESSION_KEY = 'grn_draft'
 #: DG-L: the refusal when the challan moved between the page and the lock.
 GRN_CHANGED_MEANWHILE = ('This challan changed while you were saving — please check and '
                          'submit again.')
+
+#: GRN-S (S3): the refusal when a line no longer holds what the page showed.
+RECEIPTS_CHANGED = ('Receipts changed after you opened this page. Please check the new '
+                    'figures and save again.')
+
+#: GRN-S: the same refusal for an engineer whose challan was completed meanwhile. Their
+#: page has no form left, so it cannot ask them to save again.
+RECEIPTS_CHANGED_RECEIVED = ('Receipts changed after you opened this page. This challan is '
+                             'now fully received. If a figure is wrong, ask SCM to correct '
+                             'it.')
+
+#: GRN-S (S1): the hidden fields carrying what a line showed when the page was opened.
+SEEN_RECEIVED_FIELD = 'seen_received_{}'
+SEEN_DAMAGED_FIELD = 'seen_damaged_{}'
+SEEN_NOTES_FIELD = 'seen_notes_{}'
+
+#: GRN-S: a note longer than this is cut in the refusal message; the page shows it whole.
+_NOTE_IN_MESSAGE_MAX = 60
 
 #: DG-L: what the GRN form shows about a line, and so what the person relied on. A change
 #: to any of these on a posted line refuses the GRN (ruling Q1). The same four columns as
@@ -114,33 +143,97 @@ def _line_label(item):
 # box is shown back as typed. Files cannot be put back into a file input, which is why
 # the page says photos must be attached again.
 
-def stash_grn_draft(request, challan, which, line_items):
+def stash_grn_draft(request, challan, which, line_items, changed_lines=None):
+    """Park what was typed for the next render of the challan page.
+
+    GRN-S: the seen_* values go back exactly as they were posted, so a page refused for
+    any other reason still carries the figures it was OPENED with. Reading them afresh
+    here would let an old figure, shown back in its box, pass the check on the next save.
+    Only a ReceiptsChanged refusal passes `changed_lines` (its fresh rows) and moves the
+    page on to the new figures (S4). A line the form did not post was not on that page:
+    it is left out, and is drawn as stored.
+    """
     post = request.POST
+    build = _posted_entry if changed_lines is None else _refreshed_entry
+    entries = {str(item.pk): build(post, item)
+               for item in (line_items if changed_lines is None else changed_lines)
+               if f'received_qty_{item.pk}' in post}
     request.session[_GRN_DRAFT_SESSION_KEY] = {
         'where': f'grn:{challan.pk}:{which}',
-        'lines': {
-            str(item.pk): {
-                'received': post.get(f'received_qty_{item.pk}', '').strip(),
-                'damaged': post.get(f'damaged_qty_{item.pk}', '').strip(),
-                'notes': post.get(f'grn_notes_{item.pk}', '').strip(),
-            }
-            for item in line_items
-        },
+        'lines': {pk: typed for pk, (typed, _seen) in entries.items()},
+        'seen': {pk: seen for pk, (_typed, seen) in entries.items()},
         'description': post.get(DAMAGE_DESCRIPTION_FIELD, '').strip(),
         'on_behalf_reason': post.get('grn_on_behalf_reason', '').strip(),
     }
 
 
+def _posted_entry(post, item):
+    """One line's draft, every value as posted: (what was typed, what the page showed)."""
+    typed = {
+        'received': post.get(f'received_qty_{item.pk}', '').strip(),
+        'damaged': post.get(f'damaged_qty_{item.pk}', '').strip(),
+        'notes': post.get(f'grn_notes_{item.pk}', '').strip(),
+    }
+    return typed, {
+        'seen_received': post.get(SEEN_RECEIVED_FIELD.format(item.pk), ''),
+        'seen_damaged': post.get(SEEN_DAMAGED_FIELD.format(item.pk), ''),
+        'seen_notes': post.get(SEEN_NOTES_FIELD.format(item.pk), ''),
+    }
+
+
+def _refreshed_entry(post, item):
+    """One line's draft after ReceiptsChanged (S4): `item` is the row as it is now.
+
+    Decided box by box, not line by line: a person who typed only the damaged count did
+    not type the old received figure beside it, and keeping that would offer the undone
+    figure again. A box counts as typed when it differs from what the page showed.
+
+    With no usable seen_* values (S5, a page open during the deploy) a typed figure
+    cannot be told from an old one. A recorded line then shows what is stored; a line
+    never recorded has nothing to undo, so it keeps what was posted.
+    """
+    entry, _old_seen = _posted_entry(post, item)
+    recorded = item.received_quantity is not None
+    seen = _seen_figures(post, item)
+    if seen is None:
+        typed = dict.fromkeys(('received', 'damaged', 'notes'), not recorded)
+    else:
+        received, damaged, notes = seen
+        typed = {
+            'received': _number(entry['received']) != received,
+            'damaged': _number(entry['damaged'] or '0') != damaged,
+            # The note box is one line, so the browser drops a stored line break from it
+            # but not from the hidden field: compared without breaks.
+            'notes': (_plain_note(entry['notes']).replace('\n', '')
+                      != notes.replace('\n', '')),
+        }
+    stored_received = str(item.received_quantity) if recorded else ''
+    if not typed['received']:
+        entry['received'] = stored_received
+    # A never-recorded line keeps its box as posted: the SE form shows it blank (W4).
+    if not typed['damaged'] and recorded:
+        entry['damaged'] = str(item.damaged_quantity)
+    if not typed['notes']:
+        entry['notes'] = item.grn_notes or ''
+    return entry, {'seen_received': stored_received,
+                   'seen_damaged': str(item.damaged_quantity),
+                   'seen_notes': item.grn_notes or ''}
+
+
 def pop_grn_draft(request, challan):
     """The draft stashed for `challan`, with `which` ('confirm' or 'override') added, or
-    None. Removed from the session when returned, so only the next render shows it."""
+    None. Removed from the session when returned, so only the next render shows it.
+    GRN-S: each line's page figures (seen_*) are handed over with its typed values."""
     draft = request.session.get(_GRN_DRAFT_SESSION_KEY)
     if not draft:
         return None
     for which in (GRN_DRAFT_CONFIRM, GRN_DRAFT_OVERRIDE):
         if draft.get('where') == f'grn:{challan.pk}:{which}':
             del request.session[_GRN_DRAFT_SESSION_KEY]
-            return dict(draft, which=which)
+            seen = draft.get('seen', {})
+            lines = {pk: {**typed, **seen.get(pk, {})}
+                     for pk, typed in draft['lines'].items()}
+            return dict(draft, which=which, lines=lines)
     return None
 
 
@@ -362,7 +455,123 @@ class ChallanChangedMeanwhile(Exception):
     the uploads and keep the draft, exactly as for DamageIssueClosed."""
 
 
-def reload_grn_lines(locked, grn_lines):
+class ReceiptsChanged(ChallanChangedMeanwhile):
+    """GRN-S: a line no longer holds what the page showed, or the page did not say what it
+    showed (S5). `errors` is one message per entry; `lines` the challan's rows as they are
+    now, from which stash_grn_draft() moves the page on to the new figures."""
+
+    def __init__(self, errors, lines):
+        super().__init__(errors[0])
+        self.errors = errors
+        self.lines = lines
+
+
+def _number(text):
+    """The Decimal in `text`, None when blank, or `text` itself when it is not a number,
+    which equals no stored figure. 4, 4.0 and 4.00 compare equal; blank is not 0."""
+    text = (text or '').strip()
+    if not text:
+        return None
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return text
+    return value if value.is_finite() else text
+
+
+def _plain_note(text):
+    """A note as compared: browsers post a line break as CRLF whatever was stored, so
+    without this every multi-line note would read as changed. The ends are stripped
+    because the views strip a note before saving it."""
+    return (text or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+
+
+def _seen_figures(post, item):
+    """(received, damaged, note) as the page showed them for `item`, or None when a field
+    is missing or unreadable. Received None means the line had never been recorded."""
+    received, damaged, notes = (post.get(name.format(item.pk)) for name in (
+        SEEN_RECEIVED_FIELD, SEEN_DAMAGED_FIELD, SEEN_NOTES_FIELD))
+    if received is None or damaged is None or notes is None:
+        return None
+    received, damaged = _number(received), _number(damaged)
+    if isinstance(received, str) or not isinstance(damaged, Decimal):
+        return None
+    return received, damaged, _plain_note(notes)
+
+
+def _last_changes(items):
+    """{line pk: its newest GoodsReceiptLine}. Every write of these figures leaves one,
+    so the newest says who made the line what it is now. One query, asked only when a
+    GRN is being refused."""
+    newest = {}
+    rows = (GoodsReceiptLine.objects.filter(dc_line__in=[item.pk for item in items])
+            .select_related('receipt__recorded_by__user').order_by('-receipt_id'))
+    for row in rows:
+        newest.setdefault(row.dc_line_id, row)
+    return newest
+
+
+def _changed_message(item, seen, last, actor):
+    """'Inverter — Inverter 5kW: received 6 → 4, changed by Asha Rao (GRN-000052).'"""
+    def quoted(note):
+        short = (note if len(note) <= _NOTE_IN_MESSAGE_MAX
+                 else note[:_NOTE_IN_MESSAGE_MAX].rstrip() + '…')
+        return f'“{short}”' if note else 'blank'
+
+    received, damaged, notes = seen
+    parts = []
+    if received != item.received_quantity:
+        old, new = ('blank' if value is None else _qty_text(value)
+                    for value in (received, item.received_quantity))
+        parts.append(f'received {old} → {new}')
+    if damaged != item.damaged_quantity:
+        parts.append(f'damaged {_qty_text(damaged)} → {item.damaged_quantity}')
+    if notes != _plain_note(item.grn_notes):
+        parts.append(f'note {quoted(notes)} → {quoted(_plain_note(item.grn_notes))}')
+    who = ''
+    # Named only when that receipt left the line holding what it holds now; anything
+    # else (an admin edit) would blame the wrong person.
+    if (last is not None and last.receipt.recorded_by_id
+            and last.received_after == item.received_quantity
+            and last.damaged_after == item.damaged_quantity
+            and _plain_note(last.grn_notes) == _plain_note(item.grn_notes)):
+        name = ('you' if last.receipt.recorded_by_id == actor.pk
+                else _name(last.receipt.recorded_by))
+        who = f', changed by {name} ({last.receipt.number})'
+    return f'{_line_label(item)}: {", ".join(parts)}{who}.'
+
+
+def check_page_figures(post, lines, actor, *, form_closed=False):
+    """GRN-S (S2, S5): raise ReceiptsChanged unless every line the form posted still holds
+    the received, damaged and note the page showed. Writes nothing.
+
+    Both views ask it twice. FIRST, before any other refusal or upload, so an old page is
+    told so rather than asked for a photo. Again under the lock, from reload_grn_lines(),
+    for a change committed while this GRN was uploading. A line the form did not post was
+    added after the page was opened: the GRN does not write it, so it is not asked about.
+    `form_closed` is confirm_grn's, True on a Received challan: it picks the wording only.
+    """
+    lines = list(lines)
+    missing, changed = False, []
+    for item in lines:
+        if f'received_qty_{item.pk}' not in post:
+            continue
+        seen = _seen_figures(post, item)
+        if seen is None:
+            missing = True
+        elif seen != (item.received_quantity, item.damaged_quantity,
+                      _plain_note(item.grn_notes)):
+            changed.append((item, seen))
+    if not missing and not changed:
+        return
+    last = _last_changes([item for item, _seen in changed]) if changed else {}
+    raise ReceiptsChanged(
+        [RECEIPTS_CHANGED_RECEIVED if form_closed else RECEIPTS_CHANGED] + [
+            _changed_message(item, seen, last.get(item.pk), actor) for item, seen in changed],
+        lines)
+
+
+def reload_grn_lines(locked, grn_lines, post, actor, *, form_closed=False):
     """The challan's lines as they are now, and `grn_lines` with each item swapped for its
     fresh row. Call right after lock_challan(), with the row it returned. One query.
 
@@ -370,6 +579,10 @@ def reload_grn_lines(locked, grn_lines):
     copy would INSERT it again) or differs in a GRN_LINE_BASIS column (the receipt would
     be recorded against an item the person never saw). Lines added meanwhile, and lines
     the GRN skipped, are not its business: it writes neither.
+
+    GRN-S: then asks check_page_figures() of the fresh rows, skipped lines included, and
+    lets its ReceiptsChanged through. After the check above, so an edited line is refused
+    in its own words.
     """
     fresh_lines = list(locked.line_items.all())
     by_pk = {line.pk: line for line in fresh_lines}
@@ -380,6 +593,7 @@ def reload_grn_lines(locked, grn_lines):
                                 for name in GRN_LINE_BASIS):
             raise ChallanChangedMeanwhile(GRN_CHANGED_MEANWHILE)
         rebound.append((fresh, received_qty, damaged_qty, condition, grn_notes))
+    check_page_figures(post, fresh_lines, actor, form_closed=form_closed)
     return fresh_lines, rebound
 
 

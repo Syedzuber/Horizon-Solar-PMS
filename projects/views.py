@@ -438,8 +438,8 @@ from .delivery_storage import (
 # two GRN views only call it in its fixed order (see that module's docstring).
 from .grn_damage import (
     ChallanChangedMeanwhile, DamageIssueClosed, GRN_CHANGED_MEANWHILE, GRN_DRAFT_CONFIRM,
-    GRN_DRAFT_OVERRIDE, GRN_RECEIPT_FIELDS, OPEN_DAMAGE_ISSUE_STATUSES,
-    damage_message, discard_stored, lock_challan,
+    GRN_DRAFT_OVERRIDE, GRN_RECEIPT_FIELDS, OPEN_DAMAGE_ISSUE_STATUSES, ReceiptsChanged,
+    check_page_figures, damage_message, discard_stored, lock_challan,
     notify_delivery_issue_raised, plan_damage, pop_grn_draft, recheck_damage_plan,
     record_damage, reload_grn_lines, stash_grn_draft, upload_planned_photos,
 )
@@ -19436,15 +19436,17 @@ def _read_grn_lines(request, line_items):
     return lines, errors
 
 
-def _refuse_grn(request, challan, which, line_items, errors, closing):
+def _refuse_grn(request, challan, which, line_items, errors, closing, changed_lines=None):
     """Refuse a GRN submission: one error message per reason, then `closing`, with the
     typed values parked for the next render (DG-B, R11). Writes nothing else; the caller
-    redirects to the challan page, as every GRN refusal always has."""
+    redirects to the challan page, as every GRN refusal always has. `changed_lines`
+    (GRN-S) is ReceiptsChanged.lines and nothing else: it moves the page on to the new
+    figures, where every other refusal keeps the ones the page was opened with."""
     for error in errors:
         messages.error(request, error)
     if closing:
         messages.error(request, closing)
-    stash_grn_draft(request, challan, which, line_items)
+    stash_grn_draft(request, challan, which, line_items, changed_lines)
 
 
 @login_required
@@ -19474,6 +19476,8 @@ def confirm_grn(request, project_id, dc_id):
     GRN-P: a submission that raises any line's received quantity must carry at least one
     image — a damage photo or a JPG/PNG receipt document — or it is refused with the
     document refusals, before any upload, draft kept (goods_receipts.receipt_photo_errors).
+    GRN-S: a page opened before a newer receipt or correction is refused, not saved over
+    it (grn_damage.check_page_figures), before any other refusal and again under the lock.
     Access: Site Engineer only. POST only.
     """
     if request.method != 'POST':
@@ -19510,16 +19514,29 @@ def confirm_grn(request, project_id, dc_id):
     if challan.project.project_id != project_id:
         raise Http404
 
-    # SE cannot confirm an already-Received DC — button is hidden in UI but guard here too
+    today      = date.today()
+    line_items = challan.line_items.all()
+    back = redirect('delivery_challan_detail', project_id=project_id, dc_id=dc_id)
+
+    # GRN-S: an old page is refused first, before any other refusal or upload, so it is
+    # told what changed instead of being asked for a photo it would then save old
+    # figures with. Asked again under the lock by reload_grn_lines().
+    try:
+        check_page_figures(request.POST, line_items, profile,
+                           form_closed=challan.status == DeliveryChallan.RECEIVED)
+    except ReceiptsChanged as exc:
+        _refuse_grn(request, challan, GRN_DRAFT_CONFIRM, line_items, exc.errors,
+                    'The GRN was not recorded.', changed_lines=exc.lines)
+        return back
+
+    # SE cannot confirm an already-Received DC — button is hidden in UI but guard here too.
+    # After the check above (GRN-S Q3): an engineer whose challan was completed while the
+    # page was open is told what changed, not shown a bare 403.
     if challan.status == DeliveryChallan.RECEIVED:
         return HttpResponseForbidden()
 
-    today      = date.today()
-    line_items = challan.line_items.all()
-
     # Every line is read before any is saved: a refused box refuses the whole GRN, with
     # no line written and no status recalculated.
-    back = redirect('delivery_challan_detail', project_id=project_id, dc_id=dc_id)
     grn_lines, qty_errors = _read_grn_lines(request, line_items)
     if qty_errors:
         _refuse_grn(request, challan, GRN_DRAFT_CONFIRM, line_items, qty_errors,
@@ -19587,11 +19604,14 @@ def confirm_grn(request, project_id, dc_id):
             # and the lines are the rows read under the lock, and a GRN whose basis moved
             # is refused (grn_damage.ChallanChangedMeanwhile).
             challan = lock_challan(challan)
+            fresh_lines, grn_lines = reload_grn_lines(
+                challan, grn_lines, request.POST, profile,
+                form_closed=challan.status == DeliveryChallan.RECEIVED)
             # The pre-lock Received guard, asked again: an SCM override may have closed
             # the challan meanwhile. Refused with the draft kept, not a bare 403 (Q4).
+            # After the reload, so changed figures are named when that is what closed it.
             if challan.status == DeliveryChallan.RECEIVED:
                 raise ChallanChangedMeanwhile(GRN_CHANGED_MEANWHILE)
-            fresh_lines, grn_lines = reload_grn_lines(challan, grn_lines)
             recheck_damage_plan(damage_plan, challan, fresh_lines, grn_lines)
             # 4a: "changed" asked again of the fresh rows. A GRN that committed the same
             # values in the window leaves such a line unchanged, and it is not saved; if
@@ -19611,8 +19631,9 @@ def confirm_grn(request, project_id, dc_id):
                 item.grn_date          = today
                 item.grn_confirmed_by  = profile
                 item.grn_notes         = grn_notes
-                # Receipt columns only: a second GRN's values in the window are
-                # overwritten by this one (last writer wins, DG-L Q3), nothing else is.
+                # Receipt columns only, so nothing else is written back. "Last writer
+                # wins" (DG-L Q3) no longer holds for receipts: GRN-S replaced it on
+                # 23 Dec 2026, and a second GRN's values in the window refuse this one.
                 item.save(update_fields=GRN_RECEIPT_FIELDS)
 
             # G2: the numbered receipt, from the fresh rows just saved, in this
@@ -19641,8 +19662,9 @@ def confirm_grn(request, project_id, dc_id):
     except (DamageIssueClosed, ChallanChangedMeanwhile) as exc:
         discard_stored(stored_photos)
         discard_receipt_documents(stored_documents)
-        _refuse_grn(request, challan, GRN_DRAFT_CONFIRM, line_items, [str(exc)],
-                    'The GRN was not recorded.')
+        _refuse_grn(request, challan, GRN_DRAFT_CONFIRM, line_items,
+                    getattr(exc, 'errors', [str(exc)]), 'The GRN was not recorded.',
+                    changed_lines=getattr(exc, 'lines', None))
         return back
     except Exception:
         # Rolled back, so no photo or document row records these uploads. Re-raised: a
@@ -19747,6 +19769,7 @@ def override_grn(request, project_id, dc_id):
     NTF-DCG 4a: as in confirm_grn — changed lines only, empty refused — and the receipt
     is always kind 'correction', carrying the on-behalf reason when a line used it.
     NTF-DCG 4b: the same optional documents as confirm_grn, linked to the correction.
+    GRN-S: a page opened before a newer receipt is refused, as in confirm_grn.
     Access: SCM role, and project scope. POST only.
     """
     if request.method != 'POST':
@@ -19778,6 +19801,16 @@ def override_grn(request, project_id, dc_id):
     # ── First pass: parse and decide. Writes NOTHING. ──────────────────────────
     pending      = []
     any_on_behalf = False
+
+    # GRN-S: an old page is refused first, before any other refusal or upload, so it is
+    # told what changed instead of being asked for a photo it would then save old
+    # figures with. Asked again under the lock by reload_grn_lines().
+    try:
+        check_page_figures(request.POST, line_items, profile)
+    except ReceiptsChanged as exc:
+        _refuse_grn(request, challan, GRN_DRAFT_OVERRIDE, line_items, exc.errors,
+                    'The GRN was not changed.', changed_lines=exc.lines)
+        return back
 
     grn_lines, qty_errors = _read_grn_lines(request, line_items)
 
@@ -19852,7 +19885,8 @@ def override_grn(request, project_id, dc_id):
             # RACE (DG-L), as in confirm_grn: from here on `challan` and the lines are
             # the rows read under the lock, and a GRN whose basis moved is refused.
             challan = lock_challan(challan)
-            fresh_lines, grn_lines = reload_grn_lines(challan, grn_lines)
+            fresh_lines, grn_lines = reload_grn_lines(challan, grn_lines, request.POST,
+                                                      profile)
             recheck_damage_plan(damage_plan, challan, fresh_lines, grn_lines)
             # The first pass decided first-time or correction, and with it whether the
             # on-behalf reason was required, on the pre-lock copies. An SE confirming a
@@ -19889,7 +19923,8 @@ def override_grn(request, project_id, dc_id):
                 # Otherwise grn_confirmed_by is NOT overwritten, and the on-behalf pair is
                 # left exactly as it stands -- correcting a quantity does not change who
                 # received the material, nor how that receipt was captured.
-                # Receipt columns only, as in confirm_grn (last writer wins, DG-L Q3).
+                # Receipt columns only, as in confirm_grn. "Last writer wins" (DG-L Q3)
+                # was replaced for receipts by GRN-S on 23 Dec 2026.
                 item.save(update_fields=GRN_RECEIPT_FIELDS)
 
             # G2/G5: always a correction, a first-time on-behalf entry included; the
@@ -19921,8 +19956,9 @@ def override_grn(request, project_id, dc_id):
     except (DamageIssueClosed, ChallanChangedMeanwhile) as exc:
         discard_stored(stored_photos)
         discard_receipt_documents(stored_documents)
-        _refuse_grn(request, challan, GRN_DRAFT_OVERRIDE, line_items, [str(exc)],
-                    'The GRN was not changed.')
+        _refuse_grn(request, challan, GRN_DRAFT_OVERRIDE, line_items,
+                    getattr(exc, 'errors', [str(exc)]), 'The GRN was not changed.',
+                    changed_lines=getattr(exc, 'lines', None))
         return back
     except Exception:
         # Rolled back, so no photo or document row records these uploads. Re-raised: a

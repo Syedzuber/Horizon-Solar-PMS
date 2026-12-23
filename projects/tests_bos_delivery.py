@@ -39,6 +39,7 @@ from .models import (
     recalculate_dc_status,
 )
 from .tests_capex_template import _activate, _profile, _project, _seed_capex, _seed_opex
+from .tests_grn_damage import with_page_figures
 from .utils import resolve_residential_template
 
 NOTE = 'Checked against the order list'
@@ -93,7 +94,8 @@ class BosHelpers:
                 mock.patch('projects.views.upload_planned_photos', return_value=[]), \
                 mock.patch('projects.views.record_damage', return_value=None):
             response = (client or self.client_for(self.scm)).post(
-                reverse('override_grn', args=[dc.project.project_id, dc.pk]), data)
+                reverse('override_grn', args=[dc.project.project_id, dc.pk]),
+                with_page_figures(data))   # GRN-S
         assert response.status_code == 302, response.status_code
 
     def task(self, code='DELIVERY_BOS_KIT', site=None):

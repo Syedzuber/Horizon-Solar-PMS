@@ -44,7 +44,7 @@ from .models import (
     DCLineItem, DeliveryChallan, GoodsReceipt, Project, ProjectPhase, Task,
     derive_dc_status, recalculate_dc_status,
 )
-from .tests_grn_damage import with_grn_photo
+from .tests_grn_damage import with_grn_photo, with_page_figures
 
 BUCKET = 'Horizon-PMS-Delivery-test'
 
@@ -119,7 +119,7 @@ class DcStatusRuleBase(TestCase):
         for line, (received, damaged) in values.items():
             data[f'received_qty_{line.pk}'] = received
             data[f'damaged_qty_{line.pk}'] = damaged
-        return data
+        return with_page_figures(data)   # GRN-S
 
     def confirm(self, values):
         """An SE GRN; GRN-P: a raise gets a delivery photo (tests_grn_damage.with_grn_photo)."""

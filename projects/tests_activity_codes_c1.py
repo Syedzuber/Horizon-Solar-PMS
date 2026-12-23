@@ -48,7 +48,7 @@ from .report_activity import (CODE_KIND_LABELS, ENTITY_KIND_LABELS, action_kind_
                               activity_report)
 from .site_breakdown import site_breakdown
 from .site_dashboard import human_activity_q, is_human_activity
-from .tests_grn_damage import stub_delivery_storage, with_grn_photo
+from .tests_grn_damage import stub_delivery_storage, with_grn_photo, with_page_figures
 from .tests_report_foundations import DAY, ActivityFixture, day_period, ist
 from .tests_residential_baseline import (ResidentialBaselineBase, _client_for, _pdf, _photo,
                                          _profile)
@@ -471,7 +471,8 @@ class ViewCodeTests(ResidentialBaselineBase):
                          'grn_confirmed')
         _client_for(self.scm).post(
             reverse('override_grn', args=[self.project_a.project_id, challan.pk]),
-            {f'received_qty_{item.pk}': '10', f'damaged_qty_{item.pk}': '0'})
+            with_page_figures({f'received_qty_{item.pk}': '10',
+                               f'damaged_qty_{item.pk}': '0'}))
         self.assertEqual(self._row('SCM overrode GRN for DC', self.project_a).action_code,
                          'grn_overridden')
 

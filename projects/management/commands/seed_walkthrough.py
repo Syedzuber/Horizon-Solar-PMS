@@ -1365,6 +1365,11 @@ class Command(BaseCommand):
             for item in dc.line_items.order_by('pk'):
                 received, damaged = fn(item)
                 data[f'received_qty_{item.pk}'] = str(received)
+                # GRN-S: what the page showed for this line, as the form posts it.
+                data[f'seen_received_{item.pk}'] = ('' if item.received_quantity is None
+                                                       else str(item.received_quantity))
+                data[f'seen_damaged_{item.pk}'] = str(item.damaged_quantity)
+                data[f'seen_notes_{item.pk}'] = item.grn_notes
                 data[f'damaged_qty_{item.pk}'] = str(damaged)
                 data[f'grn_notes_{item.pk}'] = 'Checked at site.'
             # GRN dates are written with date.today(), which no clock can move — so the

@@ -37,7 +37,7 @@ from .models import (
     AppendOnlyViolation, DCLineDamagePhoto, DCLineItem, DeliveryChallan, GoodsReceipt,
     GoodsReceiptLine, ProjectPhase, Task,
 )
-from .tests_grn_damage import GrnDamageBase, _profile, jpg
+from .tests_grn_damage import GrnDamageBase, _profile, jpg, with_page_figures
 
 TOTAL_LABEL = 'Total received so far (including earlier deliveries)'
 
@@ -119,9 +119,9 @@ class ConfirmReceiptTests(ReceiptBase):
     def test_a_notes_only_change_is_recorded(self):
         self.confirm({self.panels: ('6', '0', [])})
         self.login(self.se)
-        self.client.post(reverse('confirm_grn', args=[self.site.project_id, self.dc.pk]), {
+        self.client.post(reverse('confirm_grn', args=[self.site.project_id, self.dc.pk]), with_page_figures({
             f'received_qty_{self.panels.pk}': '6', f'damaged_qty_{self.panels.pk}': '0',
-            f'grn_notes_{self.panels.pk}': 'one crate opened for count'})
+            f'grn_notes_{self.panels.pk}': 'one crate opened for count'}))
         second = self.receipts()[1]
         line = self.lines_of(second)[self.panels.pk]
         self.assertEqual((line.received_change, line.grn_notes),
@@ -224,7 +224,11 @@ class NoReceiptOnFailureTests(ReceiptBase):
 
         with mock.patch('projects.views.upload_planned_photos', side_effect=other_grn_then_upload):
             response = self.confirm({self.panels: ('10', '0', [])})
-        self.assertIn(grn_damage.GRN_CHANGED_MEANWHILE, self.messages_of(response))
+        self.assertEqual(self.messages_of(response)[-3:], [
+            grn_damage.RECEIPTS_CHANGED,
+            f'Solar Modules — Panel 540Wp: received blank → 10, note blank → '
+            f'“note {self.panels.pk}”.',
+            'The GRN was not recorded.'])
         self.assertEqual(self.receipts(), [])
         self.panels.refresh_from_db()
         self.assertEqual(self.panels.grn_confirmed_by, self.se_b)

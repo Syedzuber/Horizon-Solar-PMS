@@ -52,8 +52,8 @@ from django.utils import timezone
 from . import grn_damage
 from .models import (
     ActivityLog, AppendOnlyViolation, Comment, DCLineDamagePhoto, DCLineItem,
-    DeliveryChallan, Issue, Notification, NotificationLog, Project, ProjectPhase, Task,
-    UserProfile,
+    DeliveryChallan, GoodsReceipt, Issue, Notification, NotificationLog, Project,
+    ProjectPhase, Task, UserProfile,
 )
 from .notify_registry import NOTIFICATION_EVENTS
 
@@ -106,6 +106,21 @@ def _files(value):
     return [value]
 
 
+def with_page_figures(data):
+    """`data` (a POST to either GRN view) plus GRN-S's hidden fields: the received,
+    damaged and note each posted line holds NOW, as the page would have shown them had it
+    been opened a moment ago. A field a test sets itself is left alone, so a test of an
+    old page passes its own old figures."""
+    data = dict(data)
+    posted = [int(key.rsplit('_', 1)[1]) for key in data if key.startswith('received_qty_')]
+    for pk, received, damaged, notes in DCLineItem.objects.filter(pk__in=posted).values_list(
+            'pk', 'received_quantity', 'damaged_quantity', 'grn_notes'):
+        data.setdefault(f'seen_received_{pk}', '' if received is None else str(received))
+        data.setdefault(f'seen_damaged_{pk}', str(damaged))
+        data.setdefault(f'seen_notes_{pk}', notes)
+    return data
+
+
 def with_grn_photo(data):
     """`data` (a confirm_grn POST) plus what a Site Engineer attaches to satisfy GRN-P —
     one JPG typed "Delivery photo" in the next free receipt_doc slot — but ONLY when the
@@ -115,8 +130,10 @@ def with_grn_photo(data):
     (GRN-P tick ruling), and a post with other documents brings its own tick.
 
     "Raises" is the rule's own test (goods_receipts.receipt_photo_errors), asked of the
-    lines as stored now, one query; a box that does not parse is left to the view."""
-    data = dict(data)
+    lines as stored now, one query; a box that does not parse is left to the view.
+
+    GRN-S: every post also gets its page figures (with_page_figures)."""
+    data = with_page_figures(data)
     posted = {}
     for key, value in data.items():
         if key.startswith('received_qty_') and str(value).strip():
@@ -236,7 +253,7 @@ class GrnDamageBase(TestCase):
             data['damage_description'] = description
         if reason:
             data['grn_on_behalf_reason'] = reason
-        return data
+        return with_page_figures(data)   # GRN-S
 
     def confirm(self, lines, description='', actor=None, challan=None, project=None,
                 photo=True):
@@ -778,6 +795,12 @@ class ChangedMeanwhileTests(GrnDamageBase):
 
         return mock.patch('projects.views.upload_planned_photos', side_effect=change_then_upload)
 
+    def assert_refused_as_changed(self, response, *lines, closing='The GRN was not recorded.'):
+        """GRN-S: the refusal when the line figures themselves moved, naming each line."""
+        self.assertEqual(self.messages_of(response)[-len(lines) - 2:],
+                         [grn_damage.RECEIPTS_CHANGED, *lines, closing])
+        self.assertIn('grn_draft', self.client.session)
+
     def assert_refused(self, response, closing='The GRN was not recorded.'):
         # The last two: the redirect is not followed, so subTests' messages accumulate.
         self.assertEqual(self.messages_of(response)[-2:],
@@ -849,9 +872,10 @@ class ChangedMeanwhileTests(GrnDamageBase):
         added['line'].refresh_from_db()
         self.assertIsNone(added['line'].received_quantity)
 
-    def test_a_second_grn_in_the_window_the_later_one_writes_on_fresh_rows(self):
-        # DG-L Q3: the earlier GRN's values on a line both post are overwritten by the
-        # later one; its values on a line only it posted stay.
+    def test_a_second_grn_in_the_window_refuses_the_later_one(self):
+        # GRN-S, 23 Dec 2026, replacing DG-L Q3 ("last writer wins"): the later GRN's page
+        # did not show these values, so it is refused and both lines stay as the other
+        # GRN left them. No GRN number is used and the upload is discarded.
         def other_grn():
             DCLineItem.objects.filter(pk=self.panels.pk).update(
                 received_quantity=Decimal('9'), grn_confirmed_by=self.scm, grn_date=date.today(),
@@ -862,14 +886,16 @@ class ChangedMeanwhileTests(GrnDamageBase):
 
         with self.in_the_window(other_grn):
             response = self.confirm({self.panels: ('10', '0', [])})
+        self.assert_refused_as_changed(
+            response, 'Solar Modules — Panel 540Wp: received blank → 9, note blank → “SCM count”.')
         self.refresh(self.panels, self.inverter)
         self.assertEqual((self.panels.received_quantity, self.panels.grn_confirmed_by,
-                          self.panels.grn_notes), (Decimal('10'), self.se, f'note {self.panels.pk}'))
+                          self.panels.grn_notes), (Decimal('9'), self.scm, 'SCM count'))
         self.assertEqual((self.inverter.received_quantity, self.inverter.grn_notes),
                          (Decimal('1'), 'one short'))
-        # The status is decided on both GRNs' rows: the inverter is one short.
-        self.assertIn(CONFIRMED_WITH_PHOTO.format(status='Partially Received'),
-                      self.messages_of(response))
+        self.assertFalse(GoodsReceipt.objects.exists())
+        self.assertEqual(self.removes(), [mock.call([path]) for path in self.uploads()])
+        self.assertEqual(len(self.uploads()), 1, 'the refusal came after the upload')
 
     def test_damage_recorded_by_a_second_grn_in_the_window_refuses_the_later_one(self):
         # The page saw no damage, so the plan asked nothing; under the lock the line has
@@ -882,7 +908,8 @@ class ChangedMeanwhileTests(GrnDamageBase):
 
         with self.in_the_window(other_grn):
             response = self.confirm({self.panels: ('10', '0', [])})
-        self.assert_refused(response)
+        self.assert_refused_as_changed(
+            response, 'Solar Modules — Panel 540Wp: received blank → 10, damaged 0 → 2.')
         self.panels.refresh_from_db()
         self.assertEqual(self.panels.damaged_quantity, 2)
         self.assertFalse(Comment.objects.exists())
@@ -920,7 +947,9 @@ class ChangedMeanwhileTests(GrnDamageBase):
         with self.in_the_window(se_confirms):
             response = self.override({self.inverter: ('2', '0', [])},
                                      reason='Engineer phone dead at site')
-        self.assert_refused(response, closing='The GRN was not changed.')
+        self.assert_refused_as_changed(
+            response, 'Inverter — Inverter 5kW: received blank → 2.',
+            closing='The GRN was not changed.')
         self.inverter.refresh_from_db()
         self.assertEqual(self.inverter.grn_confirmed_by, self.se)
         self.assertFalse(self.inverter.grn_on_behalf)
