@@ -374,9 +374,10 @@ class PageTests(ReceiptBase):
     def test_both_forms_say_the_box_is_the_running_total(self):
         se_page = self.detail(self.se).content.decode()
         scm_page = self.detail(self.scm).content.decode()
-        self.assertIn(f'<th style="width:10rem;">{TOTAL_LABEL}</th>', se_page)
+        # BOS-B3: the engineer's form is a list, so the label sits above each line's box.
+        self.assertIn(f'<div class="small text-muted">{TOTAL_LABEL}</div>', se_page)
         self.assertIn(f'<th style="width:10rem;">{TOTAL_LABEL}</th>', scm_page)
-        self.assertIn(f'data-label="{TOTAL_LABEL}"', se_page)
+        self.assertEqual(se_page.count(TOTAL_LABEL), se_page.count('name="received_qty_'))
         self.assertIn(f'data-label="{TOTAL_LABEL}"', scm_page)
         self.assertNotIn('Received Qty', se_page + scm_page)
 

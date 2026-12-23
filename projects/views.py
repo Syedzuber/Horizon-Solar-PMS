@@ -438,11 +438,14 @@ from .delivery_storage import (
 # two GRN views only call it in its fixed order (see that module's docstring).
 from .grn_damage import (
     ChallanChangedMeanwhile, DamageIssueClosed, GRN_CHANGED_MEANWHILE, GRN_DRAFT_CONFIRM,
-    GRN_DRAFT_OVERRIDE, GRN_RECEIPT_FIELDS, OPEN_DAMAGE_ISSUE_STATUSES, ReceiptsChanged,
+    GRN_DRAFT_OVERRIDE, GRN_RECEIPT_FIELDS, NOT_ARRIVED_FIELD, OPEN_DAMAGE_ISSUE_STATUSES,
+    PROBLEM_FIELD, RECEIPT_ANSWER_FIELD, RECEIPT_ANSWER_NO, RECEIPT_ANSWER_YES,
+    ReceiptsChanged,
     check_page_figures, damage_message, discard_stored, lock_challan,
     notify_delivery_issue_raised, plan_damage, pop_grn_draft, recheck_damage_plan,
-    record_damage, reload_grn_lines, stash_grn_draft, upload_planned_photos,
+    photo_field, record_damage, reload_grn_lines, stash_grn_draft, upload_planned_photos,
 )
+from .models import _qty_text   # a quantity without its trailing zeros, for a refusal
 # NTF-DCG 4a — goods receipts. The two GRN views narrow to changed lines, refuse an
 # empty submission and write the numbered receipt through goods_receipts; the DC page
 # lists the receipts (see that module's docstring for the order).
@@ -19400,6 +19403,13 @@ def dc_damage_photo_withdraw(request, project_id, dc_id, photo_id):
     return redirect(back)
 
 
+def _grn_item_label(item):
+    """The item as a receipt refusal names it, with its code when it has one: the
+    catalogue's Ring and Pin lugs share one name (BOS-B3, R10)."""
+    return (f'{item.item_description} ({item.item_code})' if item.item_code
+            else item.item_description)
+
+
 def _read_grn_lines(request, line_items):
     """Parse the received / damaged boxes of a GRN form. Returns (lines, errors).
 
@@ -19414,6 +19424,10 @@ def _read_grn_lines(request, line_items):
     by the column. Damaged quantity went through int(float(...)), which truncated "2.7"
     damaged to 2. All three are refused now. Damaged stays a whole number because its
     column is a PositiveIntegerField (a fractional damage is DEFERRED §G30).
+
+    BOS-B3 (Q4): damaged above received used to be reduced to the whole units received
+    without a word, so 1 damaged of 0.5 received was recorded as none. Refused now, on
+    both forms.
     """
     lines, errors = [], []
     for item in line_items:
@@ -19422,7 +19436,7 @@ def _read_grn_lines(request, line_items):
             received_qty = parse_decimal_input(
                 request.POST.get(f'received_qty_{item.pk}'), places=2, min_value=0,
                 max_value=decimal_field_max(DCLineItem, 'received_quantity'),
-                field_label=f'{item.item_description}: received quantity')
+                field_label=f'{_grn_item_label(item)}: received quantity')
         except ValidationError as exc:
             errors.extend(exc.messages)
             continue
@@ -19433,15 +19447,20 @@ def _read_grn_lines(request, line_items):
             damaged_qty = parse_decimal_input(
                 request.POST.get(f'damaged_qty_{item.pk}'), places=0, min_value=0,
                 max_value=2147483647,   # PositiveIntegerField's ceiling on Postgres
-                field_label=f'{item.item_description}: damaged quantity')
+                field_label=f'{_grn_item_label(item)}: damaged quantity')
         except ValidationError as exc:
             errors.extend(exc.messages)
             continue
 
-        # Clamp damaged to [0, received]. int() floors the Decimal received quantity,
-        # which is right for a whole-number count: 2 damaged of 2.5 received is fine,
-        # 3 is not. An empty damaged box means none damaged.
-        damaged_qty = min(int(damaged_qty or 0), int(received_qty))
+        # An empty damaged box means none damaged. Damaged is a part of received, so 2 of
+        # 2.5 received is fine and 3 is not.
+        damaged_qty = int(damaged_qty or 0)
+        if damaged_qty > received_qty:
+            errors.append(f'{_grn_item_label(item)}: {damaged_qty} damaged is more than the '
+                          f'{_qty_text(received_qty)} received. Damaged is counted in whole '
+                          f'units out of the total received; describe anything smaller in '
+                          f'the note.')
+            continue
 
         # Derive condition for backward compatibility with code that reads this field
         # condition string is now secondary — damaged_quantity is the precise source of truth
@@ -19454,6 +19473,93 @@ def _read_grn_lines(request, line_items):
 
         lines.append((item, received_qty, damaged_qty, derived_condition, grn_notes))
     return lines, errors
+
+
+def _apply_receipt_answer(request, line_items, grn_lines):
+    """BOS-B3: settle the engineer's answer to "Is anything damaged, short or missing?" on
+    the lines not recorded yet. Returns (lines, errors); `lines` is `grn_lines` (what
+    _read_grn_lines read) plus every line taken as received in full. Writes nothing.
+
+    The server decides (R6), because a browser without the page's script, or an old page,
+    can post any mix:
+      No    every unrecorded line is received in full, none damaged;
+      Yes   so is every line NOT ticked. A ticked line keeps its typed figures, or stays
+            unrecorded when marked "Not arrived yet".
+    A line whose figures disagree with its tick is refused and named, never guessed at.
+
+    Asked only of lines this page carried (their received box is in the POST, blank or
+    not): one SCM added after the page was opened was never seen by the engineer, so it is
+    not taken as received. Lines already recorded are left exactly as read, and with no
+    unrecorded line there is no question (Q1). "In full" is the ordered quantity the page
+    showed: check_page_figures() has already refused a line edited since, and
+    reload_grn_lines() asks again under the lock.
+    """
+    post = request.POST
+    unrecorded = [item for item in line_items
+                  if item.received_quantity is None and f'received_qty_{item.pk}' in post]
+    if not unrecorded:
+        return grn_lines, []
+    answer = post.get(RECEIPT_ANSWER_FIELD)
+    if answer not in (RECEIPT_ANSWER_NO, RECEIPT_ANSWER_YES):
+        return grn_lines, ['Answer the question first: is anything damaged, short or '
+                           'missing?']
+
+    errors = []
+    if (answer == RECEIPT_ANSWER_YES
+            and not any(PROBLEM_FIELD.format(item.pk) in post for item in unrecorded)):
+        errors.append('You answered Yes. Tick each item that is damaged, short or missing, '
+                      'or answer No.')
+    read = {line[0].pk: line for line in grn_lines}
+    for item in unrecorded:
+        label = _grn_item_label(item)
+        received = post.get(f'received_qty_{item.pk}', '').strip()
+        damaged = post.get(f'damaged_qty_{item.pk}', '').strip()
+        notes = post.get(f'grn_notes_{item.pk}', '').strip()
+        ticked = PROBLEM_FIELD.format(item.pk) in post
+        not_arrived = NOT_ARRIVED_FIELD.format(item.pk) in post
+        if received and item.pk not in read:
+            continue   # Not a usable number: _read_grn_lines has already refused it.
+        if item.pk in read:
+            _item, received_qty, damaged_qty, _condition, _notes = read[item.pk]
+            in_full = (received_qty == item.ordered_quantity and not damaged_qty
+                       and not notes)
+        else:
+            in_full = not notes and damaged in ('', '0')   # blank boxes, as rendered
+
+        if ticked and answer == RECEIPT_ANSWER_NO:
+            errors.append(f'{label}: it is ticked as a problem, but you answered No. Answer '
+                          f'Yes, or untick it.')
+        elif ticked and not_arrived:
+            if received or damaged or notes:
+                errors.append(f'{label}: "Not arrived yet" is ticked, but a figure or note '
+                              f'is entered too. Clear them, or untick "Not arrived yet".')
+        elif ticked and not received:
+            errors.append(f'{label}: enter the total received, or tick "Not arrived yet". '
+                          f'Enter 0 if it never came.')
+        elif ticked:
+            # Q3: a forgotten damaged count would be saved as good. Photos are left to
+            # plan_damage(), which refuses them on an undamaged line in its own words.
+            if in_full and not request.FILES.getlist(photo_field(item)):
+                errors.append(f'{label}: it is ticked, but the figures say it all arrived '
+                              f'in good condition. Say what is wrong, or untick it.')
+        elif not_arrived or not in_full:
+            errors.append(f'{label}: something is entered for it, but it is not ticked as a '
+                          f'problem. Answer Yes and tick it, or clear what is entered.')
+        else:
+            read[item.pk] = (item, item.ordered_quantity, 0, DCLineItem.GOOD, '')
+    return [read[item.pk] for item in line_items if item.pk in read], errors
+
+
+def _lines_added_message(post, fresh_lines):
+    """BOS-B3: the sentence a GRN ends with when SCM added lines after the page was opened,
+    or ''. Such a line is not in the POST and stays unrecorded; the engineer, who may have
+    answered "nothing is missing", must be told the challan now holds more."""
+    count = sum(line.received_quantity is None and f'received_qty_{line.pk}' not in post
+                for line in fresh_lines)
+    if not count:
+        return ''
+    return (' 1 item was added to this challan and is not recorded yet.' if count == 1 else
+            f' {count} items were added to this challan and are not recorded yet.')
 
 
 def _refuse_grn(request, challan, which, line_items, errors, closing, changed_lines=None):
@@ -19498,6 +19604,8 @@ def confirm_grn(request, project_id, dc_id):
     document refusals, before any upload, draft kept (goods_receipts.receipt_photo_errors).
     GRN-S: a page opened before a newer receipt or correction is refused, not saved over
     it (grn_damage.check_page_figures), before any other refusal and again under the lock.
+    BOS-B3: the form first asks whether anything is damaged, short or missing; lines the
+    engineer does not name are recorded as received in full (_apply_receipt_answer).
     Access: Site Engineer only. POST only.
     """
     if request.method != 'POST':
@@ -19558,6 +19666,11 @@ def confirm_grn(request, project_id, dc_id):
     # Every line is read before any is saved: a refused box refuses the whole GRN, with
     # no line written and no status recalculated.
     grn_lines, qty_errors = _read_grn_lines(request, line_items)
+    # BOS-B3: the answer to the form's question, on the lines not recorded yet. Refused
+    # together with the figures, so photos are attached again once, not twice. Every rule
+    # below sees a line taken as received in full exactly as if it had been typed.
+    grn_lines, answer_errors = _apply_receipt_answer(request, line_items, grn_lines)
+    qty_errors += answer_errors
     if qty_errors:
         _refuse_grn(request, challan, GRN_DRAFT_CONFIRM, line_items, qty_errors,
                     'The GRN was not recorded.')
@@ -19693,7 +19806,8 @@ def confirm_grn(request, project_id, dc_id):
         discard_receipt_documents(stored_documents)
         raise
     messages.success(request, f'GRN confirmed. DC status: {challan.status}.'
-                              f'{damage_message(damage)}{documents_message(documents, receipt)}')
+                              f'{damage_message(damage)}{documents_message(documents, receipt)}'
+                              f'{_lines_added_message(request.POST, fresh_lines)}')
     return back
 
 

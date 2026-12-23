@@ -3,7 +3,7 @@
 
 {% block extra_head %}
 <style>
-  /* GRN line tables: the SE form and the SCM Edit GRN modal (class grn-lines). Below
+  /* GRN line table: the SCM Edit GRN modal (class grn-lines). Below
      992px each line is a bordered block, its inputs stacked full width and labelled
      from data-label, so a phone never scrolls sideways. 992, not 768 as in
      approvals/_lines_editor.html: modal-xl is only 500px wide until 992px, so the
@@ -31,7 +31,33 @@
   /* DG-B: the photo input is shown only while its line's Damaged box is above 0 — set
      by the script at the end of the page, so without it every input stays visible and
      the server decides. On a wide screen the cell stays, empty, to keep the columns. */
-  td.grn-photo-off .grn-photo-body { display: none; }
+  .grn-photo-off .grn-photo-body { display: none; }
+  /* BOS-B3: the engineer's receipt lines (partials/_grn_receipt_lines.html). CSS alone
+     opens and closes them, so the form works without the script. A hidden part keeps its
+     boxes in the form (display: none still posts): GRN-S checks only lines that post one.
+     .grn-show is the server's: a refused line whose figures its answer would hide. */
+  .grn-answer .btn { min-height: 48px; display: flex; align-items: center; justify-content: center; }
+  #grnAnswerNo:checked ~ .grn-answer [for="grnAnswerNo"] { background: #198754; color: #fff; }
+  #grnAnswerYes:checked ~ .grn-answer [for="grnAnswerYes"] { background: #dc3545; color: #fff; }
+  #grnAnswerNo:focus-visible ~ .grn-answer [for="grnAnswerNo"],
+  #grnAnswerYes:focus-visible ~ .grn-answer [for="grnAnswerYes"] { outline: 3px solid #86b7fe; }
+  .grn-when-yes, .grn-new .grn-tick, .grn-new .grn-in-full, .grn-new .grn-panel { display: none; }
+  .grn-new li { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: .5rem; }
+  /* The label ticks its box, so it must not take a tap while that box is not shown. */
+  .grn-new .grn-row { display: flex; justify-content: space-between; gap: .5rem;
+                      flex: 1 1 0; min-width: 0; pointer-events: none; }
+  .grn-new .grn-qty, .grn-new .grn-in-full { flex: 0 0 auto; max-width: 50%; }
+  .grn-new .grn-tick, .grn-new .grn-away { width: 24px; height: 24px; margin: 0; flex: none; }
+  .grn-new .grn-panel { flex: 0 0 100%; padding: .5rem 0 0 2rem; }
+  #grnAnswerNo:checked ~ .grn-new li:not(.grn-show) .grn-in-full { display: inline; }
+  #grnAnswerNo:checked ~ .grn-new li:not(.grn-show) .grn-qty { display: none; }
+  #grnAnswerYes:checked ~ .grn-when-yes { display: block; }
+  #grnAnswerYes:checked ~ .grn-new .grn-tick, .grn-new .grn-show .grn-tick { display: inline-block; }
+  #grnAnswerYes:checked ~ .grn-new .grn-row, .grn-new .grn-show .grn-row { pointer-events: auto; min-height: 28px; cursor: pointer; }
+  #grnAnswerYes:checked ~ .grn-new .grn-tick:checked ~ .grn-panel, .grn-new .grn-show .grn-panel { display: block; }
+  /* Set by the script while "Not arrived yet" is ticked and the line's boxes are empty. */
+  .grn-line-boxes.grn-boxes-off { display: none; }
+  @media (max-width: 991.98px) { .grn-boxes .form-control { min-height: 44px; } }
 </style>
 {% endblock %}
 
@@ -216,7 +242,7 @@ them out of the query for anyone else), and only they see the Withdraw control.
             <td>
               <span class="badge bg-light text-dark border">{{ item.boq_category }}</span>
             </td>
-            <td>{{ item.item_description }}</td>
+            <td>{{ item.item_description }}{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}</td>
             <td class="text-end">{{ item.ordered_quantity }}</td>
             <td>{{ item.unit }}</td>
             <td class="text-end fw-semibold">
@@ -320,7 +346,7 @@ page, not only on hover (phones have no hover), that it is approximate.
           <ul class="small mb-0 mt-1">
             {% for line in receipt.lines.all %}
             <li class="text-break">
-              {{ line.item_description }} <span class="text-muted">({{ line.ordered_quantity }} {{ line.unit }} ordered)</span>:
+              {{ line.item_description }}{% if line.item_code %} <span class="text-muted">({{ line.item_code }})</span>{% endif %} <span class="text-muted">({{ line.ordered_quantity }} {{ line.unit }} ordered)</span>:
               received {{ line.received_change }}{% if line.has_damage %}, damaged {{ line.damaged_change }}{% endif %}{% if line.condition %} · {{ line.condition }}{% endif %}{% if line.grn_notes %} — {{ line.grn_notes }}{% endif %}
             </li>
             {% endfor %}
@@ -427,7 +453,7 @@ for SCM and Admin (the view splits them off), and only they see the Withdraw con
   <div class="card-body">
     {% for item in line_items %}{% if item.damage_photos_live or item.damage_photos_withdrawn %}
     <div class="{% if not forloop.last %}border-bottom pb-2 mb-2{% endif %}">
-      <div class="small fw-semibold mb-1"><span class="badge bg-light text-dark border">{{ item.boq_category }}</span> {{ item.item_description }}</div>
+      <div class="small fw-semibold mb-1"><span class="badge bg-light text-dark border">{{ item.boq_category }}</span> {{ item.item_description }}{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}</div>
       <ul class="list-unstyled mb-0 small">
         {% for photo in item.damage_photos_live %}
         <li class="mb-1">
@@ -473,10 +499,9 @@ for SCM and Admin (the view splits them off), and only they see the Withdraw con
   </div>
   <div class="card-body">
     <p class="text-muted small mb-3">
-      Enter the <strong>total received so far (including earlier deliveries)</strong> on each
-      line — not just today's delivery. In the <strong>Damaged</strong> column, enter how many
-      of the received units arrived damaged (enter 0 if all are in good condition).
-      Leave a row blank to skip it. A damaged line needs at least one photo of the damage.
+      Any figure you enter is the <strong>total received so far (including earlier
+      deliveries)</strong>, not just today's delivery, and <strong>Damaged</strong> is how many
+      of those arrived damaged. A damaged item needs at least one photo of the damage.
     </p>
     {% if grn_draft.which == 'confirm' %}
     <div class="alert alert-warning small" role="alert">
@@ -490,77 +515,7 @@ for SCM and Admin (the view splits them off), and only they see the Withdraw con
     <form method="post" action="{% url 'confirm_grn' project.project_id challan.pk %}"
           enctype="multipart/form-data" data-grn-form autocomplete="off">
       {% csrf_token %}
-      <div class="table-responsive">
-        <table class="table table-sm grn-lines">
-          <thead class="table-light">
-            <tr>
-              <th>Category</th>
-              <th>Description</th>
-              <th class="text-end">Ordered</th>
-              <th style="width:10rem;">Total received so far (including earlier deliveries)</th>
-              <th style="width:9rem;">Damaged</th>
-              <th style="width:14rem;">GRN Notes</th>
-              <th style="width:16rem;">Damage photos</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for item in line_items %}
-            <tr>
-              <td class="grn-cat"><span class="badge bg-light text-dark border">{{ item.boq_category }}</span></td>
-              <td class="small grn-desc">{{ item.item_description }}</td>
-              <td class="text-end text-muted grn-ordered" data-label="Ordered">{{ item.ordered_quantity }} {{ item.unit }}</td>
-              {% comment %}GRN-P2 (W4): on a line never recorded (received_quantity null, no refused
-              draft) both boxes start EMPTY. Received has no placeholder, so a grey "0" is never
-              read as a recorded quantity; Damaged keeps "0" as a placeholder only, never as a
-              value (the column defaults to 0). A recorded line shows its stored Damaged value,
-              0 included, because that is real data. The server is unchanged: a blank Received
-              box skips the line, and a blank Damaged box on a recorded line counts as 0. SE
-              form only; the SCM override form below keeps its boxes (W5).{% endcomment %}
-              <td class="grn-field" data-label="Total received so far (including earlier deliveries)">
-                {% comment %}GRN-S: what this line showed when the page was opened, compared on save
-                (grn_damage.check_page_figures). A refused page carries the values it came with.
-                seen_line is seen_line_text(): six values, a line break between them.{% endcomment %}
-                <input type="hidden" name="seen_received_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_received }}{% else %}{{ item.received_quantity|default_if_none:'' }}{% endif %}">
-                <input type="hidden" name="seen_damaged_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_damaged }}{% else %}{{ item.damaged_quantity }}{% endif %}">
-                <input type="hidden" name="seen_notes_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}">
-                <input type="hidden" name="seen_line_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_line }}{% else %}{{ item.boq_category }}&#10;{{ item.ordered_quantity }}&#10;{{ item.unit }}&#10;{{ item.item_code }}&#10;{{ item.accb_config_key|default_if_none:'' }}&#10;{{ item.item_description }}{% endif %}">
-                <input type="number" name="received_qty_{{ item.pk }}"
-                       class="form-control form-control-sm"
-                       step="any" min="0" inputmode="decimal"
-                       value="{% if item.grn_draft %}{{ item.grn_draft.received }}{% elif item.received_quantity is not None %}{{ item.received_quantity }}{% endif %}"
-                       aria-label="Received quantity">
-              </td>
-              <td class="grn-field" data-label="Damaged">
-                <input type="number" name="damaged_qty_{{ item.pk }}"
-                       class="form-control form-control-sm"
-                       step="1" min="0" inputmode="numeric"
-                       value="{% if item.grn_draft %}{{ item.grn_draft.damaged }}{% elif item.received_quantity is not None %}{{ item.damaged_quantity }}{% endif %}"
-                       placeholder="0" aria-label="Damaged quantity"
-                       title="How many of the received units are damaged"
-                       data-grn-damaged="{{ item.pk }}" data-grn-initial="{{ item.damaged_quantity }}">
-              </td>
-              <td class="grn-field" data-label="GRN notes">
-                <input type="text" name="grn_notes_{{ item.pk }}"
-                       class="form-control form-control-sm"
-                       value="{% if item.grn_draft %}{{ item.grn_draft.notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}"
-                       placeholder="Optional note" aria-label="GRN notes">
-              </td>
-              <td class="grn-field" data-label="Damage photos" data-grn-photo-cell="{{ item.pk }}">
-                <div class="grn-photo-body">
-                  <input type="file" name="damage_photos_{{ item.pk }}"
-                         class="form-control form-control-sm" multiple
-                         accept="image/jpeg,image/png,.jpg,.jpeg,.png"
-                         data-qaqc-photo data-qaqc-photo-status="grnPhotoStatusC{{ item.pk }}"
-                         aria-label="Photos of the damage">
-                  <div class="small text-muted" id="grnPhotoStatusC{{ item.pk }}"></div>
-                  {% if item.damage_photos_live %}<div class="small text-muted">{{ item.damage_photos_live|length }} photo{{ item.damage_photos_live|length|pluralize }} on record</div>{% endif %}
-                </div>
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
+      {% include 'projects/partials/_grn_receipt_lines.html' %}
       {% comment %}NTF-DCG 4b: documents for the whole receipt, once per form — not per line,
       so they never mix with the damage photos in each line's card. Five slots
       (goods_receipts.RECEIPT_DOCUMENTS_MAX_FILES), each a type and one file; the script at
@@ -852,7 +807,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 {% for item in line_items %}
                 <tr>
                   <td class="grn-cat"><span class="badge bg-light text-dark border">{{ item.boq_category }}</span></td>
-                  <td class="small grn-desc">{{ item.item_description }}</td>
+                  <td class="small grn-desc">{{ item.item_description }}{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}</td>
                   <td class="text-end text-muted grn-ordered" data-label="Ordered">{{ item.ordered_quantity }} {{ item.unit }}</td>
                   <td class="grn-field" data-label="Total received so far (including earlier deliveries)">
                     {% comment %}GRN-S: what this line showed when the page was opened, compared on save
@@ -862,16 +817,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     <input type="hidden" name="seen_damaged_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_damaged }}{% else %}{{ item.damaged_quantity }}{% endif %}">
                     <input type="hidden" name="seen_notes_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}">
                     <input type="hidden" name="seen_line_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_line }}{% else %}{{ item.boq_category }}&#10;{{ item.ordered_quantity }}&#10;{{ item.unit }}&#10;{{ item.item_code }}&#10;{{ item.accb_config_key|default_if_none:'' }}&#10;{{ item.item_description }}{% endif %}">
-                    <input type="number" name="received_qty_{{ item.pk }}"
-                           class="form-control form-control-sm"
-                           step="any" min="0" inputmode="decimal"
+                    {% comment %}BOS-B3 (R11): text boxes with a keypad, as on the engineer's form:
+                    no arrow key, wheel or up/down button changes a figure.{% endcomment %}
+                    <input type="text" name="received_qty_{{ item.pk }}"
+                           class="form-control form-control-sm" inputmode="decimal"
                            value="{% if item.grn_draft %}{{ item.grn_draft.received }}{% elif item.received_quantity is not None %}{{ item.received_quantity }}{% endif %}"
                            placeholder="0" aria-label="Received quantity">
                   </td>
                   <td class="grn-field" data-label="Damaged">
-                    <input type="number" name="damaged_qty_{{ item.pk }}"
-                           class="form-control form-control-sm"
-                           step="1" min="0" inputmode="numeric"
+                    <input type="text" name="damaged_qty_{{ item.pk }}"
+                           class="form-control form-control-sm" inputmode="numeric"
                            value="{% if item.grn_draft %}{{ item.grn_draft.damaged }}{% else %}{{ item.damaged_quantity }}{% endif %}"
                            placeholder="0" aria-label="Damaged quantity"
                            title="How many of the received units are damaged"
@@ -973,18 +928,25 @@ document.addEventListener('DOMContentLoaded', function () {
    above 0 and either changed from what is stored or with photos attached. */
 document.addEventListener('DOMContentLoaded', function () {
   var forms = document.querySelectorAll('form[data-grn-form]');
+  /* True for a box in a line the engineer's answer has closed (partials/
+     _grn_receipt_lines.html). SCM's form has no such part, so never there. */
+  function closed(box) {
+    var panel = box.closest('[data-grn-panel]');
+    return !!panel && getComputedStyle(panel).display === 'none';
+  }
   /* `clear` only on change (the box left), never while typing: retyping 2 as 3 passes
      through an empty box, and must not drop the photos already picked. */
   function refresh(form, clear) {
     var recordsNow = false;
     var boxes = form.querySelectorAll('input[data-grn-damaged]');
     for (var i = 0; i < boxes.length; i++) {
-      var box = boxes[i], n = parseInt(box.value, 10) || 0;
+      /* BOS-B3: a box inside a closed line of the engineer's form records nothing. */
+      var box = boxes[i], n = closed(box) ? 0 : parseInt(box.value, 10) || 0;
       var cell = form.querySelector('[data-grn-photo-cell="' + box.getAttribute('data-grn-damaged') + '"]');
       var photo = cell ? cell.querySelector('input[type="file"]') : null;
       var attached = !!(photo && photo.files && photo.files.length);
       if (cell) cell.classList.toggle('grn-photo-off', n <= 0);
-      if (clear && n <= 0 && attached) { photo.value = ''; attached = false; }
+      if (clear && n <= 0 && attached && !closed(box)) { photo.value = ''; attached = false; }
       if (n > 0 && (String(n) !== box.getAttribute('data-grn-initial') || attached)) recordsNow = true;
     }
     var desc = form.querySelector('[data-grn-damage-desc]');
@@ -1018,6 +980,54 @@ document.addEventListener('DOMContentLoaded', function () {
             add.classList.toggle('d-none', next.length <= 1);
           });
         }
+      }
+      /* BOS-B3: the question on the engineer's form. Display only, as above: the server
+         decides from the answer, the ticks and the figures (views._apply_receipt_answer). */
+      var ask = form.querySelector('[data-grn-ask]');
+      var yes = form.querySelector('#grnAnswerYes'), no = form.querySelector('#grnAnswerNo');
+      if (ask && yes && no) {
+        var rows = ask.querySelectorAll('[data-grn-new-line]');
+        var submit = form.querySelector('.grn-submit');
+        var typed = function (row) {
+          return Array.prototype.some.call(
+            row.querySelectorAll('.grn-boxes input'), function (input) {
+              return input.type === 'file' ? !!(input.files && input.files.length)
+                                           : input.value.trim() !== '';
+            });
+        };
+        var follow = function () {
+          for (var r = 0; r < rows.length; r++) {
+            /* Boxes with something in them stay in sight: "Not arrived yet" beside a
+               figure is refused, and must be seen to be put right. */
+            rows[r].querySelector('[data-grn-line-boxes]').classList.toggle(
+              'grn-boxes-off', rows[r].querySelector('.grn-away').checked && !typed(rows[r]));
+          }
+          if (no.checked) {
+            submit.textContent = 'Record ' + rows.length + ' item' +
+              (rows.length === 1 ? '' : 's') + ' as received in full';
+          } else if (yes.checked) {
+            submit.textContent = 'Record receipt';
+          }
+        };
+        /* With one line there is nothing to pick from, so Yes opens it. */
+        yes.addEventListener('change', function () {
+          if (yes.checked && rows.length === 1) rows[0].querySelector('.grn-tick').checked = true;
+          refresh(form, false);
+        });
+        form.addEventListener('input', follow);
+        form.addEventListener('change', follow);
+        follow();
+        /* A line closed again keeps what was typed until Save, in case it is reopened;
+           then what the engineer cannot see is not sent. Its boxes still are, blank. */
+        form.addEventListener('submit', function () {
+          for (var r = 0; r < rows.length; r++) {
+            if (getComputedStyle(rows[r].querySelector('[data-grn-panel]')).display !== 'none') continue;
+            rows[r].querySelector('.grn-tick').checked = false;
+            rows[r].querySelector('.grn-away').checked = false;
+            var boxes = rows[r].querySelectorAll('.grn-boxes input');
+            for (var b = 0; b < boxes.length; b++) boxes[b].value = '';
+          }
+        });
       }
       /* R10: one tap, one submission. No ?key= guard on these forms — a double POST
          that gets through stores its photos twice (a known gap). */

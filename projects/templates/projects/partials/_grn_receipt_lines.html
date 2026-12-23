@@ -1,0 +1,66 @@
+{% comment %}
+BOS-B3 — the lines of the Site Engineer's receipt form: first what is already recorded, then
+"Is anything damaged, short or missing?" for the lines not recorded yet. Expects
+`line_items` and `grn_draft`. The style is in delivery_challan_detail.html's head; the
+server's rules are views._apply_receipt_answer.
+
+WITHOUT JAVASCRIPT the form still works: the radios and ticks open and close the parts by
+CSS alone (:checked ~), which is why the two radios sit beside the list and not inside a
+group of their own. The script only names the button, clears what is hidden, and ticks a
+lone line.
+
+ifchanged prints a heading on the first line that needs it: received_quantity is None on
+every line inside its `if`, so it "changes" once. With no such line there is no heading and,
+for the second list, no question (Q1).
+{% endcomment %}
+{% for item in line_items %}{% if item.received_quantity is not None %}
+{% ifchanged item.challan_id %}<p class="fw-semibold mb-1" data-grn-recorded>Already recorded</p>
+<p class="small text-muted mb-2">If more has come since, change the total on that item.</p>{% endifchanged %}
+{% if item.received_quantity < item.ordered_quantity %}
+<div class="border rounded p-2 mb-2" data-grn-short>
+  <div class="small mb-1"><span class="fw-semibold">{{ item.item_description }}</span>{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}
+    — {{ item.received_quantity|floatformat:"-2" }} of {{ item.ordered_quantity|floatformat:"-2" }} {{ item.unit }} so far{% if item.damaged_quantity %}, {{ item.damaged_quantity }} damaged{% endif %}</div>
+  {% include 'projects/partials/_grn_line_boxes.html' %}
+</div>
+{% else %}
+<details class="border rounded p-2 mb-2" data-grn-full-line{% if item.grn_draft.changed %} open{% endif %}>
+  <summary class="small"><span class="fw-semibold">{{ item.item_description }}</span>{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}
+    — Received {{ item.received_quantity|floatformat:"-2" }} {{ item.unit }}, {% if item.damaged_quantity %}{{ item.damaged_quantity }} damaged{% else %}good{% endif %}
+    <span class="text-primary text-decoration-underline">Change</span></summary>
+  <div class="mt-2">{% include 'projects/partials/_grn_line_boxes.html' %}</div>
+</details>
+{% endif %}
+{% endif %}{% endfor %}
+
+<div class="mb-3" data-grn-ask>
+  {% for item in line_items %}{% if item.received_quantity is None %}{% ifchanged item.received_quantity %}
+  <p class="fw-semibold mb-1 mt-3" id="grnAsk">Is anything damaged, short or missing?</p>
+  <p class="small text-muted mb-2">About the items not recorded yet, listed below.</p>
+  <input type="radio" class="btn-check" name="receipt_problem" value="no" id="grnAnswerNo" required aria-describedby="grnAsk"{% if grn_draft.answer == 'no' %} checked{% endif %}>
+  <input type="radio" class="btn-check" name="receipt_problem" value="yes" id="grnAnswerYes" required aria-describedby="grnAsk"{% if grn_draft.answer == 'yes' %} checked{% endif %}>
+  <div class="d-flex gap-2 mb-2 grn-answer">
+    <label class="btn btn-outline-success flex-fill" for="grnAnswerNo">No</label>
+    <label class="btn btn-outline-danger flex-fill" for="grnAnswerYes">Yes</label>
+  </div>
+  <p class="small mb-2 grn-when-yes">Tick each item with a problem. Every other item is recorded as received in full, in good condition.</p>
+  <p class="small text-muted mb-2">More came than the challan lists? Choose Yes, tick the item and type the total received.</p>
+  {% endifchanged %}{% endif %}{% endfor %}
+  <ul class="list-unstyled mb-0 grn-new">
+    {% for item in line_items %}{% if item.received_quantity is None %}
+    <li class="border-bottom py-2{% if item.grn_draft.shown %} grn-show{% endif %}" data-grn-new-line>
+      <input type="checkbox" class="form-check-input grn-tick" name="problem_{{ item.pk }}" value="1" id="grnProblem{{ item.pk }}"{% if item.grn_draft.ticked %} checked{% endif %}>
+      <label class="small grn-row" for="grnProblem{{ item.pk }}">
+        <span>{{ item.item_description }}{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}</span>
+        <span class="text-end grn-qty">{{ item.ordered_quantity|floatformat:"-2" }} {{ item.unit }}</span>
+        <span class="text-end text-success grn-in-full">Received {{ item.ordered_quantity|floatformat:"-2" }} {{ item.unit }}, good</span>
+      </label>
+      <div class="grn-panel" data-grn-panel>
+        <p class="small text-muted mb-1">Coming later? Choose Not arrived yet. Never came? Enter 0.</p>
+        <input type="checkbox" class="form-check-input grn-away" name="not_arrived_{{ item.pk }}" value="1" id="grnAway{{ item.pk }}"{% if item.grn_draft.not_arrived %} checked{% endif %}>
+        <label class="small mb-2" for="grnAway{{ item.pk }}">Not arrived yet</label>
+        <div class="grn-line-boxes" data-grn-line-boxes>{% include 'projects/partials/_grn_line_boxes.html' %}</div>
+      </div>
+    </li>
+    {% endif %}{% endfor %}
+  </ul>
+</div>

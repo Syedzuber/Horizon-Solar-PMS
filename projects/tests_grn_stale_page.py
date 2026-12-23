@@ -26,7 +26,9 @@ from .grn_damage import RECEIPTS_CHANGED, RECEIPTS_CHANGED_RECEIVED
 from .models import (
     DCLineDamagePhoto, DCLineItem, DeliveryChallan, GoodsReceipt, GoodsReceiptLine, Task,
 )
-from .tests_grn_damage import GrnDamageBase, _profile, grn_photo, jpg
+from .tests_grn_damage import (
+    GrnDamageBase, _profile, grn_photo, jpg, with_receipt_answer,
+)
 
 LINE_FIELDS = ('received_qty_', 'damaged_qty_', 'grn_notes_', 'seen_')
 
@@ -76,7 +78,9 @@ class StalePageBase(GrnDamageBase):
         data = {**fields, **extra}
         if photo:
             data.update(receipt_doc_1=grn_photo(), receipt_doc_type_1='delivery_photo')
-        return self.client.post(reverse(view, args=[self.site.project_id, self.dc.pk]), data)
+        # BOS-B3: the answer and ticks only. The seen_* figures stay the page's own.
+        return self.client.post(reverse(view, args=[self.site.project_id, self.dc.pk]),
+                                with_receipt_answer(data))
 
     def state(self):
         return (list(DCLineItem.objects.filter(challan=self.dc).order_by('pk').values()),

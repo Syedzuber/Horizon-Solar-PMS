@@ -1375,8 +1375,16 @@ class Command(BaseCommand):
         def grn(who, number, fn, extra=None, name='confirm_grn', expected=None):
             dc = dcs[number]
             data = dict(extra or {})
+            # BOS-B3: the engineer's form asks what is wrong first. No, until a line is
+            # not received in full; that line is ticked. SCM's form ignores both.
+            data['receipt_problem'] = 'no'
             for item in dc.line_items.order_by('pk'):
                 received, damaged = fn(item)
+                # The note goes on ticked lines only: an unticked line's boxes are closed.
+                problem = received != item.ordered_quantity or damaged
+                if problem:
+                    data['receipt_problem'] = 'yes'
+                    data[f'problem_{item.pk}'] = '1'
                 data[f'received_qty_{item.pk}'] = str(received)
                 # GRN-S: what the page showed for this line, as the form posts it.
                 data[f'seen_received_{item.pk}'] = ('' if item.received_quantity is None
@@ -1385,7 +1393,8 @@ class Command(BaseCommand):
                 data[f'seen_notes_{item.pk}'] = item.grn_notes
                 data[f'seen_line_{item.pk}'] = seen_line_text(item)
                 data[f'damaged_qty_{item.pk}'] = str(damaged)
-                data[f'grn_notes_{item.pk}'] = 'Checked at site.'
+                data[f'grn_notes_{item.pk}'] = (
+                    'Checked at site.' if problem or name == 'override_grn' else '')
             # GRN dates are written with date.today(), which no clock can move — so the
             # receipt is driven at today's date and nothing contradicts it.
             with self.clock.at(0, history=f'dc:{number}', hours=-0.5):

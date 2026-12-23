@@ -11,9 +11,9 @@ post, and _read_grn_lines reads whichever request.POST.get() returns.
 
   * each received_qty_/damaged_qty_/grn_notes_ name appears exactly once in the form
     that carries it, and exactly once in the page;
-  * both tables carry the grn-lines class;
-  * every GRN input carries its aria-label, received/damaged their inputmode, and the
-    type/step/min they had before this session;
+  * the SCM table carries the grn-lines class; the SE form is a list since BOS-B3;
+  * every GRN input carries its aria-label, received/damaged their inputmode, and is a
+    plain text box (BOS-B3, R11);
   * the SE page has no override form and the SCM page no confirm form.
 
 The POST behaviour is unchanged and stays pinned by tests_residential_baseline,
@@ -39,9 +39,10 @@ INPUT_TAG = re.compile(r'<input\b[^>]*>', re.DOTALL)
 # What each GRN input must carry, transcribed rather than read from the template so a
 # drifted attribute fails here. `None` means the attribute must be absent.
 EXPECTED = {
-    'received_qty_': {'type': 'number', 'step': 'any', 'min': '0', 'inputmode': 'decimal',
+    # BOS-B3 (R11): text boxes with a keypad, so no arrow key or wheel changes a figure.
+    'received_qty_': {'type': 'text', 'step': None, 'min': None, 'inputmode': 'decimal',
                       'aria-label': 'Received quantity'},
-    'damaged_qty_':  {'type': 'number', 'step': '1', 'min': '0', 'inputmode': 'numeric',
+    'damaged_qty_':  {'type': 'text', 'step': None, 'min': None, 'inputmode': 'numeric',
                       'aria-label': 'Damaged quantity'},
     'grn_notes_':    {'type': 'text', 'step': None, 'min': None, 'inputmode': None,
                       'aria-label': 'GRN notes'},
@@ -149,13 +150,14 @@ class GrnFormLayoutTests(TestCase):
         page = self._page(self.se)
         self._assert_each_name_once(page, self._form(page, 'confirm_grn'))
 
-    def test_se_form_inputs_carry_their_labels_and_unchanged_attributes(self):
+    def test_se_form_inputs_carry_their_labels_and_attributes(self):
         page = self._page(self.se)
         self._assert_attributes(self._form(page, 'confirm_grn'))
 
-    def test_se_form_table_carries_the_phone_class(self):
+    def test_se_form_lists_each_line_once_and_has_no_table(self):
         form = self._form(self._page(self.se), 'confirm_grn')
-        self.assertEqual(form.count('class="table table-sm grn-lines"'), 1)
+        self.assertEqual(form.count('data-grn-new-line'), len(self.lines))
+        self.assertNotIn('<table', form)
 
     def _action(self, url_name):
         # The whole attribute, quotes included: confirm_grn's URL (.../grn/) is a prefix
@@ -171,7 +173,7 @@ class GrnFormLayoutTests(TestCase):
         page = self._page(self.scm)
         self._assert_each_name_once(page, self._form(page, 'override_grn'))
 
-    def test_scm_modal_inputs_carry_their_labels_and_unchanged_attributes(self):
+    def test_scm_modal_inputs_carry_their_labels_and_attributes(self):
         page = self._page(self.scm)
         self._assert_attributes(self._form(page, 'override_grn'))
 

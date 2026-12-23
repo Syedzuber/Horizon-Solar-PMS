@@ -383,7 +383,6 @@ class NumberInputTemplatePolicyTests(SimpleTestCase):
         expected = {
             'projects/boq_detail.html': ('boq_qty_', 'ord_qty_'),
             'projects/delivery_challan_create.html': ('line_item_qty_',),
-            'projects/delivery_challan_detail.html': ('received_qty_',),
             'projects/vendor_order_form.html': ('name="qty_',),
         }
         for relative, names in expected.items():

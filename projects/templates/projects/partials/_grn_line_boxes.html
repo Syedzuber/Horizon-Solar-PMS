@@ -1,0 +1,59 @@
+{% comment %}
+BOS-B3 — one challan line's hidden page figures and its boxes, on the Site Engineer's
+receipt form. Expects `item`. Included once per line, wherever the line is drawn, so no
+input name is ever on the page twice.
+
+GRN-S: the seen_* fields say what the line showed when the page was opened, compared on save
+(grn_damage.check_page_figures). A refused page carries the values it came with. seen_line
+is seen_line_text(): six values, a line break between them.
+
+These boxes are hidden, NEVER disabled or left out, on a line the engineer did not tick:
+the server compares only lines whose received box is in the POST, so a missing box would
+switch the GRN-S check off for that line.
+
+R11: text boxes with a keypad, not number boxes, so no arrow key, wheel or up/down button
+changes a figure. The server refuses anything that is not a number (_read_grn_lines).
+GRN-P2 (W4): on a line never recorded both boxes start empty; Damaged shows 0 as a
+placeholder only. A recorded line shows its stored values, 0 included.
+{% endcomment %}
+<input type="hidden" name="seen_received_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_received }}{% else %}{{ item.received_quantity|default_if_none:'' }}{% endif %}">
+<input type="hidden" name="seen_damaged_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_damaged }}{% else %}{{ item.damaged_quantity }}{% endif %}">
+<input type="hidden" name="seen_notes_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}">
+<input type="hidden" name="seen_line_{{ item.pk }}" value="{% if item.grn_draft %}{{ item.grn_draft.seen_line }}{% else %}{{ item.boq_category }}&#10;{{ item.ordered_quantity }}&#10;{{ item.unit }}&#10;{{ item.item_code }}&#10;{{ item.accb_config_key|default_if_none:'' }}&#10;{{ item.item_description }}{% endif %}">
+<div class="row g-2 grn-boxes">
+  <div class="col-7 col-lg-3">
+    <div class="small text-muted">Total received so far (including earlier deliveries)</div>
+    <input type="text" name="received_qty_{{ item.pk }}"
+           class="form-control form-control-sm" inputmode="decimal"
+           value="{% if item.grn_draft %}{{ item.grn_draft.received }}{% elif item.received_quantity is not None %}{{ item.received_quantity }}{% endif %}"
+           aria-label="Received quantity">
+  </div>
+  <div class="col-5 col-lg-2 d-flex flex-column justify-content-end">
+    <div class="small text-muted">Damaged</div>
+    <input type="text" name="damaged_qty_{{ item.pk }}"
+           class="form-control form-control-sm" inputmode="numeric"
+           value="{% if item.grn_draft %}{{ item.grn_draft.damaged }}{% elif item.received_quantity is not None %}{{ item.damaged_quantity }}{% endif %}"
+           placeholder="0" aria-label="Damaged quantity"
+           title="How many of the received units are damaged"
+           data-grn-damaged="{{ item.pk }}" data-grn-initial="{{ item.damaged_quantity }}">
+  </div>
+  <div class="col-12 col-lg-3 d-flex flex-column justify-content-end">
+    <div class="small text-muted">Note</div>
+    <input type="text" name="grn_notes_{{ item.pk }}"
+           class="form-control form-control-sm"
+           value="{% if item.grn_draft %}{{ item.grn_draft.notes }}{% else %}{{ item.grn_notes|default:'' }}{% endif %}"
+           placeholder="Optional note" aria-label="GRN notes">
+  </div>
+  <div class="col-12 col-lg-4" data-grn-photo-cell="{{ item.pk }}">
+    <div class="grn-photo-body">
+      <div class="small text-muted">Damage photos</div>
+      <input type="file" name="damage_photos_{{ item.pk }}"
+             class="form-control form-control-sm" multiple
+             accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+             data-qaqc-photo data-qaqc-photo-status="grnPhotoStatusC{{ item.pk }}"
+             aria-label="Photos of the damage">
+      <div class="small text-muted" id="grnPhotoStatusC{{ item.pk }}"></div>
+      {% if item.damage_photos_live %}<div class="small text-muted">{{ item.damage_photos_live|length }} photo{{ item.damage_photos_live|length|pluralize }} on record</div>{% endif %}
+    </div>
+  </div>
+</div>

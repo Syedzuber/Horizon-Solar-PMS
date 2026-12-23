@@ -25,7 +25,7 @@ THE ORDER, which is what makes it all-or-nothing (R8). The two views call, in tu
     (recalculate_dc_status on the locked challan, then notify_delivery_issue_raised)
 
 and on ANY exception from the block they call discard_stored(). Nothing here changes how
-_read_grn_lines parses or clamps, nor how recalculate_dc_status decides a status.
+_read_grn_lines parses or refuses, nor how recalculate_dc_status decides a status.
 
 DG-L, WHY THE RELOAD. Everything before the lock reads the challan as the page-load saw
 it, and the upload in between can take seconds. A DC-B3 edit (or a second GRN) that
@@ -110,6 +110,15 @@ SEEN_NOTES_FIELD = 'seen_notes_{}'
 #: BOS-B2b: what the line itself said, one value per text line (seen_line_text()).
 SEEN_LINE_FIELD = 'seen_line_{}'
 
+#: BOS-B3: the engineer's form asks "Is anything damaged, short or missing?" before any
+#: figure. The answer, one tick per line with a problem, and that line's "Not arrived yet".
+#: Here, not beside their reader in views, because the draft below keeps them too.
+RECEIPT_ANSWER_FIELD = 'receipt_problem'
+RECEIPT_ANSWER_NO = 'no'
+RECEIPT_ANSWER_YES = 'yes'
+PROBLEM_FIELD = 'problem_{}'
+NOT_ARRIVED_FIELD = 'not_arrived_{}'
+
 #: GRN-S: a note longer than this is cut in the refusal message; the page shows it whole.
 _NOTE_IN_MESSAGE_MAX = 60
 
@@ -170,6 +179,12 @@ def stash_grn_draft(request, challan, which, line_items, changed_lines=None):
         'where': f'grn:{challan.pk}:{which}',
         'lines': {pk: typed for pk, (typed, _seen) in entries.items()},
         'seen': {pk: seen for pk, (_typed, seen) in entries.items()},
+        # BOS-B3 (R9): the engineer's answer and ticks. SCM's form posts none, so its
+        # draft holds a blank answer and no tick.
+        'answer': post.get(RECEIPT_ANSWER_FIELD, ''),
+        'ticks': {pk: {'ticked': PROBLEM_FIELD.format(pk) in post,
+                       'not_arrived': NOT_ARRIVED_FIELD.format(pk) in post}
+                  for pk in entries},
         'description': post.get(DAMAGE_DESCRIPTION_FIELD, '').strip(),
         'on_behalf_reason': post.get('grn_on_behalf_reason', '').strip(),
     }
@@ -240,11 +255,31 @@ def pop_grn_draft(request, challan):
     for which in (GRN_DRAFT_CONFIRM, GRN_DRAFT_OVERRIDE):
         if draft.get('where') == f'grn:{challan.pk}:{which}':
             del request.session[_GRN_DRAFT_SESSION_KEY]
-            seen = draft.get('seen', {})
-            lines = {pk: {**typed, **seen.get(pk, {})}
+            seen, ticks = draft.get('seen', {}), draft.get('ticks', {})
+            lines = {pk: {**typed, **seen.get(pk, {}), **ticks.get(pk, {})}
                      for pk, typed in draft['lines'].items()}
+            for line in lines.values():
+                _mark_open(line, draft.get('answer', ''))
             return dict(draft, which=which, lines=lines)
     return None
+
+
+def _mark_open(line, answer):
+    """BOS-B3: say which boxes the engineer's page must draw open for a refused line.
+
+    `changed`: a box holds something other than what the page showed, so a recorded line's
+    "Change" part is opened. `shown`: an unrecorded line carries a figure or a tick that its
+    answer would hide (a form sent without JavaScript, or from before BOS-B3). It was
+    refused for that, and a person cannot correct what the page does not show.
+    """
+    figures = bool(line['received'] or line['notes'] or line['damaged'] not in ('', '0'))
+    line['changed'] = (
+        _number(line['received']) != _number(line.get('seen_received'))
+        or _number(line['damaged'] or '0') != _number(line.get('seen_damaged') or '0')
+        or _plain_note(line['notes']) != _plain_note(line.get('seen_notes')))
+    ticked = line.get('ticked', False)
+    line['shown'] = (not (ticked and answer == RECEIPT_ANSWER_YES)
+                     and (ticked or line.get('not_arrived', False) or figures))
 
 
 # ---------------------------------------------------------------------------

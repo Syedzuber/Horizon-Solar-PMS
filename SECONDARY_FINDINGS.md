@@ -1669,3 +1669,11 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 - **An Admin-site change to a challan line is not in the challan history.** The receipt page still refuses and says what changed, but names nobody. Not changed.
 - **The challan and receipt pages still do not print the item code,** so a corrected lug reads "4Sqmm*Cu" before and after on them; only the history shows OPX-101 → OPX-105. For BOS-B3, with the B2a finding.
 - **The edit form is now about 222 KB on RESCO and CAPEX** (23 KB compressed; it was 22 KB). Same cause and same open question as the New Challan form above.
+
+## From BOS-B3 — The receipt form asks what is wrong first (2026-12-23)
+
+- **Closed here:** the item code is now printed on the challan page, both receipt forms and the receipt history (the BOS-B2a and BOS-B2b findings).
+- **For GRN-U: a fully recorded line can be lowered without a reason.** The engineer opens it with "Change" and types a smaller total; no reason is asked and, as it is not a raise, no photo either. It was possible before BOS-B3 too. Stays until GRN-U is built.
+- **The goods-receipt email shows item names without codes,** so a Ring and a Pin lug still read the same there (`grn_notify.py`). Log only.
+- **Four older refusals name an item without its code:** the damage-photo messages and "Receipts changed" use `grn_damage._line_label`, which the damage Issue's comments share. On a challan with both a Ring and a Pin lug the engineer cannot tell which one is meant. Not changed: messages were to stay as they are.
+- **Correcting a recorded line while many others are still to come takes many taps.** The question must be answered first; "No" would record the others, so each one needs a tick and "Not arrived yet" (two taps an item). For Zuber.

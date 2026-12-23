@@ -110,15 +110,55 @@ def with_page_figures(data):
     """`data` (a POST to either GRN view) plus GRN-S's hidden fields: the received,
     damaged and note each posted line holds NOW, and what the line is (BOS-B2b), as the page would have shown them had it
     been opened a moment ago. A field a test sets itself is left alone, so a test of an
-    old page passes its own old figures."""
+    old page passes its own old figures.
+
+    BOS-B3: a real page carries every line, so the challan's other unrecorded lines are
+    posted too, blank and "Not arrived yet", and the engineer's answer and ticks are
+    worked out by with_receipt_answer(). SCM's form ignores both."""
     data = dict(data)
     posted = [int(key.rsplit('_', 1)[1]) for key in data if key.startswith('received_qty_')]
+    challans = DCLineItem.objects.filter(pk__in=posted).values('challan')
+    for pk in (DCLineItem.objects.filter(challan__in=challans, received_quantity__isnull=True)
+               .exclude(pk__in=posted).values_list('pk', flat=True)):
+        data[f'received_qty_{pk}'] = ''
+        posted.append(pk)
     for item in DCLineItem.objects.filter(pk__in=posted):
         pk, received = item.pk, item.received_quantity
         data.setdefault(f'seen_received_{pk}', '' if received is None else str(received))
         data.setdefault(f'seen_damaged_{pk}', str(item.damaged_quantity))
         data.setdefault(f'seen_notes_{pk}', item.grn_notes)
         data.setdefault(f'seen_line_{pk}', grn_damage.seen_line_text(item))
+    return with_receipt_answer(data)
+
+
+def with_receipt_answer(data):
+    """BOS-B3: `data` plus the engineer's answer to "Is anything damaged, short or missing?"
+    and the ticks that agree with the figures it already posts: a line received in full
+    with no damage, note or photo is left unticked, a blank one is "Not arrived yet", any
+    other is ticked. No when nothing is ticked. A test that sets the answer itself is left
+    alone, ticks included. Adds no line, so a test of an old page stays an old page."""
+    data = dict(data)
+    if grn_damage.RECEIPT_ANSWER_FIELD in data:
+        return data
+    posted = [int(key.rsplit('_', 1)[1]) for key in data if key.startswith('received_qty_')]
+    unrecorded = DCLineItem.objects.filter(pk__in=posted, received_quantity__isnull=True)
+    ticked = False
+    for item in unrecorded:
+        received = str(data[f'received_qty_{item.pk}']).strip()
+        extra = (str(data.get(f'damaged_qty_{item.pk}', '')).strip() not in ('', '0')
+                 or data.get(f'grn_notes_{item.pk}'))
+        try:
+            full = Decimal(received) == item.ordered_quantity
+        except ArithmeticError:
+            full = False
+        if full and not extra and not data.get(f'damage_photos_{item.pk}'):
+            continue
+        ticked = True
+        data[grn_damage.PROBLEM_FIELD.format(item.pk)] = '1'
+        if not received and not extra:
+            data[grn_damage.NOT_ARRIVED_FIELD.format(item.pk)] = '1'
+    if unrecorded:
+        data[grn_damage.RECEIPT_ANSWER_FIELD] = 'yes' if ticked else 'no'
     return data
 
 
@@ -247,7 +287,8 @@ class GrnDamageBase(TestCase):
         for item, (received, damaged, files) in lines.items():
             data[f'received_qty_{item.pk}'] = received
             data[f'damaged_qty_{item.pk}'] = damaged
-            data[f'grn_notes_{item.pk}'] = f'note {item.pk}'
+            # BOS-B3: a blank line is "Not arrived yet", which takes no note.
+            data[f'grn_notes_{item.pk}'] = f'note {item.pk}' if received else ''
             if files:
                 data[f'damage_photos_{item.pk}'] = files
         if description:
@@ -869,7 +910,9 @@ class ChangedMeanwhileTests(GrnDamageBase):
         with self.in_the_window(add_line):
             response = self.confirm({self.panels: ('10', '0', [])})
         # NTF-DCG 4c: the added line is still blank, so the challan is not yet Received.
-        self.assertIn(CONFIRMED_WITH_PHOTO.format(status='Partially Received'),
+        # BOS-B3: and the engineer is told it is there.
+        self.assertIn(CONFIRMED_WITH_PHOTO.format(status='Partially Received')
+                      + ' 1 item was added to this challan and is not recorded yet.',
                       self.messages_of(response))
         added['line'].refresh_from_db()
         self.assertIsNone(added['line'].received_quantity)
@@ -888,8 +931,11 @@ class ChangedMeanwhileTests(GrnDamageBase):
 
         with self.in_the_window(other_grn):
             response = self.confirm({self.panels: ('10', '0', [])})
+        # BOS-B3: the page posts the inverter's blank box too, as a real one always did, so
+        # that line's change is named as well.
         self.assert_refused_as_changed(
-            response, 'Solar Modules — Panel 540Wp: received blank → 9, note blank → “SCM count”.')
+            response, 'Inverter — Inverter 5kW: received blank → 1, note blank → “one short”.',
+            'Solar Modules — Panel 540Wp: received blank → 9, note blank → “SCM count”.')
         self.refresh(self.panels, self.inverter)
         self.assertEqual((self.panels.received_quantity, self.panels.grn_confirmed_by,
                           self.panels.grn_notes), (Decimal('9'), self.scm, 'SCM count'))
