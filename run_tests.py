@@ -3,6 +3,7 @@
     python run_tests.py                                    the whole projects suite
     python run_tests.py projects.tests_a projects.tests_b  only these modules
     python run_tests.py --workers 4                        gentler on the computer
+    python run_tests.py --watch                            show a run started elsewhere
 
 For one class or one test, use manage.py test directly.
 
@@ -17,6 +18,10 @@ each part writes its own log, so nothing is pickled.
 A run passes only if every part exits cleanly AND every discovered test ran, checked by
 name, so a part that dies early cannot look like a pass. Names, not a count: a test class
 imported into a second module runs in both parts, which would hide a missing test.
+
+WATCHING. A run whose output goes to a file (one started by Claude, say) cannot draw the
+panel. Every run therefore also saves what the panel shows, and --watch, left open in a
+terminal, draws it. It only reads: closing it never affects the run.
 
 Module timings are kept in .scratch/test_runs/ (git-ignored) to balance the parts and
 steady the estimate, beside the logs of the last few failed runs. Deleting them is harmless: the next run measures them again.
@@ -45,6 +50,8 @@ ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / '.scratch' / 'test_runs'
 TIMINGS = RUNS / 'timings.json'
 KEEP_FAILED_RUNS = 5
+LIVE_PREFIX = 'live-'  # RUNS/live-<run>.json: what that run's panel shows, for --watch
+STALE_AFTER = 15  # seconds without an update before --watch takes a run for dead
 EVENTS_ENV = 'RUN_TESTS_EVENTS'  # tells a part's process which file to report into
 
 
@@ -214,8 +221,11 @@ class Screen:
     by its visible length: a line that wrapped could not be redrawn in place.
     """
 
-    def __init__(self):
+    def __init__(self, share_as=None):
         self.live = sys.stdout.isatty()
+        self._share_as = share_as  # file that --watch reads; None when watching
+        self._shared = {'result': 'running', 'messages': [], 'lines': [], 'summary': []}
+        self._settled = False
         self._printed_at = 0
         self._height = 0  # panel lines on screen now
         if self.live:
@@ -235,9 +245,31 @@ class Screen:
     def settle(self):
         """Leave the panel where it is; whatever is printed next goes below it."""
         self._height = 0
+        self._settled = True
+
+    def finish(self, result):
+        """Tell watchers how the run ended."""
+        self._shared['result'] = result
+        self._share()
+
+    def _share(self):
+        if self._share_as is None:
+            return
+        # Written aside and swapped in, so a watcher never reads half a file.
+        aside = self._share_as.with_suffix('.tmp')
+        aside.write_text(json.dumps(self._shared), encoding='utf-8')
+        for _ in range(10):
+            try:
+                os.replace(aside, self._share_as)
+                return
+            except PermissionError:
+                # Windows refuses the swap while a watcher has the file open, which lasts
+                # a moment. If it never succeeds only the watcher's view is affected.
+                time.sleep(0.05)
 
     def message(self, text, colour=RED):
         """A line that stays, above the panel. The next panel() redraws below it."""
+        self._shared['summary' if self._settled else 'messages'].append((text, colour))
         if self.live:
             sys.stdout.write(f'{self._wipe()}\x1b[{colour}m{text}\x1b[0m\n')
             self._height = 0
@@ -247,6 +279,8 @@ class Screen:
         sys.stdout.flush()
 
     def panel(self, lines, plain, final=False):
+        self._shared.update(lines=lines, plain=plain)
+        self._share()
         if not self.live:
             if final or time.monotonic() - self._printed_at >= 30:
                 self._printed_at = time.monotonic()
@@ -268,6 +302,67 @@ class Screen:
         sys.stdout.flush()
 
 
+def read_shared(path):
+    """What a run last shared, or None if it cannot be read at this moment."""
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def is_fresh(path):
+    try:
+        return time.time() - path.stat().st_mtime < STALE_AFTER
+    except OSError:
+        return False
+
+
+def watch():
+    """Draw the panel of whichever run is in progress, then wait for the next one."""
+    screen = Screen()
+    waiting_shown = False
+    try:
+        while True:
+            # Names start with the date, so the last one is the run started most recently.
+            going = [p for p in sorted(RUNS.glob(f'{LIVE_PREFIX}*.json')) if is_fresh(p)
+                     and (read_shared(p) or {}).get('result') == 'running']
+            if going:
+                follow(going[-1], screen)
+                waiting_shown = False
+            elif not waiting_shown:
+                screen.message('Waiting for a test run to start... (Ctrl+C to close)', DIM)
+                waiting_shown = True
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        screen.close()
+
+
+def follow(path, screen):
+    """Draw one run until it ends or goes silent."""
+    shown = 0
+    while True:
+        state = read_shared(path)
+        if state:
+            for text, colour in state['messages'][shown:]:
+                screen.message(text, colour)
+            shown = len(state['messages'])
+            over = state['result'] != 'running'
+            if state['lines']:
+                screen.panel(state['lines'], state['plain'], final=over)
+            if over:
+                screen.settle()
+                for text, colour in state['summary']:
+                    screen.message(text, colour)
+                return
+        if not is_fresh(path):
+            screen.settle()
+            screen.message('This run was stopped before it finished.', YELLOW)
+            return
+        time.sleep(0.5)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Run the tests in parallel with a progress bar and time left.')
@@ -275,12 +370,16 @@ def main():
                         help='test modules (default: the whole projects suite)')
     parser.add_argument('--workers', type=int, default=7, help='parts at a time (default 7)')
     parser.add_argument('--parts', type=int, default=32, help='parts in total (default 32)')
+    parser.add_argument('--watch', action='store_true',
+                        help='show the panel of a run started elsewhere')
     args = parser.parse_args()
     if args.workers < 1 or args.parts < 1:
         parser.error('--workers and --parts must be at least 1')
     # Failure text can hold characters an old Windows console cannot show.
     sys.stdout.reconfigure(errors='replace')
     os.chdir(ROOT)
+    if args.watch:
+        return watch()
 
     print('Finding tests...', flush=True)
     expected = discover(args.modules)
@@ -300,10 +399,14 @@ def main():
     # One folder per run, so two sessions testing at once keep separate logs.
     folder = RUNS / f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     folder.mkdir(parents=True)
-    print(f'{total} tests in {len(modules)} modules: {part_count} parts, '
-          f'{min(args.workers, part_count)} at a time', flush=True)
+    for old in RUNS.glob(f'{LIVE_PREFIX}*'):
+        # A day is far longer than any run, so nothing still going is removed.
+        if time.time() - old.stat().st_mtime > 24 * 3600:
+            old.unlink(missing_ok=True)
 
-    screen = Screen()
+    screen = Screen(RUNS / f'{LIVE_PREFIX}{folder.name}.json')
+    screen.message(f'{total} tests in {len(modules)} modules: {part_count} parts, '
+                   f'{min(args.workers, part_count)} at a time', '')
     began = time.monotonic()
     running, broken_parts, bad, notes = [], [], [], Counter()
     ran = set()  # test ids, so a test that runs in two parts counts once
@@ -369,7 +472,9 @@ def main():
                         screen.message(f'PART {part.number} STOPPED EARLY: see {part.log}')
             show()
     except KeyboardInterrupt:
-        print('\nStopped.')
+        screen.settle()
+        screen.message('Stopped.', YELLOW)
+        screen.finish('stopped')
         sys.exit(130)
     finally:
         for part in running:
@@ -386,18 +491,20 @@ def main():
     save_timings(timings)
 
     extra = ''.join(f', {n} {name}' for name, n in sorted(notes.items()))
-    print(f'\nRan {len(ran)} of {total} tests in {clock(time.monotonic() - began)}{extra}')
+    screen.message(f'\nRan {len(ran)} of {total} tests in {clock(time.monotonic() - began)}{extra}', '')
     if not missing and not bad and not broken_parts:
         shutil.rmtree(folder, ignore_errors=True)  # this run's own logs; nothing to read
         screen.message('✔ ALL PASSED', f'{BOLD};{GREEN}')
+        screen.finish('passed')
         return 0
     if missing:
-        print(f'{len(missing)} tests did not run, in: {", ".join(sorted(partial))}')
+        screen.message(f'{len(missing)} tests did not run, in: {", ".join(sorted(partial))}')
     for kind, name, part in bad:
-        print(f'{kind}: {name}\n    details: {part.log}')
+        screen.message(f'{kind}: {name}\n    details: {part.log}', '')
     for part in broken_parts:
-        print(f'STOPPED EARLY: part {part.number}\n    details: {part.log}')
+        screen.message(f'STOPPED EARLY: part {part.number}\n    details: {part.log}', '')
     screen.message('✘ FAILED', f'{BOLD};{RED}')
+    screen.finish('failed')
     # Names start with the date, so sorting puts the oldest first.
     for old in sorted(p for p in RUNS.iterdir() if p.is_dir())[:-KEEP_FAILED_RUNS]:
         shutil.rmtree(old, ignore_errors=True)
