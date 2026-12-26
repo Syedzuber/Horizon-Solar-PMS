@@ -60,6 +60,13 @@
   /* Set by the script while "Not arrived yet" is ticked and the line's boxes are empty. */
   .grn-line-boxes.grn-boxes-off { display: none; }
   @media (max-width: 991.98px) { .grn-boxes .form-control { min-height: 44px; } }
+  /* SRCH-2: the search box above the lines, made by the script at the end of the page.
+     !important because a line's own display rule would otherwise win. The margin keeps a
+     line or box that is scrolled to, or typed in, clear of the search box. */
+  .grn-filtered { display: none !important; }
+  .grn-find { position: sticky; top: 0; z-index: 5; background: #fff; padding: .5rem 0; }
+  .grn-find input { min-height: 44px; }
+  .grn-find ~ [data-grn-find], .grn-find ~ * [data-grn-find], .grn-find ~ * input { scroll-margin-top: 6.5rem; }
 </style>
 {% endblock %}
 
@@ -517,7 +524,7 @@ for SCM and Admin (the view splits them off), and only they see the Withdraw con
     <form method="post" action="{% url 'confirm_grn' project.project_id challan.pk %}"
           enctype="multipart/form-data" data-grn-form autocomplete="off">
       {% csrf_token %}
-      {% include 'projects/partials/_grn_receipt_lines.html' %}
+      <div data-grn-lines>{% include 'projects/partials/_grn_receipt_lines.html' %}</div>
       {% comment %}NTF-DCG 4b: documents for the whole receipt, once per form — not per line,
       so they never mix with the damage photos in each line's card. Five slots
       (goods_receipts.RECEIPT_DOCUMENTS_MAX_FILES), each a type and one file; the script at
@@ -792,6 +799,9 @@ document.addEventListener('DOMContentLoaded', function () {
               Lines an engineer already confirmed are corrections and need no reason.
             </div>
           </div>
+          {% comment %}SRCH-2: the search box goes in here, above .table-responsive: inside
+          that box, which scrolls sideways by itself, it would not stay in view.{% endcomment %}
+          <div data-grn-lines>
           <div class="table-responsive">
             <table class="table table-sm grn-lines">
               <thead class="table-light">
@@ -807,9 +817,9 @@ document.addEventListener('DOMContentLoaded', function () {
               </thead>
               <tbody>
                 {% for item in line_items %}
-                <tr>
+                <tr data-grn-find="{{ item.item_description }}" data-grn-code="{{ item.item_code }}" data-grn-kind="{{ item.item_master.category }} {{ item.boq_category }}">
                   <td class="grn-cat"><span class="badge bg-light text-dark border">{{ item.boq_category }}</span></td>
-                  <td class="small grn-desc">{{ item.item_description }}{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}</td>
+                  <td class="small grn-desc">{{ item.item_description }}{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}{% if item.item_master.category and item.item_master.category != 'BOS' %} <small class="text-muted" data-grn-category>· {{ item.item_master.category }}</small>{% endif %}</td>
                   <td class="text-end text-muted grn-ordered" data-label="Ordered">{{ item.ordered_quantity }} {{ item.unit }}</td>
                   <td class="grn-field" data-label="Total received so far (including earlier deliveries)">
                     {% comment %}GRN-S: what this line showed when the page was opened, compared on save
@@ -855,6 +865,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 {% endfor %}
               </tbody>
             </table>
+          </div>
           </div>
           {% comment %}NTF-DCG 4b: the same documents block as the SE form, linked to the
           correction this override writes.{% endcomment %}
@@ -1188,6 +1199,79 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 });
 </script>
+{% if line_items|length >= 8 %}
+{% comment %}SRCH-2 (G1): a challan of 8 lines or more gets a search box above its lines, on
+both receipt forms. The script makes the box, so without it there is none.{% endcomment %}
+{% include 'projects/partials/_item_search_script.html' %}
+<script>
+/* SRCH-2. The search only hides whole lines (.grn-filtered). It never touches a box, a tick,
+   a photo or a line's own open/closed state, so what is saved is the same with it on. */
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('form[data-grn-form]').forEach(function (form) {
+    var list = form.querySelector('[data-grn-lines]');
+    var lines = Array.prototype.map.call(list.querySelectorAll('[data-grn-find]'), function (el) {
+      return { el: el, entry: itemSearch.entry(el.getAttribute('data-grn-find'),
+        el.getAttribute('data-grn-code'), el.getAttribute('data-grn-kind')) };
+    });
+    /* What Save covers (G4). The engineer's answer is only about the lines not recorded yet. */
+    var open = list.querySelectorAll('[data-grn-new-line]').length;
+    var covers = !open ? 'Saving covers all ' + lines.length + '.'
+      : open === lines.length ? 'Your answer covers all ' + open + '.'
+      : 'Your answer covers ' + (open === 1 ? 'the 1' : 'all ' + open) + ' not recorded yet.';
+
+    /* No name, so it posts nothing. form="" leaves it outside the form: Enter in it cannot
+       submit. autocomplete off: after Back, no old search over a list that shows every line. */
+    var bar = document.createElement('div');
+    bar.className = 'grn-find';
+    bar.innerHTML = '<input type="search" form="" autocomplete="off" class="form-control" ' +
+      'placeholder="Find an item, e.g. ring lug 35" aria-label="Find an item on this challan">' +
+      '<div class="small" role="status"></div>';
+    list.insertBefore(bar, list.firstChild);
+    var box = bar.querySelector('input'), found = bar.querySelector('div');
+
+    /* Show the lines that match, or every line. Returns the first match of a search. */
+    function apply() {
+      var searching = box.value.trim() !== '', match = itemSearch.matcher(box.value);
+      var shown = lines.filter(function (line) {
+        var hit = !searching || match(line.entry);
+        line.el.classList.toggle('grn-filtered', !hit);
+        return hit;
+      });
+      found.textContent = !searching ? '' : (shown.length
+        ? 'Showing ' + shown.length + ' of ' + lines.length + ' items. '
+        : 'No item on this challan matches. ') + covers;
+      return searching && shown.length ? shown[0].el : null;
+    }
+
+    /* The list gets shorter above the place scrolled to, so the match can end up out of
+       sight. visualViewport, because a phone's keyboard covers the page, not shrinks it. */
+    function bringIntoSight(line) {
+      var top = line.getBoundingClientRect().top, view = window.visualViewport;
+      var bottom = view ? view.offsetTop + view.height : window.innerHeight;
+      if (top < bar.getBoundingClientRect().bottom - 1 || top >= bottom) {
+        line.scrollIntoView({ block: 'start', behavior: 'instant' });
+      }
+    }
+
+    /* Neither event may reach the form: its change listener clears photos (DG-B, above). */
+    box.addEventListener('input', function (event) {
+      event.stopPropagation();
+      var first = apply();
+      if (first) bringIntoSight(first);
+    });
+    box.addEventListener('change', function (event) { event.stopPropagation(); });
+
+    /* G5. On the press of Save, because the browser checks the boxes before it fires submit
+       and could not point at a hidden one. Enter in a figure box presses Save too. */
+    form.querySelector('.grn-submit').addEventListener('click', function () {
+      if (!box.value) return;
+      box.value = '';
+      apply();
+    });
+  });
+});
+</script>
+{% endif %}
 {% endif %}
 
 {% endblock %}

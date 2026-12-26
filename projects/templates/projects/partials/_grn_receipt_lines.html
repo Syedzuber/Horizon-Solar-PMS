@@ -17,20 +17,24 @@ BOS-B3b/B3c: a later receipt, with some lines recorded and some not, asks "What 
 remaining items?" and has a third answer. The posted values are the same; the server's
 refusals quote these words (views._apply_receipt_answer), so change both together. The groups below say which it is: the question is drawn only when some line is
 None, so a second group can only be a recorded line.
+
+SRCH-2: data-grn-find, -code and -kind on each line are what the search box looks through
+(its script is at the end of delivery_challan_detail.html). A line's catalogue category is
+printed when it names an item, unless it would only say "BOS".
 {% endcomment %}
 {% regroup line_items by received_quantity as received_groups %}
 {% for item in line_items %}{% if item.received_quantity is not None %}
 {% ifchanged item.challan_id %}<p class="fw-semibold mb-1" data-grn-recorded>Already recorded</p>
 <p class="small text-muted mb-2">If more has come since, change the total on that item.</p>{% endifchanged %}
 {% if item.received_quantity < item.ordered_quantity %}
-<div class="border rounded p-2 mb-2" data-grn-short>
-  <div class="small mb-1"><span class="fw-semibold">{{ item.item_description }}</span>{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}
+<div data-grn-find="{{ item.item_description }}" data-grn-code="{{ item.item_code }}" data-grn-kind="{{ item.item_master.category }} {{ item.boq_category }}" class="border rounded p-2 mb-2" data-grn-short>
+  <div class="small mb-1"><span class="fw-semibold">{{ item.item_description }}</span>{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}{% if item.item_master.category and item.item_master.category != 'BOS' %} <small class="text-muted" data-grn-category>· {{ item.item_master.category }}</small>{% endif %}
     — {{ item.received_quantity|floatformat:"-2" }} of {{ item.ordered_quantity|floatformat:"-2" }} {{ item.unit }} so far{% if item.damaged_quantity %}, {{ item.damaged_quantity }} damaged{% endif %}</div>
   {% include 'projects/partials/_grn_line_boxes.html' %}
 </div>
 {% else %}
-<details class="border rounded p-2 mb-2" data-grn-full-line{% if item.grn_draft.changed %} open{% endif %}>
-  <summary class="small"><span class="fw-semibold">{{ item.item_description }}</span>{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}
+<details data-grn-find="{{ item.item_description }}" data-grn-code="{{ item.item_code }}" data-grn-kind="{{ item.item_master.category }} {{ item.boq_category }}" class="border rounded p-2 mb-2" data-grn-full-line{% if item.grn_draft.changed %} open{% endif %}>
+  <summary class="small"><span class="fw-semibold">{{ item.item_description }}</span>{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}{% if item.item_master.category and item.item_master.category != 'BOS' %} <small class="text-muted" data-grn-category>· {{ item.item_master.category }}</small>{% endif %}
     — Received {{ item.received_quantity|floatformat:"-2" }} {{ item.unit }}, {% if item.damaged_quantity %}{{ item.damaged_quantity }} damaged{% else %}good{% endif %}
     <span class="text-primary text-decoration-underline">Change</span></summary>
   <div class="mt-2">{% include 'projects/partials/_grn_line_boxes.html' %}</div>
@@ -63,10 +67,10 @@ None, so a second group can only be a recorded line.
   {% endifchanged %}{% endif %}{% endfor %}
   <ul class="list-unstyled mb-0 grn-new">
     {% for item in line_items %}{% if item.received_quantity is None %}
-    <li class="border-bottom py-2{% if item.grn_draft.shown %} grn-show{% endif %}" data-grn-new-line>
+    <li data-grn-find="{{ item.item_description }}" data-grn-code="{{ item.item_code }}" data-grn-kind="{{ item.item_master.category }} {{ item.boq_category }}" class="border-bottom py-2{% if item.grn_draft.shown %} grn-show{% endif %}" data-grn-new-line>
       <input type="checkbox" class="form-check-input grn-tick" name="problem_{{ item.pk }}" value="1" id="grnProblem{{ item.pk }}"{% if item.grn_draft.ticked %} checked{% endif %}>
       <label class="small grn-row" for="grnProblem{{ item.pk }}">
-        <span>{{ item.item_description }}{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}</span>
+        <span>{{ item.item_description }}{% if item.item_code %} <span class="text-muted">({{ item.item_code }})</span>{% endif %}{% if item.item_master.category and item.item_master.category != 'BOS' %} <small class="text-muted" data-grn-category>· {{ item.item_master.category }}</small>{% endif %}</span>
         <span class="text-end grn-qty">{{ item.ordered_quantity|floatformat:"-2" }} {{ item.unit }}</span>
         <span class="text-end text-success grn-in-full">Received {{ item.ordered_quantity|floatformat:"-2" }} {{ item.unit }}, good</span>
       </label>

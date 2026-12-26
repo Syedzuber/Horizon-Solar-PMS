@@ -1,7 +1,8 @@
 {% comment %}
 SRCH-1: how a typed search finds a BOS item. THE ONE COPY of the matching rule: the New and
-Edit Challan forms use it through _dc_create_summary.html, and SRCH-2 will on the receipt
-forms. It only answers "does this item match?" and never touches the page.
+Edit Challan forms use it through _dc_create_summary.html, and the two receipt forms
+(SRCH-2) through delivery_challan_detail.html. It only answers "does this item match?" and
+never touches the page.
 
     var entry = itemSearch.entry(name, code, category);
     var match = itemSearch.matcher('ring lug 35');     match(entry) -> true or false

@@ -1705,3 +1705,9 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 
 - **Four words are misspelt in the catalogue.** For Design to correct; no item name was changed here. "Ferules" (OPX-195, should be Ferrules), "proctected" (OPX-133, 136, 139 and 142 to 145, protected), "Hight" (OPX-163 to 166, Height), "necessory" (OPX-175 and 176, necessary). The search already reads "ferrule" as "ferule", and goes on working once the name is corrected.
 - **The New and Edit Challan pages are about 8 KB larger on RESCO and CAPEX** (New: 205 to 213 KB, 22 KB compressed), because the search script is part of the page. Same open question as the BOS-B2a finding on compression.
+
+## From SRCH-2 — Search and item categories on the receipt forms (2026-12-26)
+
+- **Save can be grey with no visible reason for a few seconds.** While a damage photo is being prepared, Save is off and "Preparing photo…" is written on that line. If the search has hidden the line, the engineer sees only the grey button. Accepted (answer A4). Log only.
+- **The "Already recorded" heading stays when the search hides every recorded line.** It then stands above nothing. The count beside the search box is right. Log only.
+- **A refusal can name items in another order than the page.** The page now lists lines by material, then as added. `confirm_grn` and `override_grn` still read them by material only, so the order of their messages inside one material is up to the database. Not changed: both views were closed to this session. Nothing saved depends on it.

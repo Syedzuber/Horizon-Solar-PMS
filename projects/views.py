@@ -19138,7 +19138,12 @@ def delivery_challan_detail(request, project_id, dc_id):
     if challan.project.project_id != project_id:
         raise Http404
 
-    line_items = list(challan.line_items.select_related('grn_confirmed_by__user').all())
+    # SRCH-2: item_master is joined for the catalogue category both receipt forms show, so
+    # it costs no query of its own. Then by pk, the order the lines were added: the model
+    # orders by material only, which leaves the order inside one material to the database.
+    line_items = list(challan.line_items
+                      .select_related('grn_confirmed_by__user', 'item_master')
+                      .order_by('boq_category', 'pk'))
 
     # Issues raised against this specific DC — shown below line items for visibility.
     # A list, evaluated here rather than in the template, so the damage-Issue flag below
