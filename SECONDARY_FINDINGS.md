@@ -1700,3 +1700,8 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 - **A hand-made post could submit a RESCO BOQ to SCM.** `boq_submit` does not ask the site type, and SCM could then set makes on the RESCO lines. No page has a button for it, and every RESCO BOQ on production is Draft (248). Found by reading, not run.
 - **The vendor list is wider than a phone screen.** Its seven-column table does not scroll inside its box, so the whole page moves sideways at 390 px (about 600 px wide). The vendor form fits. Not changed.
 - **A vendor's brands are saved after the vendor, not together with it.** A hand-made post with a bad category id would give a server error with the vendor already saved. Found by reading, not run. Log only.
+
+## From SRCH-1 — The challan item search understands everyday words (2026-12-26)
+
+- **Four words are misspelt in the catalogue.** For Design to correct; no item name was changed here. "Ferules" (OPX-195, should be Ferrules), "proctected" (OPX-133, 136, 139 and 142 to 145, protected), "Hight" (OPX-163 to 166, Height), "necessory" (OPX-175 and 176, necessary). The search already reads "ferrule" as "ferule", and goes on working once the name is corrected.
+- **The New and Edit Challan pages are about 8 KB larger on RESCO and CAPEX** (New: 205 to 213 KB, 22 KB compressed), because the search script is part of the page. Same open question as the BOS-B2a finding on compression.

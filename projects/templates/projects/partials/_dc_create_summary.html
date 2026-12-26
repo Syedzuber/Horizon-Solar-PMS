@@ -3,7 +3,7 @@ BOS-B2a — the numbered list of everything on the challan, above Save, and the 
 RESCO/CAPEX form. The numbers are the ones a refusal uses ("Line 3"): the script counts the
 rows in field-number order, as dc_create_lines._item_rows() does.
 {% endcomment %}
-  <div class="card shadow-sm mb-4" id="dclSummary">
+{% include "projects/partials/_item_search_script.html" %}  <div class="card shadow-sm mb-4" id="dclSummary">
     <div class="card-header fw-semibold">{% if bos_form.editing %}New lines to add{% else %}On this challan{% endif %}</div>
     <div class="card-body py-2">
       <div class="text-muted small" id="dclNone"{% if bos_form.summary %} hidden{% endif %}>Nothing yet.</div>
@@ -19,10 +19,14 @@ document.addEventListener('DOMContentLoaded', function () {
   var bos = document.getElementById('dclBos');
   var search = document.getElementById('dclSearch');
   var bosRows = Array.prototype.slice.call(bos.querySelectorAll('.dcl-bos'));
-  // What the search looks through: each row's name, code and category, as shown.
-  var searchText = bosRows.map(function (row) {
-    return row.querySelector('.dcl-name').textContent.toLowerCase();
+  // What the search looks through: each row's name, code and category. The small print is
+  // "code · category · unit", and the unit is left out: "meter" means the solar meter.
+  var searchEntries = bosRows.map(function (row) {
+    var small = row.querySelector('.dcl-name small');
+    return itemSearch.entry(row.querySelector('.dcl-label').textContent, row.dataset.code || '',
+                            (small && small.textContent.split(' · ')[1]) || '');
   });
+  var empty = document.getElementById('dclEmpty').firstElementChild, emptyTimer = null;
   var openBefore = null;   // which categories were open when the search began
 
   function all(root, selector) { return Array.prototype.slice.call(root.querySelectorAll(selector)); }
@@ -106,24 +110,30 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function filter() {
-    var words = search.value.toLowerCase().split(/\s+/).filter(Boolean), shown = 0;
+    var searching = search.value.trim() !== '', shown = 0;
+    var match = itemSearch.matcher(search.value), count = document.getElementById('dclFound');
     var categories = all(bos, '.dcl-cat');
-    if (words.length && !openBefore) openBefore = categories.map(function (c) { return c.open; });
+    if (searching && !openBefore) openBefore = categories.map(function (c) { return c.open; });
     bosRows.forEach(function (row, index) {
-      row.hidden = !words.every(function (word) { return searchText[index].indexOf(word) > -1; });
+      row.hidden = searching && !match(searchEntries[index]);
       if (!row.hidden) shown++;
     });
     all(bos, '.dcl-group, .dcl-cat').forEach(function (group) {
       group.hidden = !group.querySelector('.dcl-bos:not([hidden])');
     });
     categories.forEach(function (category, index) {
-      if (words.length) category.open = !category.hidden;
+      if (searching) category.open = !category.hidden;
       // Back as they were, but never closed over a row ticked during the search.
       else if (openBefore) category.open = openBefore[index] || !!category.querySelector('.dcl-tick:checked');
     });
-    if (!words.length) openBefore = null;
-    document.getElementById('dclFound').textContent =
-      words.length ? shown + (shown === 1 ? ' item' : ' items') + ' found' : '';
+    if (!searching) openBefore = null;
+    count.textContent = searching ? shown + (shown === 1 ? ' item' : ' items') + ' found' : '';
+    // Only once the typing pauses: "ring lug 3" finds nothing on the way to "ring lug 35".
+    clearTimeout(emptyTimer);
+    empty.hidden = true;
+    if (searching && !shown) {
+      emptyTimer = setTimeout(function () { empty.hidden = false; count.textContent = ''; }, 500);
+    }
   }
 
   form.addEventListener('change', function (event) {
@@ -160,6 +170,10 @@ document.addEventListener('DOMContentLoaded', function () {
     } else if (event.target.classList.contains('dcl-remove')) {
       event.target.closest('.dcl-row').remove();
       refresh();
+    } else if (event.target.id === 'dclToTyped') {
+      // To the first name still empty. It types nothing: what was searched may be half a word.
+      var names = all(form, '#dclTyped .dcl-rows .dcl-text');
+      (names.filter(function (name) { return !name.value; })[0] || names[names.length - 1]).focus();
     }
   });
 

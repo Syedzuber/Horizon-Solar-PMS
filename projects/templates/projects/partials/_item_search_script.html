@@ -1,0 +1,165 @@
+{% comment %}
+SRCH-1: how a typed search finds a BOS item. THE ONE COPY of the matching rule: the New and
+Edit Challan forms use it through _dc_create_summary.html, and SRCH-2 will on the receipt
+forms. It only answers "does this item match?" and never touches the page.
+
+    var entry = itemSearch.entry(name, code, category);
+    var match = itemSearch.matcher('ring lug 35');     match(entry) -> true or false
+
+Tested in Node by tests_srch1_item_search.py, from the page as it is served.
+{% endcomment %}
+<script>
+var itemSearch = (function () {
+  // Words that mean the same, one line each. TO ADD ONE, add a line. A member may be two words.
+  var SAME_MEANING = [
+    ['copper', 'cu'],
+    ['aluminium', 'aluminum', 'al'],
+    ['thimble', 'lug'],
+    ['lightening', 'lightning'],
+    ['arrestor', 'arrester'],
+    ['walkway', 'walk way'],
+    ['ferrule', 'ferule'],
+    ['pit', 'chamber'],
+    ['rod', 'electrode'],
+    ['camera', 'cctv'],
+    ['bend', 'elbow'],
+    ['energy', 'generation']
+  ];
+  // Every other word also matches from its first letters, so the list narrows as it is typed.
+  // These two are too short for that: "al" would find "all" and "cu" would find "cut".
+  var WHOLE_WORDS = ['al', 'cu'];
+  // Spellings of a unit that count only next to a number: "4 core" is 4C, "100 amp" is 100A.
+  var UNIT_SPELLINGS = { core: 'c', cores: 'c', amp: 'a', amps: 'a' };
+
+  // One spelling per size unit: sq mm, Sq.mm, mm2 and mm² are sqmm. 25x3 is 25 x 3.
+  function tidy(text) {
+    return text.normalize('NFKC').toLowerCase().replace(/×/g, 'x')
+      .replace(/(?:sq[\s.-]*mm2?|mm2)(?![a-z0-9])/g, 'sqmm')
+      .replace(/(\d)x(?=\d)/g, '$1 x ');
+  }
+
+  function singular(word) {
+    if (word.length > 5 && /ies$/.test(word)) return word.slice(0, -3) + 'y';
+    if (/(x|ch|sh|ss)es$/.test(word)) return word.slice(0, -2);
+    return word.length > 2 && /[^s]s$/.test(word) ? word.slice(0, -1) : word;
+  }
+
+  // The words and numbers of a text, in order: {word} or {number, unit, spelt}.
+  function parts(text) {
+    // 1: the number of "Type-1". 2-4: a number, then its unit after a space or none, or any
+    // letters written straight after it (4P, 750ml). 5: a word, with its digits (MC4, RS485).
+    var pattern = new RegExp(
+      'type[\\s.:_-]*(\\d+)(?![\\d.a-z]|\\s*(?:sqmm|mm|kw|kv|cores?|amps?)(?![a-z0-9]))' +
+      '|(\\d+(?:\\.\\d+)?)(?:\\s*(sqmm|mm|kw|kv|cores?|amps?|in|out|c|a)(?![a-z0-9])|([a-z]+))?' +
+      '|([\\p{L}\\p{M}]+\\d*)', 'gu');
+    var found = [], end = 0, m;
+    text = tidy(text);
+    while ((m = pattern.exec(text))) {
+      if (m[1]) {
+        found.push({ word: 'type' + m[1], type: m[1] });
+      } else if (m[5]) {
+        found.push({ word: m[5] });
+      } else {
+        var spelt = m[3] || m[4] || '', unit = UNIT_SPELLINGS[spelt] || spelt;
+        found.push({ number: m[2], unit: unit, spelt: spelt,
+                     shares: text.slice(end, m.index).trim() === '/' });
+        // "33/36/40KW" is written once for all three.
+        for (var i = found.length - 1; unit && found[i].shares && found[i - 1].number &&
+             !found[i - 1].unit; i--) found[i - 1].unit = unit;
+      }
+      end = pattern.lastIndex;
+    }
+    return found;
+  }
+
+  function entry(name, code, category) {
+    var words = [], numbers = [], joined = [];
+    [name, category].forEach(function (text) {
+      var before = '';
+      parts(text).forEach(function (part) {
+        if (part.word) {
+          words.push(part.word);
+          if (part.type) words.push('type');
+          before = part.word;
+          return;
+        }
+        numbers.push(part);
+        if (part.spelt) words.push(part.spelt);
+        if (part.spelt === 'sqmm') words.push('sq', 'mm');   // as the name may spell it
+        if (before) joined.push(before + part.number);       // "RS 485" is also RS485
+        before = '';
+      });
+      words.push('|');   // so that no two-word meaning runs from the name into the category
+    });
+    var line = ' ' + words.map(singular).join(' ') + ' ';
+    SAME_MEANING.forEach(function (group) {
+      if (group.some(function (same) { return line.indexOf(' ' + same + ' ') > -1; })) {
+        words = words.concat(group.join(' ').split(' '));
+      }
+    });
+    words = words.concat(joined);
+    return { words: words, singulars: words.map(singular), numbers: numbers,
+             code: code.toLowerCase().replace(/[^a-z0-9]/g, '') };
+  }
+
+  function hasWord(item, word) {
+    if (WHOLE_WORDS.indexOf(word) > -1 || /\d$/.test(word)) {
+      return item.words.indexOf(word) > -1 || item.code === word;
+    }
+    return item.singulars.indexOf(singular(word)) > -1 || item.code.indexOf(word) === 0 ||
+      item.words.some(function (own) { return own.indexOf(word) === 0; });
+  }
+
+  function hasNumber(item, number, unit) {
+    return item.numbers.some(function (own) {
+      if (own.number !== number) return false;
+      if (!unit || own.unit === unit) return true;
+      // People say "6 mm cable" for 6 sqmm and "100 mm" for a pipe listed as plain 100.
+      // The other way round never holds: sqmm typed in full means sqmm.
+      return unit === 'mm' && (own.unit === 'sqmm' || !own.unit);
+    });
+  }
+
+  // "Type-1" is one word, or "1 Nos" would make every Type-2 a Type-1. An item with no type
+  // number ("Ring Type Lug") reads it as the two words it then is.
+  function hasType(item, number) {
+    if (item.words.some(function (own) { return /^type\d/.test(own); })) {
+      return item.words.indexOf('type' + number) > -1;
+    }
+    return hasWord(item, 'type') && hasNumber(item, number, '');
+  }
+
+  // OPX-110 in full, or its first digits while it is being typed. "opx 59" is OPX-059.
+  function hasCode(item, digits) {
+    var own = item.code.replace(/^opx/, '');
+    if (own === item.code) return false;
+    return own === digits || Number(own) === Number(digits) ||
+      (digits.length < 3 && own.indexOf(digits) === 0);
+  }
+
+  function matcher(typed) {
+    var codes = [];
+    var wanted = parts(typed.toLowerCase().replace(
+      /(^|[^a-z0-9])opx[^a-z0-9]*(\d+)/g, function (all, before, digits) {
+        codes.push(digits);
+        return before + ' ';
+      }));
+    // Beside other words a bare number is a size: "lug 120" must not bring OPX-120, a 25 sqmm lug.
+    var alone = wanted.length === 1 && !codes.length;
+    return function (item) {
+      return codes.every(function (digits) { return hasCode(item, digits); }) &&
+        wanted.every(function (part, index) {
+          if (part.type) return hasType(item, part.type);
+          if (part.word) return hasWord(item, part.word);
+          if (hasNumber(item, part.number, part.unit)) return true;
+          if (part.unit) return false;
+          var before = index && wanted[index - 1].word;
+          return (before && item.words.indexOf(before + part.number) > -1) ||
+            (alone && item.code.replace(/^[a-z]+/, '') === part.number);
+        });
+    };
+  }
+
+  return { entry: entry, matcher: matcher };
+})();
+</script>
