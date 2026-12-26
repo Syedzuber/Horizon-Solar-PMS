@@ -1692,3 +1692,11 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 - **On code from before VND-1, a TBD challan cannot be given a real vendor.** The old edit form does not know the flag, so the database check refuses the save and the page shows a server error; nothing is written. It matters only after a rollback, and only for challans already saved as TBD. Accepted (answer A5): the check was not loosened.
 - **An inactive vendor cannot be chosen again once a challan is saved as TBD.** The edit form offers a deactivated vendor only while the challan still names it. Log only.
 - **`check_dc_edit_reverts` and the register show a deleted vendor's challan as blank.** Deleting a vendor empties the challan's vendor (SET_NULL), and it is not marked TBD. No screen deletes a vendor today. Log only.
+
+## From VND-2 — BOS sub-categories on the vendor form (2026-12-26)
+
+- **Saving a Residential BOQ clears a make whose vendor is inactive. Real, not urgent.** The Make and Ordered Vendor dropdowns offer active vendors only, so the saved one is missing, the box reads "None", and the next save (Design or SCM) stores that. On production it can touch 3 lines, all on the two inactive test vendors ("horizon" twice, "horizon renewable power" once). Fix when it matters: offer the saved vendor even when it is inactive, as Edit Delivery Challan does.
+- **The site drawings card has its own copy of the brand rule.** `site_drawings_views._make_label` does not roll sub-categories up on a "BOS" line and shows one brand, not several joined. No RESCO line has a make today, so nothing shows it. If RESCO lines ever get makes, use `_vendor_make_label` there.
+- **A hand-made post could submit a RESCO BOQ to SCM.** `boq_submit` does not ask the site type, and SCM could then set makes on the RESCO lines. No page has a button for it, and every RESCO BOQ on production is Draft (248). Found by reading, not run.
+- **The vendor list is wider than a phone screen.** Its seven-column table does not scroll inside its box, so the whole page moves sideways at 390 px (about 600 px wide). The vendor form fits. Not changed.
+- **A vendor's brands are saved after the vendor, not together with it.** A hand-made post with a bad category id would give a server error with the vendor already saved. Found by reading, not run. Log only.

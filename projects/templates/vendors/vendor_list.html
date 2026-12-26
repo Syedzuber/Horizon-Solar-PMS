@@ -13,11 +13,7 @@
     <label class="form-label mb-1 small text-muted">Category</label>
     <select name="category" class="form-select form-select-sm" style="min-width:160px;">
       <option value="">All Categories</option>
-      {% for cat in all_categories %}
-      <option value="{{ cat.pk }}" {% if category_filter == cat.pk|stringformat:"s" %}selected{% endif %}>
-        {{ cat.name }}
-      </option>
-      {% endfor %}
+      {% include "vendors/_category_options.html" with whole_label="all" selected_id=category_filter %}
     </select>
   </div>
   <div class="col-auto">

@@ -1,0 +1,20 @@
+{% comment %}
+The vendor category <option>s, shared by the three brand-row dropdowns and the list filter.
+A main category with sub-categories is a group headed by its name, and is itself the first
+choice in it.
+  category_groups  [(main category, [sub-categories])], from _vendor_category_groups()
+  selected_id      the chosen category's id AS TEXT, or ""
+  whole_label      the word after the main category: "general" on a brand, "all" on the filter
+{% endcomment %}
+{% for main, subs in category_groups %}
+{% if subs %}
+<optgroup label="{{ main.name }}">
+  <option value="{{ main.pk }}" {% if selected_id == main.pk|stringformat:"s" %}selected{% endif %}>{{ main.name }} ({{ whole_label }})</option>
+  {% for sub in subs %}
+  <option value="{{ sub.pk }}" {% if selected_id == sub.pk|stringformat:"s" %}selected{% endif %}>{{ sub.name }}</option>
+  {% endfor %}
+</optgroup>
+{% else %}
+<option value="{{ main.pk }}" {% if selected_id == main.pk|stringformat:"s" %}selected{% endif %}>{{ main.name }}</option>
+{% endif %}
+{% endfor %}

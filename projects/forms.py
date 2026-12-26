@@ -874,7 +874,8 @@ class VendorForm(forms.ModelForm):
                 field.widget.attrs.setdefault('class', 'form-check-input')
             else:
                 field.widget.attrs.setdefault('class', 'form-control')
-        self.fields['categories'].queryset = VendorCategory.objects.all()
+        # Sub-categories straight after their main category; the template indents them.
+        self.fields['categories'].queryset = VendorCategory.in_groups()
         self.fields['categories'].error_messages['required'] = 'Select at least one category.'
         # Not required, so a POST that predates the field (seed_order_demo posts this form
         # without it) still saves: clean_kind() reads a blank as "supplier" on add and as

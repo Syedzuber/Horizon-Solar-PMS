@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models.functions import Floor, Length, Lower
+from django.db.models.functions import Coalesce, Floor, Length, Lower
 from django.db.models.lookups import Exact, GreaterThanOrEqual
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -997,9 +997,16 @@ class UserProfile(models.Model):
 
 
 class VendorCategory(models.Model):
-    """Lookup table for vendor categories (e.g. Solar Modules, Inverter, Structure)."""
+    """Lookup table for vendor categories (e.g. Solar Modules, Inverter, Structure).
 
-    name = models.CharField(max_length=50, unique=True)
+    VND-2: a category may sit under another, ONE LEVEL deep. The 14 BOS sub-categories
+    (DC Cable, Conduit, ...) sit under "BOS" and are spelt as in Design's RESCO catalogue.
+    """
+
+    name   = models.CharField(max_length=50, unique=True)
+    parent = models.ForeignKey(
+        'self', on_delete=models.PROTECT, null=True, blank=True, related_name='children',
+    )  # The category this one is part of; null for a main category. PROTECT: "BOS" can't go while its 14 exist
 
     class Meta:
         ordering = ['name']
@@ -1007,6 +1014,29 @@ class VendorCategory(models.Model):
 
     def __str__(self):
         return self.name
+
+    def clean(self):
+        """One level only: the vendor lookups roll a sub-category up exactly once, so a
+        third level would be left out of its main category without any error."""
+        super().clean()
+        if self.parent is None:
+            return
+        if self.pk is not None and self.parent_id == self.pk:
+            raise ValidationError({'parent': 'A category cannot be under itself.'})
+        if self.parent.parent_id is not None:
+            raise ValidationError({'parent': f'{self.parent.name} is itself a sub-category.'})
+        if self.pk is not None and self.children.exists():
+            raise ValidationError({'parent': f'{self.name} has sub-categories of its own.'})
+
+    @classmethod
+    def in_groups(cls):
+        """Every category in the order the screens show them: main categories by name, each
+        followed by its own sub-categories by name."""
+        return cls.objects.order_by(
+            Coalesce('parent__name', 'name'),
+            models.F('parent').asc(nulls_first=True),
+            'name',
+        )
 
 
 # What a vendor is to Horizon (D-A14). It filters ONE choice only — the vendor a contractor

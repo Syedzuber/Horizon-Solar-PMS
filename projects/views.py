@@ -9648,7 +9648,13 @@ def vendor_list(request):
     active_filter   = request.GET.get('active', '')
 
     if category_filter:
-        vendors = vendors.filter(categories__id=category_filter)
+        # VND-2: a vendor is found by its tick OR by a brand under the category, and a main
+        # category also finds its sub-categories (BOS includes the 14). A subquery, not
+        # joins on the list itself, so a vendor that matches in two ways is listed once.
+        vendors = vendors.filter(pk__in=Vendor.objects.filter(
+            Q(categories=category_filter) | Q(categories__parent=category_filter)
+            | Q(brands__category=category_filter) | Q(brands__category__parent=category_filter)
+        ).values('pk'))
     if active_filter == '1':
         vendors = vendors.filter(is_active=True)
     elif active_filter == '0':
@@ -9656,10 +9662,33 @@ def vendor_list(request):
 
     return render(request, 'vendors/vendor_list.html', {
         'vendors':          vendors,
-        'all_categories':   VendorCategory.objects.all(),
+        'category_groups':  _vendor_category_groups(),
         'category_filter':  category_filter,
         'active_filter':    active_filter,
     })
+
+
+def _vendor_category_groups():
+    """[(main category, [its sub-categories])] for the grouped dropdowns. One query."""
+    groups = {}
+    for category in VendorCategory.in_groups():
+        if category.parent_id is None:
+            groups[category.pk] = (category, [])
+        else:
+            groups[category.parent_id][1].append(category)
+    return list(groups.values())
+
+
+def _posted_brand_rows(post_data):
+    """The brand rows as typed, for showing them again after a refused save. In the shape
+    the template reads from a VendorBrand. Without this, Edit put the saved brands back and
+    the next save dropped what was typed."""
+    return [
+        {'make_brand': name, 'category_id': category_id}
+        for name, category_id in zip(post_data.getlist('make_brand'),
+                                     post_data.getlist('brand_category'))
+        if name.strip() or category_id
+    ]
 
 
 def _save_vendor_brands(vendor, post_data):
@@ -9718,14 +9747,16 @@ def vendor_add(request):
             else:
                 messages.success(request, f'Vendor "{vendor.name}" added successfully.')
             return redirect('vendor_list')
+        vendor_brands = _posted_brand_rows(request.POST)
     else:
         form = VendorForm()
+        vendor_brands = []  # no existing brands on a new vendor
 
     return render(request, 'vendors/vendor_form.html', {
         'form':             form,
         'title':            'Add Vendor',
-        'vendor_brands':    [],  # no existing brands on a new vendor
-        'vendor_categories': VendorCategory.objects.all(),
+        'vendor_brands':    vendor_brands,
+        'category_groups':  _vendor_category_groups(),
     })
 
 
@@ -9761,15 +9792,17 @@ def vendor_edit(request, vendor_id):
             else:
                 messages.success(request, f'Vendor "{vendor.name}" updated successfully.')
             return redirect('vendor_list')
+        vendor_brands = _posted_brand_rows(request.POST)
     else:
         form = VendorForm(instance=vendor)
+        vendor_brands = list(vendor.brands.all())
 
     return render(request, 'vendors/vendor_form.html', {
         'form':              form,
         'vendor':            vendor,
         'title':             f'Edit Vendor — {vendor.name}',
-        'vendor_brands':     list(vendor.brands.select_related('category').all()),
-        'vendor_categories': VendorCategory.objects.all(),
+        'vendor_brands':     vendor_brands,
+        'category_groups':   _vendor_category_groups(),
     })
 
 
@@ -9796,11 +9829,57 @@ def vendor_toggle_status(request, vendor_id):
 # BOQ Submission
 # ---------------------------------------------------------------------------
 
+def _vendor_category_parents():
+    """{sub-category name: main category name}, e.g. {'DC Cable': 'BOS'}. One query.
+
+    By name, because a BOQ line stores its category as text.
+    """
+    return dict(VendorCategory.objects.filter(parent__isnull=False)
+                .values_list('name', 'parent__name'))
+
+
+def _brands_by_vendor(**brand_filter):
+    """{vendor id: [its VendorBrand rows]}, with each brand's category loaded. One query."""
+    brands = {}
+    for brand in VendorBrand.objects.filter(**brand_filter).select_related('category'):
+        brands.setdefault(brand.vendor_id, []).append(brand)
+    return brands
+
+
+def _vendor_make_label(brands, line_category, parents):
+    """The brand text one vendor shows on a BOQ line of `line_category`, or '' when none of
+    its `brands` fits (each caller then shows the company name).
+
+    THE ONE RULE for the dropdown, the BOQ page and the snapshot (VND-2, C6), so they can
+    never disagree. The first of these that has any brand is used:
+      1. brands scoped to the line's own category;
+      2. brands with no category;
+      3. brands under one of the category's sub-categories (DC Cable on a BOS line).
+    Several brands are joined, "Havells / Polycab": the BOQ stores only the vendor, so
+    which of them was meant cannot be known after saving.
+    """
+    own, unscoped, below = {}, {}, {}
+    for brand in brands:
+        name = brand.category.name if brand.category else None
+        if name == line_category:
+            group = own
+        elif name is None:
+            group = unscoped
+        elif parents.get(name) == line_category:
+            group = below
+        else:
+            continue
+        # The same brand under DC Cable and AC Cable, or typed in another case, shows once.
+        group.setdefault(brand.make_brand.strip().lower(), brand.make_brand.strip())
+    chosen = own or unscoped or below
+    return ' / '.join(chosen[key] for key in sorted(chosen))
+
+
 def _boq_snapshot(boq):
     """
     Return a JSON-safe snapshot of all BOQ items at a workflow transition (Decimal → float).
 
-    make_brand_label is resolved from VendorBrand at snapshot time (vendor × category match)
+    make_brand_label is resolved from VendorBrand at snapshot time (_vendor_make_label)
     and stored directly in the JSON row so the history view is self-contained and does not
     need to re-query VendorBrand for old revisions. Falls back to the vendor company name.
     """
@@ -9811,21 +9890,17 @@ def _boq_snapshot(boq):
         'make_preference_id', 'make_preference__name', 'ordered_vendor__name',
     ))
 
-    # Resolve brand labels in one query: (vendor_id, category_name) → make_brand
+    # Two queries for the whole sheet, and none when no line has a make.
     vendor_ids = {r['make_preference_id'] for r in rows if r['make_preference_id']}
-    brand_map  = {}
-    if vendor_ids:
-        for vb in VendorBrand.objects.filter(vendor_id__in=vendor_ids).select_related('category'):
-            brand_map[(vb.vendor_id, vb.category.name if vb.category else None)] = vb.make_brand
+    brands  = _brands_by_vendor(vendor_id__in=vendor_ids) if vendor_ids else {}
+    parents = _vendor_category_parents() if vendor_ids else {}
 
     for row in rows:
         vid = row.pop('make_preference_id')  # internal FK — not needed in the stored JSON
         if vid:
-            cat = row.get('category')
             row['make_brand_label'] = (
-                brand_map.get((vid, cat)) or       # category-specific brand
-                brand_map.get((vid, None)) or      # unscoped brand for this vendor
-                row.get('make_preference__name')   # company name fallback
+                _vendor_make_label(brands.get(vid, []), row['category'], parents)
+                or row['make_preference__name']   # company name fallback
             )
         else:
             row['make_brand_label'] = None
@@ -9932,54 +10007,53 @@ def _apply_boq_acknowledgement(boq, profile, request):
         _notify_boq_acknowledged(boq, profile, request)
 
 
-def _build_vendors_by_category():
+def _build_vendors_by_category(parents):
     """
     Return dict mapping category name → list of {id, name, make_brand} for active vendors.
+    `parents` is _vendor_category_parents(), handed in because the page has read it already.
 
-    Vendors with VendorBrand entries appear once per brand per relevant category —
-    make_brand is shown in the BOQ dropdown; the stored value is still the vendor PK.
-    Brands with no category set appear in every supply category for that vendor.
-    Vendors with no brands at all fall back to showing the company name.
+    A vendor is listed ONCE per category (VND-2, C5), with its brands for that category
+    joined into one label; the stored value is still the vendor PK. make_brand is '' when no
+    brand fits, and the page then shows the company name.
+
+    Which categories a vendor is listed under:
+      * each category one of its brands is scoped to;
+      * the categories it is ticked for, unless it has a brand scoped to a MAIN category and
+        no unscoped brand: its brands then decide instead of its ticks, as they always have.
+        A brand under a sub-category doesn't count for this. If it did, the first "DC Cable"
+        brand given to a vendor ticked for BOS and Inverter would drop it from Inverter;
+      * BOS, whenever it is ticked for or has a brand under BOS or any of its sub-categories
+        (C4). A Residential line only ever says "BOS".
     """
+    brands_by_vendor = _brands_by_vendor(vendor__is_active=True)
+    with_subs = set(parents.values())   # the main categories that have sub-categories: BOS
+
+    # Prefetch the ticks to avoid N+1: every vendor's categories are read below.
+    vendors = list(Vendor.objects.filter(is_active=True)
+                   .prefetch_related('categories').order_by('name'))
+    # Vendors with brands first, then the rest, each by name: the order the page has always
+    # used. sort() is stable, so the database's name order is kept inside each half.
+    vendors.sort(key=lambda v: v.pk not in brands_by_vendor)
+
     result = {}
+    for vendor in vendors:
+        brands = brands_by_vendor.get(vendor.pk, [])
+        ticked = {category.name for category in vendor.categories.all()}
+        scoped = {brand.category.name for brand in brands if brand.category}
+        has_unscoped = any(brand.category is None for brand in brands)
 
-    # Pre-build vendor → supply categories map (from the M2M on Vendor)
-    vendor_supply_cats = {}
-    for v in Vendor.objects.filter(is_active=True).prefetch_related('categories'):
-        vendor_supply_cats[v.pk] = [cat.name for cat in v.categories.all()]
+        listed = set(scoped)
+        if has_unscoped or not (scoped - parents.keys()):
+            listed |= ticked
+        listed |= {name for name in ticked if name in parents or name in with_subs}
+        listed |= {parents[name] for name in listed if name in parents}
 
-    # Vendors that have at least one brand entry
-    vendors_with_brands = set()
-    for vb in (VendorBrand.objects
-               .filter(vendor__is_active=True)
-               .select_related('vendor', 'category')
-               .order_by('vendor__name', 'make_brand')):
-        vendors_with_brands.add(vb.vendor_id)
-        if vb.category:
-            cats = [vb.category.name]
-        else:
-            # Not scoped — show this brand in every category the vendor supplies
-            cats = vendor_supply_cats.get(vb.vendor_id, [])
-        for cat in cats:
-            result.setdefault(cat, []).append({
-                'id':         vb.vendor_id,
-                'name':       vb.vendor.name,
-                'make_brand': vb.make_brand,
+        for name in listed:
+            result.setdefault(name, []).append({
+                'id':         vendor.pk,
+                'name':       vendor.name,
+                'make_brand': _vendor_make_label(brands, name, parents),
             })
-
-    # Fallback: vendors with no brands appear using their company name
-    for v in (Vendor.objects
-              .filter(is_active=True)
-              .exclude(pk__in=vendors_with_brands)
-              .prefetch_related('categories')
-              .order_by('name')):
-        for cat in v.categories.all():
-            result.setdefault(cat.name, []).append({
-                'id':         v.pk,
-                'name':       v.name,
-                'make_brand': '',
-            })
-
     return result
 
 
@@ -10321,18 +10395,18 @@ def boq_detail(request, project_id):
             rule_warnings_shown.append(('', rule_warning_text(mixed)))
 
     # Annotate each item with make_brand_display: the brand label shown in the static
-    # (non-editable) Make/Preference cell. Resolved from VendorBrand in one batch query.
+    # (non-editable) Make/Preference cell, by the same rule as the dropdown and the
+    # snapshot. The brands are read in one batch query. The vendors here may be inactive,
+    # so this can't reuse the dropdown's brands, which are of active vendors only.
     _vendor_ids = {i.make_preference_id for i in items if i.make_preference_id}
-    _brand_map  = {}
-    if _vendor_ids:
-        for vb in VendorBrand.objects.filter(vendor_id__in=_vendor_ids).select_related('category'):
-            _brand_map[(vb.vendor_id, vb.category.name if vb.category else None)] = vb.make_brand
+    _brands     = _brands_by_vendor(vendor_id__in=_vendor_ids) if _vendor_ids else {}
+    category_parents = _vendor_category_parents()
     for item in items:
         if item.make_preference_id:
             item.make_brand_display = (
-                _brand_map.get((item.make_preference_id, item.category)) or
-                _brand_map.get((item.make_preference_id, None)) or
-                item.make_preference.name
+                _vendor_make_label(_brands.get(item.make_preference_id, []),
+                                   item.category, category_parents)
+                or item.make_preference.name
             )
         else:
             item.make_brand_display = None
@@ -10429,7 +10503,7 @@ def boq_detail(request, project_id):
         'can_correct_boq':     correction_turn.allowed,
         'reviewer_turn_note':  (REVIEWER_TURN_QC_PASSED_NOTE
                                 if correction_turn.reason == REVIEWER_TURN_QC_PASSED else ''),
-        'vendors_by_category': _build_vendors_by_category(),
+        'vendors_by_category': _build_vendors_by_category(category_parents),
         'category_choices':    BOQItem.CATEGORY_CHOICES,
         'uom_choices':         BOQItem.UOM_CHOICES,
         'today':               date.today(),
