@@ -1334,7 +1334,7 @@ def delivery_detail_for_task(task):
             row = {
                 'dc_number':              dc.dc_number,
                 'dc_date':                dc.dc_date,
-                'vendor':                 dc.vendor,
+                'vendor_text':            dc.vendor_text,
                 'status':                 dc.status,
                 'expected_delivery_date': dc.expected_delivery_date,
                 'lines':                  [],

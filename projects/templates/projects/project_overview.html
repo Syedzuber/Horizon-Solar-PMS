@@ -801,7 +801,7 @@
                     </a>
                     <div class="text-muted" style="font-size:.7rem;">{{ dc.dc_date|date:"d M Y" }}</div>
                   </td>
-                  <td class="small text-muted">{{ dc.vendor.name|default:"—" }}</td>
+                  <td class="small text-muted">{{ dc.vendor_text|default:"—" }}</td>
                   <td class="small text-muted">{{ dc.line_items_summary }}</td>
                   <td>
                     {% if dc.status == 'Expected' %}<span class="badge bg-secondary">Expected</span>

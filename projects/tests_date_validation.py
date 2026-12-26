@@ -43,6 +43,7 @@ from .models import (
     PaymentMilestone, PaymentRequest, Program, Project, ProjectPhase, Task, Vendor,
     VendorOrder,
 )
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 YEAR_26 = '0026-09-17'
 YEAR_20 = '0020-09-17'
@@ -589,6 +590,7 @@ class DeliveryChallanDcDateTests(DateRuleCases, DateFixture):
 
     def submit(self, value):
         data = {'dc_number': 'DC-T1', 'dc_date': '2026-09-01', 'expected_delivery_date': '',
+                'vendor_id': dc_vendor_id(),
                 'line_item_category_0': 'Solar Modules',
                 'line_item_description_0': 'Solar Module 540Wp',
                 'line_item_qty_0': '10', 'line_item_unit_0': 'Nos'}

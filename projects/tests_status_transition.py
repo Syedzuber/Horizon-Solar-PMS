@@ -58,6 +58,7 @@ from .utils import (
     RESIDENTIAL_FINANCE_ASSIGNEE_EMAIL, _subject_type_registry, assign_tasks_to,
     record_transition,
 )
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 
 def _profile(username, role, email=''):
@@ -637,7 +638,8 @@ class InstrumentedSubjectTypeTests(LedgerFixture):
     def test_delivery_challan_created_through_the_view_opens_its_ledger(self):
         _client_for(self.scm).post(
             reverse('create_delivery_challan', args=[self.project.project_id]),
-            {'dc_number': 'DC-VIEW-1', 'dc_date': date.today().isoformat(),
+            {'dc_number': 'DC-VIEW-1', 'vendor_id': dc_vendor_id(),
+             'dc_date': date.today().isoformat(),
              'line_item_category_0': 'Solar Modules',
              'line_item_description_0': 'Solar Module 540Wp',
              'line_item_qty_0': '10', 'line_item_unit_0': 'Nos'},

@@ -48,6 +48,7 @@ from .models import (
 from .permissions import (
     DC_DETAIL_ROLES, user_can_manage_dc_documents, user_can_open_dc_document,
 )
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 BUCKET = 'Horizon-PMS-Delivery-test'
 SIGNED = 'https://signed.example/challan?token=t'
@@ -151,7 +152,8 @@ class CreateWithDocumentsTests(DcAttachmentBase):
 
     def post(self, files=(), tick=True, **overrides):
         data = {
-            'dc_number': 'NEW-1', 'dc_date': date.today().isoformat(),
+            'dc_number': 'NEW-1', 'vendor_id': dc_vendor_id(),
+            'dc_date': date.today().isoformat(),
             'line_item_category_0': DCLineItem.CATEGORY_CHOICES[0][0],
             'line_item_description_0': 'Mono PERC 540 Wp', 'line_item_qty_0': '12',
             'line_item_unit_0': 'Nos',

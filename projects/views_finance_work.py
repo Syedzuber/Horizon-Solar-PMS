@@ -922,7 +922,7 @@ def _milestone_hit(row, q):
 def _receipt_hit(row, q):
     c = row.challan
     return _matches(q, row.receipt.number, c.dc_number, c.po_number,
-                    c.vendor.name if c.vendor else '', row.code, row.project.project_id,
+                    c.vendor_text, row.code, row.project.project_id,
                     row.project.customer_name)
 
 

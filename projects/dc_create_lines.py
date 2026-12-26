@@ -28,8 +28,9 @@ from .accb import ACCB_CONFIGURED_CODE
 from .bos_items import BosList, same_unit, still_to_send
 from .dc_edit import (
     ITEM_FIELDS, _CATEGORIES, _check_text, _read_line_fields, _read_qty, _resolve_choice,
+    read_vendor,
 )
-from .models import DCLineItem, StockLocation, Vendor
+from .models import DCLineItem, StockLocation
 from .units import UNIT_CHOICES, UNIT_CODES, canonical_unit
 
 # Any one of the four boxes is enough to say the row was posted.
@@ -38,8 +39,8 @@ _LINE_KEY = re.compile(r'^line_item_(?:category|description|qty|unit)_([0-9]{1,9
 # The form pre-fills this unit, so on its own it is not something SCM typed.
 _DEFAULT_UNIT = 'Nos'
 
-_HEADER_FIELDS = ('vendor_id', 'po_number', 'issued_from_warehouse', 'dc_number',
-                  'dc_date', 'expected_delivery_date', 'notes')
+_HEADER_FIELDS = ('vendor_id', 'vendor_tbd_name', 'po_number', 'issued_from_warehouse',
+                  'dc_number', 'dc_date', 'expected_delivery_date', 'notes')
 
 
 def _line_suffixes(post):
@@ -100,14 +101,15 @@ def header_text_errors(dc_number, po_number):
 
 
 def read_vendor_and_warehouse(post):
-    """The chosen vendor and warehouse. Returns (vendor, warehouse, errors).
+    """The chosen vendor and warehouse. Returns (vendor values, warehouse, errors); the
+    vendor values are the challan's three vendor columns (dc_edit.read_vendor).
 
-    Blank is allowed for both. A choice switched off since the form was opened, or an id
-    that is not a number, is refused: saving the challan without it would lose the choice
-    silently (ruling Q4).
+    A blank warehouse is allowed. A blank vendor is not (VND-1): a vendor or Other / TBD. A
+    choice switched off since the form was opened, or an id that is not a number, is
+    refused: saving the challan without it would lose the choice silently (ruling Q4).
     """
     errors = []
-    vendor = _resolve_choice(post.get('vendor_id'), None, Vendor, 'Vendor', errors)
+    vendor = read_vendor(post, None, errors)
     warehouse = _resolve_choice(post.get('issued_from_warehouse'), None, StockLocation,
                                 'Warehouse', errors)
     return vendor, warehouse, errors

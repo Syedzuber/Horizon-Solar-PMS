@@ -46,6 +46,7 @@ from .models import (
 from .notify_admin import WHATSAPP_TEST_MARKER
 from .notify_registry import NOTIFICATION_EVENTS, _build_registry
 from .whatsapp_params import BODY_VALUE_LIMIT
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 REASON = 'Vendor sent a corrected challan copy'
 
@@ -424,7 +425,7 @@ class SendBase(TestCase):
 
     def create(self, lines=7, expected='2026-11-08', project=None):
         project = project or self.site
-        data = {'dc_number': 'DN-004', 'dc_date': '2026-11-04',
+        data = {'dc_number': 'DN-004', 'vendor_id': dc_vendor_id(), 'dc_date': '2026-11-04',
                 'expected_delivery_date': expected}
         for i in range(lines):
             data.update({f'line_item_category_{i}': 'BOS',
@@ -513,7 +514,7 @@ class CreateTests(SendBase):
                 self.captureOnCommitCallbacks(execute=True) as callbacks:
             response = self.client.post(
                 reverse('create_delivery_challan', args=['DNS-01']),
-                {'dc_number': 'DN-RB', 'dc_date': '2026-11-04',
+                {'dc_number': 'DN-RB', 'vendor_id': dc_vendor_id(), 'dc_date': '2026-11-04',
                  'line_item_category_0': 'BOS', 'line_item_description_0': 'Cable',
                  'line_item_qty_0': '2', 'line_item_unit_0': 'Mtr'})
         self.assertEqual(response.status_code, 500)

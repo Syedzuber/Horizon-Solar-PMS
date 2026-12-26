@@ -4,8 +4,9 @@ reason and an append-only history (DeliveryChallanRevision). A receipt is never
 rewritten here.
 
 WHAT MAY CHANGE (rulings E2-E4, E8):
-  * the header, in any status: vendor, DC number, DC date, expected delivery date,
-    warehouse, PO reference, notes — checked as create_delivery_challan checks them;
+  * the header, in any status: vendor (or Other / TBD, VND-1), DC number, DC date, expected
+    delivery date, warehouse, PO reference, notes — checked as create_delivery_challan
+    checks them, except that a challan saved long ago with no vendor may stay so;
   * a line WITHOUT a receipt (has_receipt() below): category, description, ordered
     quantity, unit; it may be removed;
   * a line WITH a receipt: description and unit only — never removed;
@@ -54,8 +55,9 @@ from .delivery_storage import (
 from .forms import check_typed_date
 from .grn_damage import lock_challan
 from .models import (
-    DCLineDamagePhoto, DCLineItem, DeliveryChallanAttachment, DeliveryChallanRevision,
-    REASON_DC_EDITED, StockLocation, Vendor, log_activity, recalculate_dc_status,
+    DCLineDamagePhoto, DCLineItem, DeliveryChallan, DeliveryChallanAttachment,
+    DeliveryChallanRevision, REASON_DC_EDITED, StockLocation, Vendor, log_activity,
+    recalculate_dc_status,
 )
 from .number_input import decimal_field_max, parse_decimal_input
 
@@ -78,6 +80,11 @@ NOTHING_CHANGED = 'Nothing changed — the challan is exactly as it was. Nothing
 EDIT_STORAGE_OFF = ('Challan documents cannot be stored right now: the private delivery '
                     'bucket is not configured. Nothing was saved — remove the attached '
                     'files to save the other changes.')
+
+#: What the vendor dropdown posts for "Other / TBD" (VND-1), and the register's filter
+#: value for it. Vendor ids are whole numbers, so it can never be one.
+VENDOR_TBD = 'tbd'
+CHOOSE_VENDOR = 'Vendor: choose one, or "Other / TBD" if it is not known yet or not in the list.'
 
 #: The receipt columns. The edit form has no input for any of them, so a POST naming
 #: one for a line is not this form's, and is refused rather than ignored (E4).
@@ -182,15 +189,16 @@ def challan_snapshot(challan, lines):
     """What `challan` says now, JSON-safe, display names beside ids (the
     ApprovalRoundSnapshot precedent). Schema 1:
 
-      schema, header {vendor {id, name} | null, dc_number, dc_date, expected_delivery_date
-                      (ISO | null), issued_from_warehouse {id, code, name} | null,
-                      po_number, notes},
+      schema, header {vendor {id, name} | null, vendor_tbd, vendor_tbd_name, dc_number,
+                      dc_date, expected_delivery_date (ISO | null),
+                      issued_from_warehouse {id, code, name} | null, po_number, notes},
       lines [{id, boq_category, item_description, ordered_quantity, unit, has_receipt,
               item_master_id, item_code, accb_config_key}]
 
     The last three came with BOS-B2b (still schema 1: nothing older changed). A line in an
     earlier revision has none of them, so read them with .get(): missing means "not
-    recorded then", never "no item".
+    recorded then", never "no item". The two vendor_tbd keys came with VND-1, the same way:
+    before it no challan could be TBD.
 
     Lines in pk order; ordered_quantity a string with two places ("12.00") — a JSON
     number would be a float. save_challan_edit() adds documents_added [ids] to `after`.
@@ -200,6 +208,8 @@ def challan_snapshot(challan, lines):
         'schema': DC_EDIT_SNAPSHOT_SCHEMA,
         'header': {
             'vendor': {'id': vendor.pk, 'name': vendor.name} if vendor else None,
+            'vendor_tbd': challan.vendor_tbd,
+            'vendor_tbd_name': challan.vendor_tbd_name,
             'dc_number': challan.dc_number,
             'dc_date': challan.dc_date.isoformat(),
             'expected_delivery_date': (challan.expected_delivery_date.isoformat()
@@ -230,11 +240,22 @@ _LINE_LABELS = (('boq_category', 'category'), ('item_description', 'description'
                 ('ordered_quantity', 'ordered'), ('unit', 'unit'))
 
 
+def _vendor_of(header):
+    """A snapshot header's vendor, Other / TBD flag and typed name, compared and shown as
+    one answer. A header from before VND-1 has neither key: nothing was TBD then."""
+    return (header.get('vendor'), bool(header.get('vendor_tbd')),
+            header.get('vendor_tbd_name') or '')
+
+
 def _shown(key, value):
+    if key == 'vendor':
+        vendor, tbd, name = value
+        # The saved name for a vendor, since it may have been renamed since. The rest in
+        # the words every screen uses: an unsaved challan is asked, so no query.
+        return (vendor['name'] if vendor else
+                DeliveryChallan(vendor_tbd=tbd, vendor_tbd_name=name).vendor_text or '—')
     if not value:
         return '—'
-    if key == 'vendor':
-        return value['name']
     if key == 'issued_from_warehouse':
         return value['code']
     if key in ('dc_date', 'expected_delivery_date'):
@@ -271,7 +292,10 @@ def revision_changes(revision):
     quoted, to keep the list short; document names are never shown (ruling Q-B)."""
     before, after, changes = revision.before, revision.after, []
     for key, label in _HEADER_LABELS:
-        old, new = before['header'].get(key), after['header'].get(key)
+        if key == 'vendor':
+            old, new = _vendor_of(before['header']), _vendor_of(after['header'])
+        else:
+            old, new = before['header'].get(key), after['header'].get(key)
         if old == new:
             continue
         if key == 'notes':
@@ -368,7 +392,9 @@ def edit_form_values(challan, lines, draft, item_edit=None):
         return typed.get(key, current) if draft else current
 
     header = {
-        'vendor_id': value('vendor_id', str(challan.vendor_id or '')),
+        'vendor_id': value('vendor_id', VENDOR_TBD if challan.vendor_tbd
+                           else str(challan.vendor_id or '')),
+        'vendor_tbd_name': value('vendor_tbd_name', challan.vendor_tbd_name),
         'po_number': value('po_number', challan.po_number),
         'issued_from_warehouse': value('issued_from_warehouse',
                                        str(challan.issued_from_warehouse_id or '')),
@@ -477,6 +503,49 @@ def _resolve_choice(raw, current, model, label, errors):
         return current
 
 
+def _one_line(text):
+    """`text` with every run of spaces or line breaks as one space, and none at the ends."""
+    return ' '.join(text.split())
+
+
+def _listed_vendor(name):
+    """The active vendor called `name`, capitals and extra spaces ignored, or None. Asked
+    in Python because a stored name may have extra spaces too; one query."""
+    typed = _one_line(name).casefold()
+    names = Vendor.objects.filter(is_active=True).values_list('name', flat=True)
+    return next((listed for listed in names if _one_line(listed).casefold() == typed), None)
+
+
+def read_vendor(post, challan, errors):
+    """The form's answer to "Vendor", for both challan forms (VND-1): the values of the
+    three vendor columns. `challan` is None on the create form.
+
+    An answer is needed, a vendor or Other / TBD, except on a challan that has neither: it
+    was saved before the form asked, and its other corrections must not be blocked (V5).
+    A real vendor clears the flag and the name whatever else was posted.
+
+    A typed name that is an active vendor's is refused, so one vendor does not become two.
+    It is asked only of a name typed in this save: a challan saved as "TBD (ABC)" must stay
+    correctable after ABC joins the list."""
+    current = challan.vendor if challan is not None else None
+    was_tbd = challan is not None and challan.vendor_tbd
+    raw = (post.get('vendor_id') or '').strip()
+    if raw != VENDOR_TBD:
+        if not raw and (challan is None or current is not None or was_tbd):
+            errors.append(CHOOSE_VENDOR)
+        return {'vendor': _resolve_choice(raw, current, Vendor, 'Vendor', errors),
+                'vendor_tbd': False, 'vendor_tbd_name': ''}
+
+    name = _one_line(post.get('vendor_tbd_name', ''))
+    _check_text(name, 'Vendor name', DeliveryChallan._meta.get_field('vendor_tbd_name').max_length,
+                errors)
+    if name and not (was_tbd and name == challan.vendor_tbd_name):
+        listed = _listed_vendor(name)
+        if listed is not None:
+            errors.append(f'{_one_line(listed)} is in the vendor list. Choose it from the list.')
+    return {'vendor': None, 'vendor_tbd': True, 'vendor_tbd_name': name}
+
+
 def _check_text(value, label, max_length, errors, required=False):
     if required and not value:
         errors.append(f'{label} is required.')
@@ -503,8 +572,7 @@ def _read_header(post, challan, errors):
         errors.append(f'Expected Delivery Date: {expected_error}')
 
     return {
-        'vendor': _resolve_choice(post.get('vendor_id'), challan.vendor, Vendor,
-                                  'Vendor', errors),
+        **read_vendor(post, challan, errors),
         'issued_from_warehouse': _resolve_choice(
             post.get('issued_from_warehouse'), challan.issued_from_warehouse,
             StockLocation, 'Warehouse', errors),
@@ -721,7 +789,8 @@ def read_edit(request, challan, lines, item_edit=None):
 
 
 def _header_values(challan):
-    return {'vendor': challan.vendor_id, 'dc_number': challan.dc_number,
+    return {'vendor': challan.vendor_id, 'vendor_tbd': challan.vendor_tbd,
+            'vendor_tbd_name': challan.vendor_tbd_name, 'dc_number': challan.dc_number,
             'dc_date': challan.dc_date, 'expected_delivery_date': challan.expected_delivery_date,
             'issued_from_warehouse': challan.issued_from_warehouse_id,
             'po_number': challan.po_number, 'notes': challan.notes}

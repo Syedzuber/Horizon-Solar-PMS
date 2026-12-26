@@ -42,6 +42,7 @@ from django.urls import reverse
 
 from .models import DCLineItem, DeliveryChallan, DeliveryChallanAttachment, Project
 from .submission_guard import ALREADY_SUBMITTED
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 BUCKET = 'Horizon-PMS-Delivery-test'
 PDF = b'%PDF-1.4 challan\n'
@@ -95,7 +96,8 @@ class DcCreateGuardTests(TestCase):
 
     def post(self, key=None, files=True, url=None, **overrides):
         data = {
-            'dc_number': 'DCK-1', 'dc_date': date.today().isoformat(),
+            'dc_number': 'DCK-1', 'vendor_id': dc_vendor_id(),
+            'dc_date': date.today().isoformat(),
             'line_item_category_0': DCLineItem.CATEGORY_CHOICES[0][0],
             'line_item_description_0': 'Mono PERC 540 Wp', 'line_item_qty_0': '12',
             'line_item_unit_0': 'Nos', 'no_prices_confirmed': '1',

@@ -94,7 +94,7 @@ into "delivered", "complete" or a percentage.
           <td colspan="6" class="small">
             <span class="fw-semibold">{{ challan.dc_number }}</span>
             <span class="text-muted">&middot; {{ challan.dc_date|date:"d M Y" }}</span>
-            {% if challan.vendor %}<span class="text-muted">&middot; {{ challan.vendor.name }}</span>{% endif %}
+            {% if challan.vendor_text %}<span class="text-muted">&middot; {{ challan.vendor_text }}</span>{% endif %}
             {% if challan.state == 'received' %}
               <span class="badge bg-success-subtle text-success-emphasis border ms-1">Fully received</span>
             {% endif %}

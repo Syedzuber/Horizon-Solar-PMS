@@ -53,6 +53,7 @@ from .tests_report_foundations import DAY, ActivityFixture, day_period, ist
 from .tests_residential_baseline import (ResidentialBaselineBase, _client_for, _pdf, _photo,
                                          _profile)
 from .tests_site_breakdown import NOW
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 REPO = Path(__file__).resolve().parent.parent
 ACTION_CODE_MAX = ActivityLog._meta.get_field('action_code').max_length
@@ -455,7 +456,8 @@ class ViewCodeTests(ResidentialBaselineBase):
     def test_delivery_challan_grn_and_override(self):
         _client_for(self.scm).post(
             reverse('create_delivery_challan', args=[self.project_a.project_id]),
-            {'dc_number': 'DC-C1-001', 'dc_date': date.today().isoformat(),
+            {'dc_number': 'DC-C1-001', 'vendor_id': dc_vendor_id(),
+             'dc_date': date.today().isoformat(),
              'line_item_category_0': 'Solar Modules',
              'line_item_description_0': 'Solar Module 540Wp',
              'line_item_qty_0': '10', 'line_item_unit_0': 'Nos'})

@@ -42,6 +42,7 @@ from .models import (
 from .tests_bos_delivery import BosBase
 from .tests_dc_create_guard import _profile
 from .units import UNIT_CODES
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 #: The three configurations accb_summary() can't tell apart, as found in real BOQs.
 SAME_SUMMARY = (
@@ -178,6 +179,7 @@ class Base(TestCase):
     # -- posting ------------------------------------------------------------
     def post(self, *rows, materials=('BOS',), **header):
         data = {'client_uuid': str(uuid.uuid4()), 'dc_number': 'B2A', 'materials_shown': '1',
+                'vendor_id': dc_vendor_id(),
                 'dc_date': date.today().isoformat(), 'materials': list(materials), **header}
         for row in rows:
             data.update(row)
@@ -672,12 +674,13 @@ class ReceiptAndEditTests(BosBase):
         item = self.lugs()
         client = self.client_for(self.scm)
         client.post(reverse('create_delivery_challan', args=[self.site.project_id]),
-                    {'dc_number': 'DC-R', 'dc_date': '2026-12-20',
+                    {'dc_number': 'DC-R', 'vendor_id': dc_vendor_id(), 'dc_date': '2026-12-20',
                      **item_row(item, '3'), **typed_row('PU Foam', 'Nos', '3')})
         challan = DeliveryChallan.objects.get(dc_number='DC-R')
         linked, typed = challan.line_items.order_by('pk')
         data = {'revision_count': '0', 'line_ids': f'{linked.pk},{typed.pk}',
                 'editable_line_ids': f'{linked.pk},{typed.pk}', 'dc_number': 'DC-R',
+                'vendor_id': dc_vendor_id(),
                 'dc_date': '2026-12-20', 'reason': 'Quantity was wrong'}
         for line in (linked, typed):
             data.update({f'line_{line.pk}_description': line.item_description,

@@ -190,7 +190,7 @@ def grn_values(receipt):
         'site_name': site_display_name(project),
         'dc_number': challan.dc_number,
         'dc_date': _date(challan.dc_date),
-        'vendor_name': challan.vendor.name if challan.vendor_id else NO_VENDOR,
+        'vendor_name': challan.vendor_text or NO_VENDOR,
         'po_reference': (challan.po_number or '').strip() or NO_PO,
         'status_after': challan.status,
         'material_table': material_table(lines),

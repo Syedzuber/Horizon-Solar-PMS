@@ -85,6 +85,7 @@ from .utils import (
     INVOICE_TASK_NAMES, RESIDENTIAL_FINANCE_ASSIGNEE_EMAIL,
     RESIDENTIAL_FINANCE_CONFIRMATION_TASK_NAMES, add_calendar_days, assign_tasks_to,
 )
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 #: The six task names activation back-assigns to the Finance assignee.
 FINANCE_TASK_NAMES = INVOICE_TASK_NAMES + RESIDENTIAL_FINANCE_CONFIRMATION_TASK_NAMES
@@ -691,6 +692,7 @@ class DeliveryGRNWorkflowTests(ResidentialBaselineBase):
             reverse('create_delivery_challan', args=[self.project_a.project_id]),
             {
                 'dc_number': 'DC-2026-001',
+                'vendor_id': dc_vendor_id(),
                 'dc_date': date.today().isoformat(),
                 'expected_delivery_date': (date.today() + timedelta(days=5)).isoformat(),
                 'line_item_category_0': 'Solar Modules',
@@ -709,7 +711,8 @@ class DeliveryGRNWorkflowTests(ResidentialBaselineBase):
     def test_a_challan_with_no_parseable_line_item_is_refused(self):
         _client_for(self.scm).post(
             reverse('create_delivery_challan', args=[self.project_a.project_id]),
-            {'dc_number': 'DC-EMPTY', 'dc_date': date.today().isoformat()},
+            {'dc_number': 'DC-EMPTY', 'vendor_id': dc_vendor_id(),
+             'dc_date': date.today().isoformat()},
         )
         self.assertEqual(DeliveryChallan.objects.filter(project=self.project_a).count(), 0)
 

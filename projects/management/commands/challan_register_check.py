@@ -236,7 +236,9 @@ class Command(BaseCommand):
         self._h('DATA — vendors')
         self.out('DeliveryChallan.vendor is a FOREIGN KEY to Vendor (nullable), so a DC '
                  'carries a vendor row, not a typed string.')
-        self.out(f'DCs with no vendor (NULL): {dcs.filter(vendor__isnull=True).count()}')
+        self.out(f'DCs with a real vendor: {dcs.filter(vendor__isnull=False).count()}'
+                 f'   Other / TBD: {dcs.filter(vendor_tbd=True).count()}'
+                 f'   blank: {dcs.filter(vendor__isnull=True, vendor_tbd=False).count()}')
         top = (dcs.filter(vendor__isnull=False).values_list('vendor__pk', 'vendor__name')
                .annotate(n=Count('pk')).order_by('-n', 'vendor__name')[:TOP_VENDORS])
         self.out(f'Top {TOP_VENDORS} vendors on DCs (vendor pk, name, DCs):')

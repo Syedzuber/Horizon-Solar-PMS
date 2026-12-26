@@ -18832,8 +18832,9 @@ def create_delivery_challan(request, project_id):
         messages.error(request, f'Expected Delivery Date: {expected_delivery_error}')
         return render(request, 'projects/delivery_challan_create.html', _form_context())
 
-    # The length limits, and a vendor or warehouse that can no longer be chosen. Blank
-    # is allowed for both: the warehouse is optional, and the browser asks for a vendor.
+    # The length limits, a vendor or Other / TBD (VND-1), and a vendor or warehouse that
+    # can no longer be chosen. A blank warehouse is allowed. `vendor` is the values of the
+    # challan's three vendor columns.
     vendor, warehouse, choice_errors = read_vendor_and_warehouse(request.POST)
     line_items_data, line_errors = (
         read_create_lines(request.POST) if bos_list is None
@@ -18918,10 +18919,11 @@ def create_delivery_challan(request, project_id):
         _announce_phase_rule_overrides(
             request, f'Delivery Challan {dc_number}', dc_rule_rows, dc_may_explain)
 
-    vendor_name = vendor.name if vendor else 'Unknown Vendor'
+    # The vendor comes last, so when the two long texts pass the column's 255 characters
+    # log_activity cuts the typed vendor name and never the challan number.
     log_activity(
         project, profile,
-        f"SCM created Delivery Challan {dc_number} for {vendor_name}",
+        f"SCM created Delivery Challan {dc_number} for {challan.vendor_text}",
         entity_type='DeliveryChallan', entity_id=challan.pk, action_code='dc_created',
     )
     messages.success(request, f'Delivery Challan {dc_number} created successfully.')
@@ -18941,7 +18943,7 @@ def _create_delivery_challan_rows(request, project, profile, vendor, warehouse, 
         challan = DeliveryChallan.objects.create(
             client_uuid=client_uuid,
             project=project,
-            vendor=vendor,
+            **vendor,   # vendor, vendor_tbd, vendor_tbd_name
             issued_from_warehouse=warehouse,
             po_number=po_number,
             dc_number=dc_number,
@@ -19193,6 +19195,8 @@ def delivery_challan_edit(request, project_id, dc_id):
         'project':             project,
         'challan':             challan,
         'vendors':             vendor_choices(challan),
+        # VND-1 (V5): only a challan saved with no vendor at all may stay blank.
+        'vendor_required':     challan.vendor_id is not None or challan.vendor_tbd,
         'warehouses':          warehouse_choices(challan),
         'category_choices':    DCLineItem.CATEGORY_CHOICES,
         'documents_max':       DC_DOCUMENTS_MAX_FILES,

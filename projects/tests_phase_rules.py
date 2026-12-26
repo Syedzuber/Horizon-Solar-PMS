@@ -32,6 +32,7 @@ from .phase_rules import (
     phase_rule_warnings, start_warnings,
 )
 from .utils import assign_task_to, resolve_residential_template
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 
 class _ConcreteApps:
@@ -156,7 +157,8 @@ class PhaseRuleFixture(TestCase):
         return Notification.objects.filter(recipient=profile, link__endswith=AWAITING_LINK)
 
     def create_dc(self, who=None, number='DC-PR-1'):
-        data = {'dc_number': number, 'dc_date': date.today().isoformat(),
+        data = {'dc_number': number, 'vendor_id': dc_vendor_id(),
+                'dc_date': date.today().isoformat(),
                 'line_item_category_0': DCLineItem.SOLAR_MODULES,
                 'line_item_description_0': 'Module 550Wp', 'line_item_qty_0': '10',
                 'line_item_unit_0': 'Nos'}
@@ -660,7 +662,8 @@ class FollowUpTests(PhaseRuleFixture):
             dc_capacity_kw=Decimal('50.00'), status='Draft', assigned_pm=pm)
 
     def create_dc_on(self, site, number):
-        data = {'dc_number': number, 'dc_date': date.today().isoformat(),
+        data = {'dc_number': number, 'vendor_id': dc_vendor_id(),
+                'dc_date': date.today().isoformat(),
                 'line_item_category_0': DCLineItem.INVERTER,
                 'line_item_description_0': 'String inverter', 'line_item_qty_0': '1',
                 'line_item_unit_0': 'Nos'}

@@ -94,6 +94,7 @@
       <label for="gr-vendor">Vendor</label>
       <select id="gr-vendor" name="vendor" class="form-select">
         <option value="">All vendors</option>
+        <option value="{{ vendor_tbd_value }}"{% if params.vendor == vendor_tbd_value %} selected{% endif %}>Other / TBD</option>
         {% for pk, name in vendor_choices %}<option value="{{ pk }}"{% if params.vendor == pk|stringformat:"d" %} selected{% endif %}>{{ name }}</option>{% endfor %}
       </select>
     </div>
@@ -136,7 +137,7 @@
             <i class="bi bi-chevron-right chev" aria-hidden="true"></i>
             <span class="grow">
               <span class="fw-semibold">DC {{ c.challan.dc_number }}</span>
-              <span class="d-block sm mute">{{ c.challan.vendor.name|default:"No vendor" }} · dated {{ c.challan.dc_date|date:"j M" }}</span>
+              <span class="d-block sm mute">{{ c.challan.vendor_text|default:"No vendor" }} · dated {{ c.challan.dc_date|date:"j M" }}</span>
             </span>
             <span class="gr-pill {{ c.tone }}" data-pill>{{ c.pill }}</span>
           </button>

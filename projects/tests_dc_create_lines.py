@@ -28,6 +28,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
+from .dc_edit import CHOOSE_VENDOR
 from .delivery_storage import DeliveryStorageError
 from .models import (
     ActivityLog, DCLineItem, DeliveryChallan, Notification, NotificationLog,
@@ -35,6 +36,7 @@ from .models import (
 )
 from .tests_dc_create_guard import BUCKET, PDF, _profile, _project
 from .tests_phase_rules import PhaseRuleFixture
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 
 def line(i, category='BOS', description=None, qty='5', unit='Nos'):
@@ -352,11 +354,14 @@ class RefusedFormKeepsEverythingTests(CreateLinesBase):
                         f'{label}: the one chosen is not available any more. Choose another.')
                     self.assert_header_kept(page, **{field: ''})
 
-    def test_a_blank_vendor_and_warehouse_still_save(self):
-        self.assertEqual(self.post(line(0), vendor_id='', issued_from_warehouse='')
-                         .status_code, 302)
+    def test_a_blank_vendor_is_refused(self):
+        page = self.assert_refused(self.post(line(0), vendor_id=''), CHOOSE_VENDOR)
+        self.assert_header_kept(page, vendor_id='')
+
+    def test_a_blank_warehouse_still_saves(self):
+        self.assertEqual(self.post(line(0), issued_from_warehouse='').status_code, 302)
         challan = DeliveryChallan.objects.get()
-        self.assertEqual((challan.vendor, challan.issued_from_warehouse), (None, None))
+        self.assertEqual((challan.vendor, challan.issued_from_warehouse), (self.vendor, None))
 
     def test_typed_quotes_and_tags_come_back_as_text(self):
         nasty = '"><script>alert(1)</script>\' & </textarea>'
@@ -409,7 +414,8 @@ class DesignNotReleasedTests(PhaseRuleFixture):
     def test_a_gap_saves_every_line_and_still_warns(self):
         client = Client(SERVER_NAME='localhost')
         client.force_login(self.scm.user)
-        data = {'dc_number': 'B0-R1', 'dc_date': date.today().isoformat()}
+        data = {'dc_number': 'B0-R1', 'vendor_id': dc_vendor_id(),
+                'dc_date': date.today().isoformat()}
         for i in (0, 1, 3):
             # Not BOS: since BOS-B2a a RESCO site's BOS lines are picked from the list.
             data.update(line(i, 'Solar Modules'))

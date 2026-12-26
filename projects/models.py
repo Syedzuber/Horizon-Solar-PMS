@@ -3086,6 +3086,14 @@ class DeliveryChallan(models.Model):
         Vendor, on_delete=models.SET_NULL,
         null=True, blank=True, related_name='delivery_challans'
     )
+    # VND-1: "Other / TBD" on the challan forms. SCM saved the challan before the vendor
+    # was known, or the vendor is not in the list. Never a Vendor row called "TBD": every
+    # active vendor is offered on the order and payment forms too. No vendor AND no flag
+    # still means nobody filled it in (challans from before the form asked).
+    # db_default as well as default: code from before the migration names neither column,
+    # so its INSERT must still succeed while a deploy or a rollback is under way.
+    vendor_tbd      = models.BooleanField(default=False, db_default=False)  # SCM picked Other / TBD; vendor is then empty (checked below)
+    vendor_tbd_name = models.CharField(max_length=200, blank=True, default='', db_default='')  # What SCM typed beside Other / TBD, if anything; '' otherwise
     po_number = models.CharField(max_length=100, blank=True, default='')
     # po_number is a free-text reference to external PO (Excel/Zoho Inventory)
     # PO creation inside SolarPMS is Phase 2 scope — do NOT add PO model today
@@ -3129,9 +3137,32 @@ class DeliveryChallan(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            # A challan has a real vendor or is TBD, never both, or a screen and the
+            # register's filter could disagree about which it is.
+            models.CheckConstraint(
+                condition=models.Q(vendor_tbd=False) | models.Q(vendor__isnull=True),
+                name='dc_vendor_tbd_has_no_vendor'),
+            # A name left behind after a real vendor was chosen would be a second answer.
+            models.CheckConstraint(
+                condition=models.Q(vendor_tbd_name='') | models.Q(vendor_tbd=True),
+                name='dc_vendor_tbd_name_needs_tbd'),
+        ]
 
     def __str__(self):
         return f"DC-{self.dc_number} ({self.project.project_id})"
+
+    @property
+    def vendor_text(self):
+        """The vendor as every screen, email and history line prints it (VND-1, V6): the
+        vendor's name, "TBD", "TBD (typed name)", or '' when nobody filled it in, so each
+        place keeps its own words for that. Plain text: whoever builds HTML escapes it.
+        Reads no more than challan.vendor did, so a list still needs select_related."""
+        if self.vendor_id is not None:
+            return self.vendor.name
+        if not self.vendor_tbd:
+            return ''
+        return f'TBD ({self.vendor_tbd_name})' if self.vendor_tbd_name else 'TBD'
 
 
 class DCLineItem(models.Model):

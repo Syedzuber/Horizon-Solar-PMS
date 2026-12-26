@@ -35,13 +35,19 @@ Residential's markup is unchanged.
       <div class="row g-3">
 
         <div class="col-md-6">
-          <label class="form-label fw-semibold" for="dcEditVendor">Vendor</label>
-          <select name="vendor_id" id="dcEditVendor" class="form-select">
+          <label class="form-label fw-semibold" for="dcEditVendor">Vendor{% if vendor_required %} <span class="text-danger">*</span>{% endif %}</label>
+          <select name="vendor_id" id="dcEditVendor" class="form-select"{% if vendor_required %} required{% endif %}>
             <option value="">— Select Vendor —</option>
+            <option value="tbd"{% if form.vendor_id == 'tbd' %} selected{% endif %}>Other / TBD</option>
             {% for v in vendors %}
             <option value="{{ v.pk }}"{% if form.vendor_id == v.pk|stringformat:"s" %} selected{% endif %}>{{ v.name }}{% if not v.is_active %} (inactive){% endif %}</option>
             {% endfor %}
           </select>
+          {# VND-1: shown while Other / TBD is picked. No maxlength: an over-long name is refused, never cut. #}
+          <div class="mt-2" id="dcVendorTbdBox"{% if form.vendor_id != 'tbd' %} hidden{% endif %}>
+            <label class="form-label" for="dcVendorTbdName">Vendor name, if known <span class="text-muted">(optional)</span></label>
+            <input type="text" name="vendor_tbd_name" id="dcVendorTbdName" class="form-control" value="{{ form.vendor_tbd_name }}" autocomplete="off">
+          </div>
         </div>
 
         <div class="col-md-6">
@@ -343,7 +349,17 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   });
 
-  {% endif %}/* As on the create form: the submit event fires only after the browser's own checks
+  {% endif %}// VND-1: the name box belongs to Other / TBD. The server ignores it beside a real vendor.
+  var vendorBox = document.getElementById('dcEditVendor');
+  function showVendorName() {
+    document.getElementById('dcVendorTbdBox').hidden = vendorBox.value !== 'tbd';
+  }
+  vendorBox.addEventListener('change', showVendorName);
+  // The browser can put an earlier choice back on Back or reload without a change event.
+  showVendorName();
+  window.addEventListener('pageshow', showVendorName);
+
+  /* As on the create form: the submit event fires only after the browser's own checks
      pass, so a refused field never leaves the button disabled. The server refuses a
      stale form (revision count), so this only spares a second wait on a slow upload. */
   document.getElementById('{% if bos_form %}dcForm{% else %}dcEditForm{% endif %}').addEventListener('submit', function () {

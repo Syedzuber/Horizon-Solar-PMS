@@ -40,6 +40,7 @@ from .tests_design_part11 import Part11Base
 from .tests_grn_damage import with_grn_photo
 from .tests_grn_on_behalf import GrnOnBehalfBase, _client_for
 from .tests_vendor_order_raise import RaiseFixture
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 
 def _messages(response):
@@ -231,7 +232,8 @@ class DeliveryQuantityTests(GrnOnBehalfBase):
     def _create_challan(self, qty):
         return _client_for(self.scm).post(
             reverse('create_delivery_challan', args=[self.project.project_id]),
-            {'dc_number': 'DC-NI-1', 'dc_date': date.today().isoformat(),
+            {'dc_number': 'DC-NI-1', 'vendor_id': dc_vendor_id(),
+             'dc_date': date.today().isoformat(),
              'expected_delivery_date': '',
              'line_item_category_0': 'Solar Modules',
              'line_item_description_0': 'DC Cable 4 sq mm',

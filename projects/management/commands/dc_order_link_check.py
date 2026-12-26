@@ -290,9 +290,12 @@ class Command(BaseCommand):
         if not samples:
             self.out('No challan to sample.')
             return
-        sql = str(candidate_orders(samples[0]).query)
-        self.out(f'SQL for DC pk={samples[0].pk}:')
-        self.out(f'  {sql}')
+        # A challan with no vendor has no candidates, so there is no SQL to print for it, and
+        # asking raises EmptyResultSet. VND-1 made that common: Other / TBD has no vendor.
+        shown = next((s for s in samples if s.vendor_id is not None), None)
+        if shown is not None:
+            self.out(f'SQL for DC pk={shown.pk}:')
+            self.out(f'  {candidate_orders(shown).query}')
         for challan in samples[:PICKER_SAMPLES]:
             candidates = list(candidate_orders(challan)[:10])
             vendor_only = (VendorOrder.objects.filter(vendor_id=challan.vendor_id).count()
@@ -300,7 +303,7 @@ class Command(BaseCommand):
             tender = challan.project.program.name if challan.project.program else '(none)'
             self.out(f'DC pk={challan.pk} {challan.dc_number!r} on {challan.project.project_id} '
                      f'({challan.project.project_type}, tender {tender}), vendor '
-                     f'{challan.vendor.name if challan.vendor else "(none)"}: '
+                     f'{challan.vendor_text or "(none)"}: '
                      f'{len(candidates)} candidate(s); the vendor holds {vendor_only} order(s) '
                      f'in all')
             for order in candidates:

@@ -12,10 +12,10 @@ under the lock (dc_edit.challan_snapshot, schema 1). For each challan the comman
 its revisions in order and compares each `after` with the next revision's `before` (also
 taken under the lock), and the last `after` with the challan as it is now. Nothing else
 writes the compared columns, so any difference means a writer that was not an edit.
-Compared: the header (vendor id, DC number, DC date, expected delivery, warehouse id, PO
-reference, notes) and, by line id, category, description, ordered quantity, unit and the
-item the line names. A revision from before BOS-B2b did not record the item; it is "not
-known" there and is not compared.
+Compared: the header (vendor id, Other / TBD and its typed name, DC number, DC date,
+expected delivery, warehouse id, PO reference, notes) and, by line id, category, description, ordered quantity, unit and the
+item the line names. A revision from before BOS-B2b did not record the item, nor
+one from before VND-1 the Other / TBD pair; each is "not known" there and not compared.
 has_receipt is not compared: a GRN changes it legitimately.
 
   SUSPECT      a GRN was logged on the challan inside the interval — the race's shape.
@@ -49,8 +49,8 @@ from projects.models import (
     DeliveryChallan, DeliveryChallanRevision, StatusTransition,
 )
 
-HEADER_FIELDS = ('vendor', 'dc_number', 'dc_date', 'expected_delivery_date',
-                 'issued_from_warehouse', 'po_number', 'notes')
+HEADER_FIELDS = ('vendor', 'vendor_tbd', 'vendor_tbd_name', 'dc_number', 'dc_date',
+                 'expected_delivery_date', 'issued_from_warehouse', 'po_number', 'notes')
 LINE_FIELDS = ('boq_category', 'item_description', 'ordered_quantity', 'unit',
                'item_master_id', 'item_code', 'accb_config_key')
 
@@ -71,6 +71,10 @@ def _differences(earlier, later, seen_line_ids):
     """[(field, earlier value, later value, kind)] between two schema-1 snapshots."""
     found = []
     for name in HEADER_FIELDS:
+        # The VND-1 pair missing on either side was not recorded then: not known, no difference.
+        if name.startswith('vendor_tbd') and not (name in earlier['header']
+                                                  and name in later['header']):
+            continue
         a, b = _header_value(earlier['header'], name), _header_value(later['header'], name)
         if a != b:
             found.append((name, a, b, 'header'))

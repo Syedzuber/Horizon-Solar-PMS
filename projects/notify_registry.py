@@ -470,7 +470,8 @@ _GRN_VARIABLES = (
              'city, on a tender site)', 'Rashtrapati Udyan-Dehradun'),
     Variable('dc_number', 'The challan number, as printed on the vendor document', '004'),
     Variable('dc_date', 'The challan date, e.g. "04 Nov 2026"', '04 Nov 2026'),
-    Variable('vendor_name', 'The challan\'s vendor, or "Not recorded"', 'Polycab India Ltd'),
+    Variable('vendor_name', 'The challan\'s vendor, "TBD" with any name SCM typed, or '
+             '"Not recorded"', 'Polycab India Ltd'),
     Variable('po_reference', 'The challan\'s PO/PI number, or "not linked"', 'not linked'),
     Variable('status_after', 'The challan status after this receipt', 'Partially Received'),
     Variable('material_table', 'A table of the receipt\'s lines: item, unit and DC qty; '

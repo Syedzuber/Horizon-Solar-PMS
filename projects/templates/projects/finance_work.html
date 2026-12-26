@@ -274,7 +274,7 @@
         <button type="button" class="qrow" style="--cols: minmax(0,.9fr) minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,.9fr) minmax(0,1.1fr);"
                 @click="open = !open" :aria-expanded="open ? 'true' : 'false'" aria-expanded="false" aria-controls="grn-{{ r.receipt.pk }}">
           <span><span class="code">{{ r.receipt.number }}</span><span class="meta">{{ r.receipt.receipt_date|date:"j M Y" }}</span></span>
-          <span>DC {{ r.challan.dc_number }}<span class="meta">{{ r.challan.vendor.name|default:"No vendor" }}</span></span>
+          <span>DC {{ r.challan.dc_number }}<span class="meta">{{ r.challan.vendor_text|default:"No vendor" }}</span></span>
           <span><b>{{ r.code }}</b><span class="tag">{{ r.type_label }}</span><span class="meta">{{ r.who }} · {{ r.recorder }}</span></span>
           <span class="num">{{ r.complete_lines }} of {{ r.lines|length }} complete</span>
           <span>

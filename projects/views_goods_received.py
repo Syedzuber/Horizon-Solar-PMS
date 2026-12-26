@@ -44,6 +44,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
+from .dc_edit import VENDOR_TBD
 from .decorators import _forbidden, login_required
 from .models import (DCLineDamagePhoto, DCLineItem, DeliveryChallan,
                      DeliveryChallanAttachment, GoodsReceipt, GoodsReceiptLine,
@@ -225,7 +226,9 @@ def read_params(data, tab_values):
         'tab': tab,
         'q': (data.get('q', '') or '').strip()[:SEARCH_MAX],
         'tender': _int_or_blank(data.get('tender')) if tab == TENDER_TAB else '',
-        'vendor': _int_or_blank(data.get('vendor')),
+        # VND-1: a vendor's id, or "Other / TBD".
+        'vendor': (VENDOR_TBD if data.get('vendor') == VENDOR_TBD
+                   else _int_or_blank(data.get('vendor'))),
         'from': _date_or_blank(data.get('from')),
         'to': _date_or_blank(data.get('to')),
         'missing': '1' if data.get('missing') == '1' else '',
@@ -237,7 +240,9 @@ def filtered_challans(base, params):
     qs = base
     if params['tender']:
         qs = qs.filter(project__program_id=int(params['tender']))
-    if params['vendor']:
+    if params['vendor'] == VENDOR_TBD:
+        qs = qs.filter(vendor_tbd=True)
+    elif params['vendor']:
         qs = qs.filter(vendor_id=int(params['vendor']))
     if params['from'] or params['to']:
         # A challan with at least one receipt dated in the range (B5).
@@ -286,7 +291,9 @@ def _page_queryset(ordered):
     return (ordered.select_related('project__program', 'vendor')
             .only('dc_number', 'dc_date', 'expected_delivery_date', 'status',
                   'project__project_id', 'project__site_code', 'project__city',
-                  'project__project_type', 'project__program__name', 'vendor__name')
+                  'project__project_type', 'project__program__name', 'vendor__name',
+                  # vendor_text reads both; left out, each TBD row would cost a query.
+                  'vendor_tbd', 'vendor_tbd_name')
             .prefetch_related(
                 Prefetch('line_items', queryset=DCLineItem.objects.only(
                     'pk', 'challan_id', 'item_description', 'ordered_quantity', 'unit')
@@ -409,7 +416,9 @@ def goods_received_context(user, data, today):
                    .distinct().order_by('vendor__name', 'vendor_id'))
     if params['tender'] and int(params['tender']) not in {pk for pk, _ in tenders}:
         params['tender'] = ''
-    if params['vendor'] and int(params['vendor']) not in {pk for pk, _ in vendors}:
+    # Other / TBD is always a choice, so that SCM can see when none are left.
+    if (params['vendor'] not in ('', VENDOR_TBD)
+            and int(params['vendor']) not in {pk for pk, _ in vendors}):
         params['vendor'] = ''
 
     filtered = filtered_challans(base, params)
@@ -449,6 +458,7 @@ def goods_received_context(user, data, today):
         'tender_tab': tab == TENDER_TAB,
         'tender_choices': tenders,
         'vendor_choices': vendors,
+        'vendor_tbd_value': VENDOR_TBD,
         'groups': _group(rows, TAB_LABELS[tab], site_counts, tender_counts),
         'page': page,
         'shown': page.paginator.count,

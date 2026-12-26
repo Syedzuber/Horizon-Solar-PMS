@@ -1685,3 +1685,10 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 - **`om_equipment.py` still says it is the only writer of the register.** RESCO rows are now written by `equipment_pallets.py`. That file was read-only in this session. For the next session that opens it: correct the module docstring.
 - **A deactivated Site Engineer whose login still works can record a receipt.** `confirm_grn` never asks `UserProfile.is_active`; `user_can_receive_on_challan` does, so the same person cannot add a pallet. `tests_wrn_b1` pins the difference. Not changed: `views.py` was read-only. For Zuber.
 - **The demo-data teardowns would refuse a challan or site that has a pallet** (PROTECT). No seed makes one today. Log only.
+
+## From VND-1 — "Other / TBD" as a challan's vendor (2026-12-26)
+
+- **The project page still works out a vendor list nobody uses.** `project_overview` passes `dc_vendors` to its template, and no template reads it: the challan form moved to its own page long ago. It costs no query, because the list is never read. Not removed. Log only.
+- **On code from before VND-1, a TBD challan cannot be given a real vendor.** The old edit form does not know the flag, so the database check refuses the save and the page shows a server error; nothing is written. It matters only after a rollback, and only for challans already saved as TBD. Accepted (answer A5): the check was not loosened.
+- **An inactive vendor cannot be chosen again once a challan is saved as TBD.** The edit form offers a deactivated vendor only while the challan still names it. Log only.
+- **`check_dc_edit_reverts` and the register show a deleted vendor's challan as blank.** Deleting a vendor empties the challan's vendor (SET_NULL), and it is not marked TBD. No screen deletes a vendor today. Log only.

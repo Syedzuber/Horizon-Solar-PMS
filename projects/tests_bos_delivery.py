@@ -41,6 +41,7 @@ from .models import (
 from .tests_capex_template import _activate, _profile, _project, _seed_capex, _seed_opex
 from .tests_grn_damage import with_page_figures
 from .utils import resolve_residential_template
+from .tests_dc_vendor_tbd import dc_vendor_id
 
 NOTE = 'Checked against the order list'
 REASON = 'One cable drum is still to come'
@@ -188,7 +189,7 @@ class RuleTests(BosBase):
         # Raised through the real create view, one of the derivation's callers.
         response = self.client_for(self.scm).post(
             reverse('create_delivery_challan', args=[self.site.project_id]),
-            {'dc_number': 'DC-2', 'dc_date': '2026-12-20',
+            {'dc_number': 'DC-2', 'vendor_id': dc_vendor_id(), 'dc_date': '2026-12-20',
              'line_item_item_0': str(self.lugs().pk), 'line_item_qty_0': '1'})
         self.assertEqual(response.status_code, 302)
         self.assert_state(Task.IN_PROGRESS)
@@ -499,14 +500,15 @@ class InsideATransactionTests(BosHelpers, TransactionTestCase):
                 mock.patch('projects.design_views.lock_bos_task', spy):
             locks(lambda: client.post(
                 reverse('create_delivery_challan', args=[self.site.project_id]),
-                {'dc_number': 'DC-T', 'dc_date': '2026-12-20',
+                {'dc_number': 'DC-T', 'vendor_id': dc_vendor_id(), 'dc_date': '2026-12-20',
                  'line_item_item_0': str(self.lugs().pk), 'line_item_qty_0': '1'}))
             dc = DeliveryChallan.objects.get(dc_number='DC-T')
             line = dc.line_items.get()
             locks(lambda: client.post(
                 reverse('delivery_challan_edit', args=[self.site.project_id, dc.pk]),
                 {'revision_count': '0', 'line_ids': str(line.pk),
-                 'editable_line_ids': str(line.pk), 'dc_number': 'DC-T', 'vendor_id': '',
+                 'editable_line_ids': str(line.pk), 'dc_number': 'DC-T',
+                 'vendor_id': dc_vendor_id(),
                  'po_number': '', 'issued_from_warehouse': '', 'dc_date': '2026-12-20',
                  'expected_delivery_date': '', 'notes': '', 'reason': 'Wrong quantity',
                  # BOS-B2b: a line that names an item can change its quantity only.

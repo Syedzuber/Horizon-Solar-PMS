@@ -25,15 +25,21 @@
       <div class="row g-3">
 
         <div class="col-md-6">
-          <label class="form-label fw-semibold">
+          <label class="form-label fw-semibold" for="dcVendor">
             Vendor <span class="text-danger">*</span>
           </label>
-          <select name="vendor_id" class="form-select" required>
+          <select name="vendor_id" id="dcVendor" class="form-select" required>
             <option value="">— Select Vendor —</option>
+            <option value="tbd"{% if form.vendor_id == 'tbd' %} selected{% endif %}>Other / TBD</option>
             {% for v in vendors %}
             <option value="{{ v.pk }}"{% if form.vendor_id == v.pk|stringformat:"s" %} selected{% endif %}>{{ v.name }}</option>
             {% endfor %}
           </select>
+          {# VND-1: shown while Other / TBD is picked. No maxlength: an over-long name is refused, never cut. #}
+          <div class="mt-2" id="dcVendorTbdBox"{% if form.vendor_id != 'tbd' %} hidden{% endif %}>
+            <label class="form-label" for="dcVendorTbdName">Vendor name, if known <span class="text-muted">(optional)</span></label>
+            <input type="text" name="vendor_tbd_name" id="dcVendorTbdName" class="form-control" value="{{ form.vendor_tbd_name }}" autocomplete="off">
+          </div>
         </div>
 
         <div class="col-md-6">
@@ -263,6 +269,16 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 
   updateRemoveButtons();{% endif %}
+
+  // VND-1: the name box belongs to Other / TBD. The server ignores it beside a real vendor.
+  var vendorBox = document.getElementById('dcVendor');
+  function showVendorName() {
+    document.getElementById('dcVendorTbdBox').hidden = vendorBox.value !== 'tbd';
+  }
+  vendorBox.addEventListener('change', showVendorName);
+  // The browser can put an earlier choice back on Back or reload without a change event.
+  showVendorName();
+  window.addEventListener('pageshow', showVendorName);
 
   /* DC-K, copied from the vendor order form. The submit event fires only after the
      browser's own required/min checks pass, so a refused field never leaves the button
