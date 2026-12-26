@@ -9642,7 +9642,12 @@ def vendor_list(request):
     if not user_can_view_vendor_list(request.user):
         return HttpResponseForbidden()
 
-    vendors = Vendor.objects.prefetch_related('categories').order_by('-is_active', 'name')
+    # Prefetch the ticks and the brands to avoid N+1: the Categories column reads both on
+    # every row. The brand's category is joined in, so the brands cost one query, not two.
+    vendors = Vendor.objects.prefetch_related(
+        'categories',
+        Prefetch('brands', queryset=VendorBrand.objects.select_related('category')),
+    ).order_by('-is_active', 'name')
 
     category_filter = request.GET.get('category', '')
     active_filter   = request.GET.get('active', '')
@@ -9659,6 +9664,15 @@ def vendor_list(request):
         vendors = vendors.filter(is_active=True)
     elif active_filter == '0':
         vendors = vendors.filter(is_active=False)
+
+    # VND-2b: the filter also finds a vendor by its brand's category, so the row shows those
+    # that aren't ticked; otherwise a match can look wrong. A set, so two brands in one
+    # category show it once. A brand with no category adds nothing.
+    vendors = list(vendors)
+    for vendor in vendors:
+        ticked = {category.name for category in vendor.categories.all()}
+        vendor.brand_only_categories = sorted(
+            {brand.category.name for brand in vendor.brands.all() if brand.category} - ticked)
 
     return render(request, 'vendors/vendor_list.html', {
         'vendors':          vendors,

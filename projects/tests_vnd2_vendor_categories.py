@@ -5,7 +5,7 @@ What is pinned, by ruling:
   C3     the grouped dropdowns and the indented tick boxes;
   C4/C5  the Residential BOS dropdown: roll-up, nobody lost, each vendor once;
   C6     one label rule for the dropdown, the BOQ page and the snapshot;
-  C7     the vendor list filter;
+  C7     the vendor list filter, and (VND-2b) the Categories column that explains it;
   Q5     a refused save keeps the typed brand rows.
 
 PRODUCTION_VENDORS is the real vendor list of 26 Dec 2026, so "nobody who appears today may
@@ -447,10 +447,50 @@ class VendorScreenTests(TestCase):
         self.assertIn('BOS (all)', html)
         self.assertRegex(html, r'selected>DC Cable</option>')
 
+    def _category_badges(self):
+        """{vendor: ([ticked badges], [lighter "(brand)" badges])} as the list draws them."""
+        html = self.client.get(reverse('vendor_list')).content.decode()
+        shown = {}
+        for row in re.findall(r'<tr>\s*<td class="fw-semibold">.*?</tr>', html, re.S):
+            cells = re.findall(r'<td[^>]*>(.*?)</td>', row, re.S)
+            badges = re.findall(r'<span class="badge ([^"]*)">(.*?)</span>', cells[2])
+            shown[cells[0]] = ([text for style, text in badges if 'bg-light' in style],
+                               [text for style, text in badges if 'text-muted' in style])
+        return shown
+
+    def test_the_list_shows_a_brand_category_that_is_not_ticked(self):
+        make_vendor('A not ticked', ['Other'], [('KEI', 'DC Cable')])
+        make_vendor('B ticked', ['DC Cable'], [('KEI', 'DC Cable')])
+        make_vendor('C two brands', ['BOS'], [('KEI', 'DC Cable'), ('Polycab', 'DC Cable'),
+                                              ('Havells', 'Conduit')])
+        make_vendor('D no category', ['Other'], [('Zed', None)])
+        make_vendor('E no brands', ['BOS', 'Other'])
+        self.assertEqual(self._category_badges(), {
+            'A not ticked': (['Other'], ['DC Cable (brand)']),
+            'B ticked': (['DC Cable'], []),
+            'C two brands': (['BOS'], ['Conduit (brand)', 'DC Cable (brand)']),
+            'D no category': (['Other'], []),
+            'E no brands': (['BOS', 'Other'], []),
+        })
+
+    def test_the_list_costs_the_same_for_1_and_15_vendors(self):
+        def measure():
+            self.client.get(reverse('vendor_list'))
+            with CaptureQueriesContext(connection) as ctx:
+                response = self.client.get(reverse('vendor_list'))
+            return len(response.context['vendors']), len(ctx)
+
+        make_vendor('Vendor 1', ['Other'], [('KEI', 'DC Cable')])
+        self.assertEqual(measure(), (1, 8))
+        for n in range(2, 16):
+            make_vendor(f'Vendor {n}', ['Other'], [('KEI', 'DC Cable'), ('Zed', 'Conduit')])
+        self.assertEqual(measure(), (15, 8))
+
     def test_query_counts_are_as_before(self):
         vendor = make_vendor('Cable Co', ['DC Cable'], [('P', 'DC Cable'), ('Q', 'Conduit')])
-        for url, limit in ((reverse('vendor_list'), 7),
-                           (reverse('vendor_list') + f"?category={self.pk['BOS']}", 7),
+        # VND-2b allows the list one more than before: the brands behind its Categories column.
+        for url, limit in ((reverse('vendor_list'), 8),
+                           (reverse('vendor_list') + f"?category={self.pk['BOS']}", 8),
                            (reverse('vendor_add'), 6),
                            (reverse('vendor_edit', args=[vendor.pk]), 9)):
             self.client.get(url)

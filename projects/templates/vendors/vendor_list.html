@@ -54,6 +54,10 @@
             {% for cat in vendor.categories.all %}
               <span class="badge bg-light text-dark border me-1">{{ cat.name }}</span>
             {% endfor %}
+            {# Not ticked, but one of the vendor's brands is under it: lighter, no fill #}
+            {% for name in vendor.brand_only_categories %}
+              <span class="badge text-muted fw-normal border me-1">{{ name }} (brand)</span>
+            {% endfor %}
           </td>
           <td>{{ vendor.contact_person }}</td>
           <td>{{ vendor.phone }}</td>
