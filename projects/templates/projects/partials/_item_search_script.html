@@ -23,7 +23,8 @@ var itemSearch = (function () {
     ['rod', 'electrode'],
     ['camera', 'cctv'],
     ['bend', 'elbow'],
-    ['energy', 'generation']
+    ['energy', 'generation'],
+    ['pipe', 'conduit']
   ];
   // Every other word also matches from its first letters, so the list narrows as it is typed.
   // These two are too short for that: "al" would find "all" and "cu" would find "cut".
@@ -31,11 +32,13 @@ var itemSearch = (function () {
   // Spellings of a unit that count only next to a number: "4 core" is 4C, "100 amp" is 100A.
   var UNIT_SPELLINGS = { core: 'c', cores: 'c', amp: 'a', amps: 'a' };
 
-  // One spelling per size unit: sq mm, Sq.mm, mm2 and mm² are sqmm. 25x3 is 25 x 3.
+  // One spelling per size unit: sq mm, Sq.mm, mm2 and mm² are sqmm, and so is "sq" after a
+  // number. An "x" written against a size stands alone: 25x3 is 25 x 3, 4Cx16 is 4C x 16.
   function tidy(text) {
     return text.normalize('NFKC').toLowerCase().replace(/×/g, 'x')
+      .replace(/(\d\s*(?:sq[\s.-]*)?(?:mm2?|kw|kv|cores?|amps?|c|a)?)x(?=\s*\d)/g, '$1 x ')
       .replace(/(?:sq[\s.-]*mm2?|mm2)(?![a-z0-9])/g, 'sqmm')
-      .replace(/(\d)x(?=\d)/g, '$1 x ');
+      .replace(/(\d\s*)sq(?![a-z0-9])/g, '$1sqmm');
   }
 
   function singular(word) {
@@ -143,7 +146,12 @@ var itemSearch = (function () {
       /(^|[^a-z0-9])opx[^a-z0-9]*(\d+)/g, function (all, before, digits) {
         codes.push(digits);
         return before + ' ';
-      }));
+      })).filter(function (part, index, all) {
+        // An "x" between two sizes only separates them: most names write "*" or a comma there.
+        var before = all[index - 1], after = all[index + 1];
+        return !(part.word === 'x' && before && after && after.number &&
+                 (before.number || /\d$/.test(before.word)));
+      });
     // Beside other words a bare number is a size: "lug 120" must not bring OPX-120, a 25 sqmm lug.
     var alone = wanted.length === 1 && !codes.length;
     return function (item) {

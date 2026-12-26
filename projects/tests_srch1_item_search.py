@@ -67,7 +67,7 @@ SEARCHES = (
     # Answers of 26 Dec: mm, codes, Type-1, and the eight added meanings.
     ('6 mm cable', 2, '061 063'),
     ('35 mm lug', 3, '110 121 211'),
-    ('100mm dwc pipe', 1, '263'),
+    ('100mm dwc pipe', 4, '263 264 265 266'),   # the pipe, and its elbow, tee and coupler
     ('lug 120', 3, '114 125 215'),          # not OPX-120, a 25 sqmm lug
     ('opx 110', 1, '110'),
     ('type 1 acdb', 14, '237 039 040 041'),
@@ -78,6 +78,17 @@ SEARCHES = (
     ('bend', 7, '256 260 264 131'),
     ('energy meter', 2, '178 179'),
     ('earth rod', 2, '170 171'),
+    # SRCH-1b: "x" or "*" between two sizes, "sq" after a number, and pipe = conduit.
+    ('4cx16 sqmm', 2, '065 244'),
+    ('4c x 16', 2, '065 244'),
+    ('4c*16', 2, '065 244'),
+    ('6sq cable', 2, '061 063'),
+    ('6 sq lug', 2, '106 102'),
+    ('cable tray 100 x 50', 1, '164'),
+    ('gi strip 25x3', 1, '168'),
+    ('flexible pipe 32', 1, '143'),
+    ('pipe', 39, '130 256 257 258'),        # every item of the Conduit category
+    ('conduit', 39, '130 256 257 258'),
 )
 
 #: Searches that must find the same items as each other.
@@ -93,6 +104,10 @@ SAME_RESULT = (
     ('copper cable', 'cu cable', 'cables copper'),
     ('aluminium lug', 'aluminum lug', 'al lug', 'al thimble'),
     ('walkway', 'walk way', 'walk-way'),
+    ('4c 16 sqmm', '4cx16 sqmm', '4c x 16 sqmm', '4C*16Sqmm', '4C×16 sq mm', '16sqx4c'),
+    ('6 sqmm cable', '6sq cable', '6 sq cable', '6 sq. cable'),
+    ('cable tray 100 x 50', 'cable tray 100x50', 'cable tray 100mm x 50mm', 'tray 100*50'),
+    ('pipe', 'pipes', 'conduit', 'conduits'),
 )
 
 
@@ -384,7 +399,7 @@ class WhatIsFoundTests(SearchBase):
 
     def test_what_must_not_match(self):
         seen = self.run_page(self.create_page(self.site), [
-            '6', 'al', 'cu', '32 sqmm', 'type 2 acdb', 'core', 'pkt', 'copper lug 120', 'conduit 25'])
+            '6', 'al', 'cu', '32 sqmm', '32 sq', 'type 2 acdb', 'core', 'pkt', 'copper lug 120', 'conduit 25'])
         found = {text: codes for text, (codes, _said) in seen['found'].items()}
         # A whole number only: not 16Sqmm (OPX-108), and no code with a 6 in it.
         self.assertIn('OPX-106', found['6'])
@@ -394,6 +409,7 @@ class WhatIsFoundTests(SearchBase):
         self.assertFalse({'OPX-163', 'OPX-061'} & set(found['al']))
         self.assertNotIn('OPX-177', found['cu'])
         self.assertEqual(found['32 sqmm'], [])           # the 32 MM pipes are not sqmm
+        self.assertEqual(found['32 sq'], [])
         self.assertNotIn('OPX-044', found['type 2 acdb'])
         self.assertEqual(found['core'], [])              # counts only next to a number
         self.assertEqual(found['pkt'], [])               # units are not searched
@@ -454,7 +470,7 @@ class OneScriptTests(SearchBase):
         self.assertEqual([len(scripts) for scripts in found], [1, 1, 1])
         self.assertEqual(len({scripts[0] for scripts in found}), 1)
         for page in pages:
-            self.assertIn('placeholder="Try: ring lug 35, copper cable 16, OPX-059"', page)
+            self.assertIn('placeholder="Try: ring lug 35, cable 16, OPX-059"', page)
             self.assertIn("No item found. Try fewer words, or type it under 'Not in the list' "
                           "below.", page)
             self.assertNotIn('SRCH-1: how a typed search', page)   # the comment stays unserved
