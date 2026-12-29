@@ -18,6 +18,14 @@ Approved format, 29 Nov 2026 (first issue: Sat 28 Nov 2026). One A4 page for the
    Or paste the JSON into a Claude chat in this project and ask for "the PMS Daily".
 
 ## Format rules (as approved)
+- PD-4 (29 Dec 2026), **two pages**, one tall 1240 px PNG each, each with the date header and "Page 1 of 2" / "Page 2 of 2":
+  - Page 1 "Delhi": `Delhi · IPGCL Green`, then `Delhi · IPGCL Clean`. Page 2 "Bhopal": `Bhopal · MPUVNL`, then the Procurement and Design boxes (company-wide), then the footer definitions (page 2 only).
+  - The pages and tenders come from one constant, `PAGES` in `projects/pms_daily.py`. Every tender has every block below, from its own sites only; a person on two tenders appears in each with that tender's own work.
+  - A tender with no site in execution keeps its Total · Mobilised · Active heading and shows one line, "No sites in execution".
+  - Email: both PNGs attached, in page order; its headline names each tender by program. WhatsApp: one image message per page, in page order, same text.
+  - The page layout is stored with the day's figures. A report stored before PD-4 has none and draws as the single image it was, with its two tenders.
+  - No row caps on people or vendor attendance. Zuber's rule if a page passes 3,500 px on production: cap vendor attendance at 25 rows, then "+N more".
+  - The scripts below are the original 29 Nov kit (two tenders, one page), kept for reference.
 - Per team strip: team members used PMS (x/team), members recorded work, mobilised sites updated, active (civil started) sites with crew (crew on non-active sites named in red), crew on site, and a red **mobilised sites, no update (x/y)** tile (mobilised = DC created and design started, PMS rule). No "crew on site, no PMS update" tile.
 - Red line under the strip: "Mobilised, no update" with site codes.
 - Beside each tender name: Total (live sites) · Mobilised · Active (civil started).

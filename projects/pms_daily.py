@@ -1,10 +1,11 @@
 """
 PD-1 — the "PMS Daily" one-pager: who used the PMS on one IST day, which sites moved, and
-which crews were on site, per tender, drawn as ONE tall PNG. Pure reads and pure drawing.
+which crews were on site, per tender, drawn as one tall PNG per PAGE (PD-4; one image for
+both tenders before it). Pure reads and pure drawing.
 
     payload = collect_pms_daily(day, excluded_ids)   # the kit's JSON: main / assign / mob
     figures = sheet(payload)                         # what the image prints, per tender
-    png     = render_pms_daily(payload)              # PNG bytes
+    pngs    = render_pms_daily(payload)              # [PNG bytes], one per page, in order
 
 THE KIT IS THE AUTHORITY (docs/pms_daily/: kit.md, daily_query.py, build_daily.py, the
 approved 29 Nov PDF). collect_pms_daily() returns daily_query.py's JSON shape and sheet()
@@ -73,6 +74,19 @@ stored as payload['lists']['tenders'][t]['material'], drawn right after "Deliver
                         received_after > 0 on the lines still counted. Not DCLineItem.
                         grn_date, which every later receipt overwrites.
 A row stored before PD-3 has no 'material' and renders without the line.
+
+PD-4 — IPGCL CLEAN, AND TWO PAGES (Zuber's rulings P1-P7 and answers 1-4, 29 Dec 2026):
+    PAGES       the one place that names the tenders and says which page each is on (P1).
+                Every tender gets every block, computed from its own sites only (P2, P3).
+    page        one PNG per page: the header with "Page n of N", then its tenders. The
+                SCM / Design boxes and the footer are on the last page only (P1, P4).
+    empty       a tender with no site in execution keeps its heading (Total · Mobilised ·
+                Active) and one line, NO_SITES, in place of its blocks (P6, answer 2):
+                Total 86 means its sites are still Draft, Total 0 a misnamed program.
+    pages       the layout is stored with the day's figures as payload['pages'] (answer 3),
+                so a row always draws as it was sent. A row without it was stored before
+                PD-4 and draws as the one image it was, with its two tenders
+                (LAYOUT_BEFORE_PD4), whatever PAGES says by then (P7).
 """
 import dataclasses
 import io
@@ -94,8 +108,17 @@ from .site_dashboard import card_overdue_q, human_activity_q
 # Scope and the kit's vocabulary (build_daily.py)
 # ---------------------------------------------------------------------------
 
-#: The tenders drawn, in order, as (place shown, Program.name) — R1, build_daily `teams`.
-TENDERS = (('Delhi', 'IPGCL Green'), ('Bhopal', 'MPUVNL'))
+#: PD-4 P1: the pages in order, each (place shown, its tenders' Program.name in order).
+#: The only list of tenders: to add or move one, change this and nothing else.
+PAGES = (('Delhi', ('IPGCL Green', 'IPGCL Clean')),
+         ('Bhopal', ('MPUVNL',)))
+
+#: P7: what a row stored before PD-4 (no 'pages') was drawn from, as one image: (page,
+#: place, Program.name). History, so it stays as it is when PAGES changes.
+LAYOUT_BEFORE_PD4 = ((1, 'Delhi', 'IPGCL Green'), (1, 'Bhopal', 'MPUVNL'))
+
+#: P6: what a tender with no site in execution prints in place of its blocks.
+NO_SITES = 'No sites in execution'
 
 DESIGN_ROLE, SCM_ROLE = 'Design', 'SCM'
 ROLE_BOXES = (SCM_ROLE, DESIGN_ROLE)
@@ -201,7 +224,7 @@ def _plain(value):
 
 
 # ---------------------------------------------------------------------------
-# Collection (T1) — daily_query.py's JSON, ten queries whatever the size
+# Collection (T1) — daily_query.py's JSON, a fixed number of queries whatever the size
 # ---------------------------------------------------------------------------
 
 def collect_pms_daily(day, excluded_ids=()):
@@ -210,16 +233,16 @@ def collect_pms_daily(day, excluded_ids=()):
 
     Queries: 1 live sites, 1 task holders, 1 coordinators, 1 QA/QC, 1 PM handover, 1 the
     day's ActivityLog, 1 profiles, 1 attendance, 1 site_breakdown() per tender, PD-2's
-    1 delayed tasks, 1 receipts, 1 pending challans, and PD-3's 1 material received: 14
-    for the two tenders, however many sites, people or rows (fewer only when a PD-2 site
-    list is empty, which Django answers without asking the database)."""
+    1 delayed tasks, 1 receipts, 1 pending challans, and PD-3's 1 material received: 15
+    for the three tenders of PAGES, however many sites, people or rows (fewer only when a
+    site list is empty, which Django answers without asking the database)."""
     excluded = set(excluded_ids)
     start, end, now = day_bounds(day)
-    tender_names = [name for _, name in TENDERS]
+    tender_names = [name for _, names in PAGES for name in names]
 
     # Every live site (not deleted, not test, not Cancelled; Drafts in), with its tender:
     # the Program's name, else its type (daily_query.py `tender`). All of them, not only
-    # the two tenders', because the SCM / Design rows say which tender each action was on.
+    # PAGES' tenders', because the SCM / Design rows say which tender each action was on.
     live = list(dashboard_live_sites().annotate(label=site_label_expr())
                 .values('pk', 'label', 'status', 'program__name', 'project_type',
                         'assigned_pm_id', 'assigned_design_id'))
@@ -267,7 +290,7 @@ def collect_pms_daily(day, excluded_ids=()):
         if r['actor_id']:
             acts_by[r['actor_id']].append(r)
 
-    # Everyone the report may name, in ONE query: team candidates of both tenders (task
+    # Everyone the report may name, in ONE query: team candidates of every tender (task
     # holders, VIA sources, anyone who acted) and every SCM / Design holder. Unordered:
     # every list the sheet prints is sorted in sheet(), so the database's row order never
     # shows (the no-task line by full name, Zuber's PD-1 approval).
@@ -297,7 +320,7 @@ def collect_pms_daily(day, excluded_ids=()):
                          .strftime('%H:%M') if my_rows else None)}
 
     # site_breakdown() per tender BEFORE the per-tender loop: PD-2's lists need every
-    # tender's mobilised set first, so each list is one query over both tenders.
+    # tender's mobilised set first, so each list is one query over all the tenders.
     breakdowns = {t: site_breakdown(sorted(sites_of[t]), now) for t in tender_names}
     lists = _site_lists(day, {t: [pk for pk in sites_of[t] if status_of[pk] != DRAFT_STATUS]
                               for t in tender_names},
@@ -369,12 +392,14 @@ def collect_pms_daily(day, excluded_ids=()):
     main['all_tenders'] = {'dc_created': codes[DC_CREATED_CODE],
                            'grn_confirmed': codes[GRN_CONFIRMED_CODE],
                            'design_pm_approved': codes[DESIGN_PM_APPROVED_CODE]}
-    return {'main': main, 'assign': assign, 'mob': mob, 'lists': lists}
+    # PD-4 answer 3: the layout this day is drawn with, kept beside its figures.
+    pages = [{'place': place, 'tenders': list(names)} for place, names in PAGES]
+    return {'main': main, 'assign': assign, 'mob': mob, 'lists': lists, 'pages': pages}
 
 
 def _site_lists(day, exe_of, mobilised_of, label_of):
     """PD-2's three blocks and PD-3's material block per tender (module docstring), as
-    JSON-ready rows. Four queries over both tenders together, whatever the number of
+    JSON-ready rows. Four queries over all the tenders together, whatever the number of
     sites. Pure read.
 
     `exe_of` = tender -> its sites in execution (live, not Draft); `mobilised_of` =
@@ -545,18 +570,30 @@ def _pending(block, day):
     return {'count': len(rows), 'overdue': sum(r['overdue'] for r in rows), 'rows': rows}
 
 
+def _layout(payload):
+    """[(page number, place, Program.name)] in drawing order: the stored 'pages' (PD-4),
+    or, on a row stored before them, the one image with the two tenders it had (P7)."""
+    if 'pages' not in payload:
+        return list(LAYOUT_BEFORE_PD4)
+    return [(number, page['place'], name)
+            for number, page in enumerate(payload['pages'], start=1)
+            for name in page['tenders']]
+
+
 def sheet(payload):
     """What the image prints, derived from the stored payload exactly as build_daily.py
     derives it (the departures are listed in the module docstring). Pure.
 
     PD-2: a payload without 'lists' (a row stored before PD-2) gives None for the three
     blocks, and the image and the dry run leave those lines out (Q7: no false zeros).
-    PD-3: likewise 'material' is None on a row stored before PD-3 (no 'material' list)."""
+    PD-3: likewise 'material' is None on a row stored before PD-3 (no 'material' list).
+    PD-4: each tender says which 'page' it is on; 'pages' is how many images there are."""
     main, assign, mob = payload['main'], payload['assign'], payload['mob']
     day = datetime.strptime(main['date'], '%Y-%m-%d').date()
     lists = payload.get('lists')
     tenders = []
-    for place, t in TENDERS:
+    layout = _layout(payload)
+    for page, place, t in layout:
         team = main['teams'][t]
         entries = main['attendance'][t]['entries']
         ppl = sorted([p for p in team['people'] if p['role'] != DESIGN_ROLE],
@@ -590,7 +627,9 @@ def sheet(payload):
                 'more_sites': max(len(here['sites']) - SITES_SHOWN, 0),
             })
         tenders.append({
-            'place': place, 'program': t,
+            'page': page, 'place': place, 'program': t,
+            # P6: 0 draws the heading and NO_SITES only.
+            'in_execution': team['sites_exec'],
             'total': team['sites_exec'] + team['sites_draft'],
             'mobilised': len(mobilised), 'active': len(active),
             'team': len(ppl) + len(extra),
@@ -641,7 +680,8 @@ def sheet(payload):
                            grn_confirmed=main['all_tenders']['grn_confirmed'])
     boxes[DESIGN_ROLE].update(design_pm_approved=main['all_tenders']['design_pm_approved'])
     return {'date': main['date'], 'date_label': day_label(day), 'tenders': tenders,
-            'scm': boxes[SCM_ROLE], 'design': boxes[DESIGN_ROLE], 'has_lists': bool(lists)}
+            'scm': boxes[SCM_ROLE], 'design': boxes[DESIGN_ROLE], 'has_lists': bool(lists),
+            'pages': max(page for page, _, _ in layout)}
 
 
 def list_lines(t):
@@ -674,17 +714,21 @@ def list_lines(t):
 
 
 def headline(figures):
-    """One line per tender for the email and in-app text: mobilised sites updated."""
-    return ' · '.join(f"{t['place']} {t['mobilised_updated']}/{t['mobilised']} mobilised "
-                      f"sites updated" for t in figures['tenders'])
+    """One item per tender for the email and in-app text: mobilised sites updated. By
+    program name, not place: two tenders are "Delhi" (PD-4 answer 1)."""
+    return ' · '.join(
+        f'{t["program"]} {t["mobilised_updated"]}/{t["mobilised"]} mobilised sites updated'
+        if t['in_execution'] else f'{t["program"]} {NO_SITES.lower()}'
+        for t in figures['tenders'])
 
 
 # ---------------------------------------------------------------------------
-# Rendering (T2) — Pillow, one tall image (answer 5)
+# Rendering (T2) — Pillow, one tall image per page (PD-1 answer 5, PD-4 P4)
 # ---------------------------------------------------------------------------
-# 1240 px wide (A4's width at 150 dpi), as tall as the day needs: never split, never
-# shrunk. Body text 18 px; nothing smaller than 15 px. Inter, committed under
-# projects/fonts/inter with its OFL licence. Colours from the kit's style.css.
+# 1240 px wide (A4's width at 150 dpi), each page as tall as the day needs: a page is
+# never split further, never shrunk. Body text 18 px; nothing smaller than 15 px. Inter,
+# committed under projects/fonts/inter with its OFL licence. Colours from the kit's
+# style.css.
 
 PAGE_W, MIN_H, MARGIN = 1240, 400, 48
 CONTENT_W = PAGE_W - 2 * MARGIN
@@ -793,11 +837,14 @@ def _wrap(draw, text, font, width):
 # Each block is block(draw, fonts, y, paint) -> bottom y; called once to measure (paint
 # False, which draws nothing) and once to paint, so the page is exactly as tall as needed.
 
-def _header(fig):
+def _header(fig, page):
+    # P4: the page label only when there is more than one, so an old row reads as it did.
+    label = f' · Page {page} of {fig["pages"]}' if fig['pages'] > 1 else ''
+
     def block(draw, f, y, paint):
         if paint:
             draw.text((MARGIN, y), f'PMS Daily · {fig["date_label"]}', font=f.title, fill=INK)
-            side = 'Horizon Solar PMS · IST full day'
+            side = 'Horizon Solar PMS · IST full day' + label
             draw.text((PAGE_W - MARGIN, y + 30), side, font=f.title_side, fill=MUTED,
                       anchor='rs')
             draw.rectangle([MARGIN, y + 52, PAGE_W - MARGIN, y + 56], fill=GREEN)
@@ -808,8 +855,10 @@ def _header(fig):
 def _tender_heading(t):
     def block(draw, f, y, paint):
         if paint:
-            draw.text((MARGIN, y + 20), t['place'], font=f.place, fill=INK, anchor='lm')
-            x = MARGIN + draw.textlength(t['place'] + ' ', font=f.place)
+            # P1: "Delhi · IPGCL Green".
+            place = f'{t["place"]} · '
+            draw.text((MARGIN, y + 20), place, font=f.place, fill=INK, anchor='lm')
+            x = MARGIN + draw.textlength(place, font=f.place)
             draw.text((x, y + 22), t['program'], font=f.program, fill=MUTED, anchor='lm')
             x += draw.textlength(t['program'], font=f.program) + 18
             pill = (f'Total {t["total"]} · Mobilised {t["mobilised"]} · '
@@ -880,6 +929,12 @@ def _line(build, band=None):
                     lambda flow: build(flow, f), True)
         return bottom + 6
     return block
+
+
+def _no_sites_line():
+    def build(flow, f):
+        flow.run(NO_SITES, f.body, MUTED, keep=True)
+    return _line(build)
 
 
 def _no_update_line(t):
@@ -1171,11 +1226,19 @@ def _footer(fig):
     return block
 
 
-def _blocks(fig):
-    blocks = [_header(fig)]
+def _blocks(fig, page):
+    """The blocks of one page (P1): header, that page's tenders, and on the last page the
+    company-wide boxes and the footer."""
+    blocks = [_header(fig, page)]
     for t in fig['tenders']:
-        blocks += [_tender_heading(t), _tiles(t), _no_update_line(t), _people(t),
-                   _no_use_band(t), _no_task_line(t)]
+        if t['page'] != page:
+            continue
+        blocks.append(_tender_heading(t))
+        if not t['in_execution']:
+            blocks.append(_no_sites_line())
+            continue
+        blocks += [_tiles(t), _no_update_line(t), _people(t), _no_use_band(t),
+                   _no_task_line(t)]
         # PD-2 D7: after the no-task line, before Vendor attendance; absent on old rows.
         if t['delayed'] is not None:
             blocks += [_delayed_line(t), _deliveries_line(t)]
@@ -1184,15 +1247,21 @@ def _blocks(fig):
                 blocks.append(_material_line(t))
             blocks.append(_pending_line(t))
         blocks.append(_attendance(t))
-    return blocks + [_boxes(fig), _footer(fig)]
+    return blocks + ([_boxes(fig), _footer(fig)] if page == fig['pages'] else [])
 
 
 def render_pms_daily(payload):
-    """The sheet as ONE PNG, 1240 px wide and as tall as the day needs (answer 5)."""
-    from PIL import Image, ImageDraw   # Lazy import: see _Fonts.
+    """The sheet as a list of PNGs, one per page in order, each 1240 px wide and as tall
+    as the day needs (P4). One image for a row stored before PD-4 (P7)."""
     fig = sheet(payload)
     fonts = _Fonts()
-    blocks = _blocks(fig)
+    return [_render_page(_blocks(fig, page), fonts) for page in range(1, fig['pages'] + 1)]
+
+
+def _render_page(blocks, fonts):
+    """One page's blocks as PNG bytes: measured first, then painted."""
+    # Lazy import: Pillow is needed only when rendering (see _Fonts).
+    from PIL import Image, ImageDraw
     measure = ImageDraw.Draw(Image.new('RGB', (1, 1)))
     y = MARGIN
     for block in blocks:

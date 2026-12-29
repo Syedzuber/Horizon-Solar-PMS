@@ -1711,3 +1711,7 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 - **Save can be grey with no visible reason for a few seconds.** While a damage photo is being prepared, Save is off and "Preparing photo…" is written on that line. If the search has hidden the line, the engineer sees only the grey button. Accepted (answer A4). Log only.
 - **The "Already recorded" heading stays when the search hides every recorded line.** It then stands above nothing. The count beside the search box is right. Log only.
 - **A refusal can name items in another order than the page.** The page now lists lines by material, then as added. `confirm_grn` and `override_grn` still read them by material only, so the order of their messages inside one material is up to the database. Not changed: both views were closed to this session. Nothing saved depends on it.
+
+## From PD-4 — PMS Daily adds IPGCL Clean and becomes two pages (2026-12-29)
+
+- **The notification screen still describes one image and the old headline.** `pms_daily_report` in `notify_registry.py` says "the image to each named recipient", its headline sample reads "Delhi 3/15 mobilised sites updated · Bhopal 11/19", and a comment says "the one PNG". The report now sends two images and names each tender by program. Only the wording and the preview sample are out of date; what is sent is right. The file was closed to this session. Log only.

@@ -21,7 +21,7 @@ WHAT THIS PINS (each test fails if its rule is wrong)
                       a re-run for the same day replaces the row; a paused event is
                       "skipped" with exit 0; a failed send exits non-zero; --date
                       overrides yesterday and refuses today, the future and a bad date
-    Render            one PNG, 1240 px wide, never split
+    Render            PNGs 1240 px wide, one per page (PD-4), a page never split further
 
 PD-2 (rulings D1-D8, answers Q1-Q7, 3 Dec 2026)
     Delayed           equal to card_overdue_q() asked about the day AFTER the report day,
@@ -50,11 +50,27 @@ PD-3 (rulings M1-M4, answers 1-2, 3 Dec 2026)
     Old rows          a PD-2 row (no 'material') renders without the line
     Query budget      14, the same for one site and seven
 
+PD-4 (rulings P1-P7, answers 1-5, 29 Dec 2026)
+    Pages             PAGES' order and split: Delhi (IPGCL Green, IPGCL Clean), Bhopal
+                      (MPUVNL, the boxes, the footer); "Page n of 2" on each; the boxes
+                      and the footer on page 2 only
+    Per tender        a person on both Delhi tenders has each tender's own work and status;
+                      IPGCL Clean's blocks count its own sites only
+    Empty tender      no site in execution: heading and "No sites in execution", nothing
+                      else, with its Draft total or with no such program at all
+    Headline          by program name (two tenders are Delhi)
+    Old rows          a payload without 'pages' draws as one image with its two tenders and
+                      no page label, whatever PAGES says; a stored layout wins over PAGES
+    Sending           two attachments and two WhatsApp messages in page order, same body; a
+                      page that fails to upload does not stop the other
+    Query budget      15 for the three tenders, the same for three sites and nine
+
 Run with:
     python manage.py test projects.tests_pms_daily --settings=solarpms.test_settings
 """
 import io
 import json
+import re
 import tempfile
 from datetime import date, datetime, time
 from pathlib import Path
@@ -63,7 +79,7 @@ from unittest import mock
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -74,8 +90,8 @@ from .models import (DC_CATEGORY_TO_MIRROR_CODE, DESIGN_IN_DESIGN, GOODS_RECEIPT
                      Project, ProjectPhase, SiteQaqcAssignment, SystemSettings, Task)
 from .notify_admin import add_named_recipient
 from . import pms_daily
-from .pms_daily import (DELAYED_SITES_SHOWN, PAGE_W, collect_pms_daily, day_bounds,
-                        MATERIAL_COMPONENTS, default_report_day, list_lines,
+from .pms_daily import (DELAYED_SITES_SHOWN, NO_SITES, PAGE_W, collect_pms_daily, day_bounds,
+                        MATERIAL_COMPONENTS, default_report_day, headline, list_lines,
                         render_pms_daily, sheet)
 from .site_breakdown import SiteBreakdown, site_breakdown
 from .site_dashboard import build_site_cards, card_overdue_q
@@ -103,6 +119,26 @@ def kit_payload():
     payload['main']['all_tenders'] = {'dc_created': 0, 'grn_confirmed': 0,
                                       'design_pm_approved': 0}
     return payload
+
+
+def draw_pages(payload):
+    """(PNGs, texts): render_pms_daily()'s images and, per image, every piece of text
+    painted on it, in order. Measuring paints nothing, so each text is there once."""
+    from PIL import ImageDraw
+    texts = []
+    page, text = pms_daily._render_page, ImageDraw.ImageDraw.text
+
+    def new_page(blocks, fonts):
+        texts.append([])
+        return page(blocks, fonts)
+
+    def record(draw, xy, words, *args, **kwargs):
+        texts[-1].append(words)
+        return text(draw, xy, words, *args, **kwargs)
+    with mock.patch.object(pms_daily, '_render_page', side_effect=new_page), \
+            mock.patch.object(ImageDraw.ImageDraw, 'text', autospec=True, side_effect=record):
+        pngs = render_pms_daily(payload)
+    return pngs, texts
 
 
 # ---------------------------------------------------------------------------
@@ -214,8 +250,13 @@ class ApprovedSheetTests(SimpleTestCase):
 
     def test_renders_one_png_1240_wide(self):
         from PIL import Image
-        png = render_pms_daily(kit_payload())
+        # A row stored before PD-4 (no 'pages'): one image, both tenders, no page label (P7).
+        (png,), (texts,) = draw_pages(kit_payload())
         self.assertTrue(png.startswith(PNG_SIGNATURE))
+        self.assertIn('Horizon Solar PMS · IST full day', texts)
+        self.assertEqual([t for t in texts if t in ('IPGCL Green', 'IPGCL Clean', 'MPUVNL')],
+                         ['IPGCL Green', 'MPUVNL'])
+        self.assertTrue(any(t.startswith('Team = people') for t in texts))
         image = Image.open(io.BytesIO(png))
         self.assertEqual(image.width, PAGE_W)
         self.assertGreater(image.height, 1754)    # 29 Nov is taller than one A4 page: one tall image
@@ -236,7 +277,7 @@ class ApprovedSheetTests(SimpleTestCase):
             drawn.append(text)
             return original(flow, text, *args, **kwargs)
         with mock.patch.object(pms_daily._Flow, 'run', autospec=True, side_effect=record):
-            png = render_pms_daily(payload)
+            png, = render_pms_daily(payload)
         self.assertTrue(png.startswith(PNG_SIGNATURE))
         self.assertFalse([t for t in drawn
                           if t.startswith(('Delayed', 'Deliveries', 'Material', 'Pending'))])
@@ -247,13 +288,17 @@ class ApprovedSheetTests(SimpleTestCase):
 # ---------------------------------------------------------------------------
 
 class DailyFixture(TestCase):
-    """Two tenders named as TENDERS, a few sites and every kind of person."""
+    """PAGES' tenders by name (IPGCL Clean with no site yet), a few sites on the other two
+    and every kind of person."""
 
     @classmethod
     def setUpTestData(cls):
         cls.delhi = Program.objects.create(name='IPGCL Green', program_type='OPEX',
                                            client_name='C', status='Active',
                                            short_tender_code='PDG')
+        cls.clean = Program.objects.create(name='IPGCL Clean', program_type='OPEX',
+                                           client_name='C', status='Active',
+                                           short_tender_code='PDC')
         cls.bhopal = Program.objects.create(name='MPUVNL', program_type='OPEX',
                                             client_name='C', status='Active',
                                             short_tender_code='PDB')
@@ -400,7 +445,7 @@ class BreakdownSourceTests(DailyFixture):
             self.fig = sheet(collect_pms_daily(DAY, []))
 
     def test_asked_at_the_end_of_the_report_day(self):
-        self.assertEqual(self.calls, [timezone.make_aware(datetime(2026, 11, 29, 23, 59, 59))] * 2)
+        self.assertEqual(self.calls, [timezone.make_aware(datetime(2026, 11, 29, 23, 59, 59))] * 3)
 
     def test_figures_and_the_not_active_crew_note(self):
         delhi = self.fig['tenders'][0]
@@ -437,9 +482,11 @@ class QueryBudgetTests(DailyFixture):
         self._dc(site, expected=date(2026, 11, 20))
         self._task(site, date(2026, 11, 20), assigned_to=self.se)
 
-    def test_the_same_for_one_site_and_seven(self):
+    def test_the_same_for_three_sites_and_nine(self):
         self._log(self.a, 'task_file_uploaded', self.se)
         self._pd2_rows(self.a)
+        # A site on IPGCL Clean, so its site_breakdown() runs too (none is asked nothing).
+        self._pd2_rows(self._site('PDCL', self.clean))
         one = self.count()
         for n in range(6):
             site = self._site(f'PDX{n}', self.delhi if n % 2 else self.bhopal)
@@ -452,11 +499,11 @@ class QueryBudgetTests(DailyFixture):
             self._pd2_rows(site)
         self.assertEqual(self.count(), one)
         # PD-1's 10, plus PD-2's delayed tasks, receipts and pending challans, plus
-        # PD-3's material received (M4: at most one more than PD-2's 13).
-        self.assertEqual(one, 14)
+        # PD-3's material received, plus PD-4's one site_breakdown() for the third tender.
+        self.assertEqual(one, 15)
         lists = collect_pms_daily(DAY, [self.gone.pk])['lists']['tenders']
-        self.assertEqual([len(lists[t]['receipts']) for t in ('IPGCL Green', 'MPUVNL')],
-                         [4, 3])
+        self.assertEqual([len(lists[t]['receipts']) for t in ('IPGCL Green', 'IPGCL Clean', 'MPUVNL')],
+                         [4, 1, 3])
 
 
 # ---------------------------------------------------------------------------
@@ -482,7 +529,7 @@ class DelayedTests(DailyFixture):
         self._task(self.draft, late)                                    # Draft: not in execution (D2)
         self.payload = collect_pms_daily(DAY, [])
         self.fig = sheet(self.payload)
-        self.delhi_t, self.bhopal_t = self.fig['tenders']
+        self.delhi_t, _, self.bhopal_t = self.fig['tenders']
 
     def test_equal_to_card_overdue_q_the_day_after(self):
         self.assertEqual(self.payload['lists']['as_of'], AS_OF.isoformat())
@@ -562,7 +609,7 @@ class DeliveriesDoneTests(DailyFixture):
         unmobilised = self._site('PDNOMOB', self.delhi)
         self._receipt(self._dc(unmobilised, DeliveryChallan.RECEIVED), [('BOS', None, 0)])
         self.payload = collect_pms_daily(DAY, [])
-        self.delhi_t, self.bhopal_t = sheet(self.payload)['tenders']
+        self.delhi_t, _, self.bhopal_t = sheet(self.payload)['tenders']
 
     def test_only_the_days_receipts_on_mobilised_sites(self):
         d = self.delhi_t['deliveries']
@@ -676,7 +723,7 @@ class MaterialReceivedTests(DailyFixture):
         self._line(self._dc(self.b, DeliveryChallan.RECEIVED), 'BOS', 10, on=date(2026, 11, 28))
         self._line(self._dc(self.b, DeliveryChallan.RECEIVED), 'Solar Modules', 4, on=None)
         self.payload = collect_pms_daily(DAY, [])
-        self.delhi_t, self.bhopal_t = sheet(self.payload)['tenders']
+        self.delhi_t, _, self.bhopal_t = sheet(self.payload)['tenders']
 
     def figures(self, t):
         return [(m['label'], m['received'], m['mobilised'], m['new']) for m in t['material']]
@@ -731,8 +778,8 @@ class MaterialReceivedTests(DailyFixture):
             drawn.append((text, fill))
             return original(flow, text, font, fill, background, **kwargs)
         with mock.patch.object(pms_daily._Flow, 'run', autospec=True, side_effect=record):
-            png = render_pms_daily(self.payload)
-        self.assertTrue(png.startswith(PNG_SIGNATURE))
+            pngs = render_pms_daily(self.payload)
+        self.assertEqual([p[:8] for p in pngs], [PNG_SIGNATURE] * 2)
         texts = [text for text, _ in drawn]
         self.assertIn('Material received', texts)
         self.assertIn(('(+1) ·', pms_daily.GREEN), drawn)
@@ -756,6 +803,127 @@ class MaterialReceivedTests(DailyFixture):
             render_pms_daily(self.payload)
         self.assertNotIn('Material received', drawn)
         self.assertIn('Deliveries done · 0', drawn)
+
+
+# ---------------------------------------------------------------------------
+# PD-4: IPGCL Clean, and two pages
+# ---------------------------------------------------------------------------
+
+PROGRAMS = ('IPGCL Green', 'IPGCL Clean', 'MPUVNL')
+
+
+class PagesTests(DailyFixture):
+
+    def setUp(self):
+        # IPGCL Clean: one site in execution, mobilised, with a delayed task, a receipt
+        # and a crew; the recorder worked on it and on IPGCL Green, the task holder `se`
+        # holds a task on both and worked on Green only.
+        self.c = self._mobilise(self._site('PDCL', self.clean))
+        self._task(self.c, date(2026, 11, 20), assigned_to=self.se)
+        self._receipt(self._dc(self.c, DeliveryChallan.RECEIVED), [('Structure', None, 0)])
+        ContractorAttendance.objects.create(
+            project=self.c, date=DAY, unlisted_contractor_name='Crew', trade='CIVIL',
+            headcount=4, time_in=time(9), recorded_by=self.se)
+        self._log(self.a, 'task_file_uploaded', self.se)
+        self._log(self.a, 'task_file_uploaded', self.recorder)
+        for _ in range(2):
+            self._log(self.c, 'checklist_item_answered', self.recorder)
+        self.payload = collect_pms_daily(DAY, [self.gone.pk])
+        self.fig = sheet(self.payload)
+
+    def test_the_constants_order_and_page_split(self):
+        self.assertEqual([(t['page'], t['place'], t['program']) for t in self.fig['tenders']],
+                         [(1, 'Delhi', 'IPGCL Green'), (1, 'Delhi', 'IPGCL Clean'),
+                          (2, 'Bhopal', 'MPUVNL')])
+        pngs, (one, two) = draw_pages(self.payload)
+        self.assertEqual([p[:8] for p in pngs], [PNG_SIGNATURE] * 2)
+        self.assertEqual([t for t in one if t in PROGRAMS + ('Delhi · ', 'Bhopal · ')],
+                         ['Delhi · ', 'IPGCL Green', 'Delhi · ', 'IPGCL Clean'])
+        self.assertEqual([t for t in two if t in PROGRAMS + ('Delhi · ', 'Bhopal · ')],
+                         ['Bhopal · ', 'MPUVNL'])
+
+    def test_each_page_is_1240_wide(self):
+        from PIL import Image
+        for png in render_pms_daily(self.payload):
+            self.assertEqual(Image.open(io.BytesIO(png)).width, PAGE_W)
+
+    def test_date_and_page_label_on_each_page(self):
+        _, pages = draw_pages(self.payload)
+        for number, texts in enumerate(pages, start=1):
+            self.assertIn('PMS Daily · Sun 29 Nov 2026', texts)
+            self.assertIn(f'Horizon Solar PMS · IST full day · Page {number} of 2', texts)
+
+    def test_the_boxes_and_the_footer_are_on_page_two_only(self):
+        _, (one, two) = draw_pages(self.payload)
+        for start in ('Procurement (SCM) · all tenders', 'Design · all tenders',
+                      'Team = people with tasks'):
+            self.assertFalse([t for t in one if t.startswith(start)], start)
+            self.assertEqual(len([t for t in two if t.startswith(start)]), 1, start)
+
+    def test_a_person_on_both_delhi_tenders_has_each_tenders_own_status(self):
+        rows = [{p['name']: (p['status'], p['actions'], p['what'], p['sites'])
+                 for p in t['people']} for t in self.fig['tenders'][:2]]
+        recorder, se = (p.user.get_full_name() for p in (self.recorder, self.se))
+        self.assertEqual(rows[0][recorder], ('Updated', 1, ['Task file 1'], ['PDA']))
+        self.assertEqual(rows[1][recorder], ('Updated', 2, ['Checklist 2'], ['PDCL']))
+        self.assertEqual(rows[0][se], ('Updated', 1, ['Task file 1'], ['PDA']))
+        self.assertEqual(rows[1][se],
+                         ('Updated other tender', None, ['1 on other tender'], []))
+
+    def test_every_block_is_from_the_tenders_own_sites(self):
+        green, clean, _ = self.fig['tenders']
+        self.assertEqual((clean['total'], clean['mobilised'], clean['mobilised_updated'],
+                          clean['crew']), (1, 1, 1, 4))
+        self.assertEqual(clean['delayed']['sites'], [{'site': 'PDCL', 'tasks': 1, 'days': 10}])
+        self.assertEqual([r['site'] for r in clean['deliveries']['rows']], ['PDCL'])
+        self.assertEqual([r['site'] for r in clean['attendance']['rows']], ['PDCL'])
+        self.assertEqual([m['received'] for m in clean['material']], [1, 0, 0, 0])
+        self.assertEqual((green['mobilised'], green['crew'], green['delayed']['total'],
+                          green['deliveries']['count']), (0, 0, 0, 0))
+
+    def test_the_headline_names_programs(self):
+        self.assertEqual(headline(self.fig),
+                         'IPGCL Green 0/0 mobilised sites updated · IPGCL Clean 1/1 mobilised '
+                         'sites updated · MPUVNL 0/0 mobilised sites updated')
+
+    def test_a_stored_layout_wins_over_the_constant(self):
+        stored = json.loads(json.dumps(self.payload))
+        with mock.patch.object(pms_daily, 'PAGES', (('Bhopal', ('MPUVNL',)),)):
+            self.assertEqual(sheet(stored), self.fig)
+
+    def test_a_row_stored_before_pd4_is_one_image_with_its_two_tenders(self):
+        old = json.loads(json.dumps(self.payload))
+        del old['pages']
+        for block in (old['main']['teams'], old['main']['attendance'], old['assign'],
+                      old['mob'], old['lists']['tenders']):
+            del block['IPGCL Clean']
+        pngs, texts = draw_pages(old)
+        self.assertEqual(len(pngs), 1)
+        self.assertEqual([t for t in texts[0] if t in PROGRAMS], ['IPGCL Green', 'MPUVNL'])
+        self.assertIn('Horizon Solar PMS · IST full day', texts[0])      # no page label
+        self.assertTrue([t for t in texts[0] if t.startswith('Team = people')])
+
+
+class EmptyTenderTests(DailyFixture):
+    """P6: a tender with no site in execution is one line under its heading."""
+
+    def clean_texts(self):
+        payload = collect_pms_daily(DAY, [])
+        _, (one, _) = draw_pages(payload)
+        return payload, one[one.index('IPGCL Clean') + 1:]
+
+    def test_draft_sites_only_keeps_the_total(self):
+        site = self._site('PDDR', self.clean, status='Draft')
+        self._log(site, 'task_file_uploaded', self.se)      # work on a Draft is not drawn
+        payload, texts = self.clean_texts()
+        self.assertEqual(texts, ['Total 1 · Mobilised 0 · Active (civil started) 0', NO_SITES])
+        self.assertIn('IPGCL Clean no sites in execution', headline(sheet(payload)))
+
+    def test_a_misnamed_program_shows_a_zero_total(self):
+        Program.objects.filter(pk=self.clean.pk).update(name='IPGCL Cleen')
+        self._site('PDMIS', self.clean)
+        _, texts = self.clean_texts()
+        self.assertEqual(texts, ['Total 0 · Mobilised 0 · Active (civil started) 0', NO_SITES])
 
 
 # ---------------------------------------------------------------------------
@@ -792,7 +960,7 @@ class CommandTests(DailyFixture):
         self.call()
         self.assertEqual(list(PmsDailyReport.objects.values_list('report_date', flat=True)), [DAY])
 
-    def test_dry_run_writes_the_png_and_nothing_else(self):
+    def test_dry_run_writes_the_two_pngs_and_nothing_else(self):
         self.name_admin()
         with mock.patch('projects.management.commands.send_pms_daily.upload_snapshot_image') as up, \
                 mock.patch('projects.management.commands.send_pms_daily.notify_now') as send:
@@ -801,9 +969,16 @@ class CommandTests(DailyFixture):
         send.assert_not_called()
         self.assertFalse(PmsDailyReport.objects.exists())
         self.assertFalse(NotificationLog.objects.exists())
-        png = Path(self.dir) / 'pms-daily-2026-11-29.png'
-        self.assertTrue(png.read_bytes().startswith(PNG_SIGNATURE))
-        self.assertIn(str(png.resolve()), out)
+        self.assertEqual(sorted(p.name for p in Path(self.dir).iterdir()),
+                         ['pms-daily-2026-11-29-1.png', 'pms-daily-2026-11-29-2.png'])
+        for page in (1, 2):
+            png = Path(self.dir) / f'pms-daily-2026-11-29-{page}.png'
+            self.assertTrue(png.read_bytes().startswith(PNG_SIGNATURE))
+            self.assertIn(str(png.resolve()), out)
+        self.assertLess(out.index('--- Page 1 of 2 ---'), out.index('--- Page 2 of 2 ---'))
+        self.assertIn(f'Delhi · IPGCL Clean: Total 0 · Mobilised 0 · Active (civil started) 0\n'
+                      f'  {NO_SITES}\n', out)
+        self.assertIn('2 message(s) per recipient', out)
         self.assertIn("'Daily site status as of Sun 29 Nov 2026 (full day). Figures are from "
                       "Horizon PMS.\\n- Thanks'", out)
         self.assertIn('Dry run: nothing uploaded, no row written, nothing sent.', out)
@@ -830,13 +1005,65 @@ class CommandTests(DailyFixture):
         people = PmsDailyReport.objects.get().payload['main']['teams']['IPGCL Green']['people']
         self.assertIn(self.recorder.user.get_full_name(), [p['name'] for p in people])
 
-    def test_a_sent_email_carries_the_png(self):
+    def test_a_sent_email_carries_both_pngs_in_page_order(self):
         self.name_admin()
         self.switch_on()
         with mock.patch('projects.notifications._zeptomail_post', return_value=(True, '')) as post:
             out = self.call('--date', '2026-11-29')
         self.assertIn('Sent 1 email(s).', out)
-        self.assertIn('pms-daily-2026-11-29.png', json.dumps(post.call_args, default=str))
+        sent = json.dumps(post.call_args, default=str)
+        self.assertEqual(re.findall(r'pms-daily-2026-11-29-\d\.png', sent),
+                         ['pms-daily-2026-11-29-1.png', 'pms-daily-2026-11-29-2.png'])
+
+    def whatsapp_run(self, failed_page=None):
+        """A run with WhatsApp on and storage and Interakt faked: (output or the error's
+        text, the payloads posted to Interakt, the uploaded (path, content) pairs)."""
+        self.name_admin()
+        type(self.admin).objects.filter(pk=self.admin.pk).update(phone_number='9876500001')
+        NotificationEventSetting.objects.create(event_code=EVENT, channel='whatsapp',
+                                                is_active=True, changed_by=self.admin,
+                                                reason='switched on for the test')
+        SystemSettings.objects.filter(pk=1).update(whatsapp_enabled=True)
+        uploads, posts = [], []
+
+        def upload(path, content):
+            uploads.append((path, content))
+            if path.endswith(f'-{failed_page}.png'):
+                return {'path': path, 'url': None, 'error': 'HTTP 500'}
+            return {'path': path, 'url': f'https://files.example/{path}', 'error': ''}
+
+        def post(url, headers=None, json=None, timeout=None):
+            posts.append(json)
+            return mock.Mock(status_code=200, ok=True, text='{"result": true}',
+                             json=lambda: {'result': True, 'id': 'm1'})
+        with override_settings(INTERAKT_API_KEY='test-key'), \
+                mock.patch('projects.management.commands.send_pms_daily.upload_snapshot_image',
+                           side_effect=upload), \
+                mock.patch('projects.notifications.requests.post', side_effect=post):
+            try:
+                out = self.call('--date', '2026-11-29')
+            except CommandError as exc:
+                out = str(exc)
+        return out, posts, uploads
+
+    def test_whatsapp_sends_one_message_per_page_in_order_with_the_same_text(self):
+        out, posts, uploads = self.whatsapp_run()
+        self.assertIn('Sent 2 WhatsApp message(s).', out)
+        stem = 'pms-daily/2026-11-29/pms-daily-2026-11-29-20261130-090000'
+        self.assertEqual([path for path, _ in uploads], [f'{stem}-1.png', f'{stem}-2.png'])
+        self.assertNotEqual(uploads[0][1], uploads[1][1])
+        self.assertEqual([p['template']['headerValues'] for p in posts],
+                         [[f'https://files.example/{stem}-1.png'],
+                          [f'https://files.example/{stem}-2.png']])
+        self.assertEqual([p['template']['bodyValues'] for p in posts],
+                         [['Sun 29 Nov 2026 (full day)']] * 2)
+
+    def test_a_page_that_fails_to_upload_does_not_stop_the_other(self):
+        out, posts, _ = self.whatsapp_run(failed_page=1)
+        self.assertIn('1 of 3 send(s) failed', out)      # the third row: email, paused
+        self.assertIn('image not uploaded: HTTP 500', out)
+        self.assertEqual(len(posts), 1)
+        self.assertTrue(posts[0]['template']['headerValues'][0].endswith('-2.png'))
 
     def test_a_failed_send_exits_non_zero(self):
         self.name_admin()

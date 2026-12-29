@@ -1,28 +1,30 @@
 """
-Management command: the PMS Daily one-pager for yesterday, emailed as a PNG and sent as a
-WhatsApp image (PD-1).
+Management command: the PMS Daily for yesterday, one PNG per page (PD-4: Delhi, then
+Bhopal), emailed together and sent as one WhatsApp image each (PD-1).
 
     python manage.py send_pms_daily                          # the 9 AM run, for yesterday
     python manage.py send_pms_daily --date 2026-11-29        # a re-run for one day
-    python manage.py send_pms_daily --dry-run [--out-dir DIR]  # the PNG and figures only
+    python manage.py send_pms_daily --dry-run [--out-dir DIR]  # the PNGs and figures only
     python manage.py send_pms_daily --to USERNAME            # one person, not the list
 
 DEFAULT RUN. The report day is yesterday in IST (R4) unless --date names one. Collect the
 figures (pms_daily.collect_pms_daily, the people on SystemSettings.report_excluded_people
 left out), save them as that day's PmsDailyReport row (R8: a re-run for the same day
-OVERWRITES the row, and the output says so), draw the one PNG, and send the event
-pms_daily_report through notify_now() with the PNG attached. Recipients are the event's
-Admin-named list; the code names nobody.
+OVERWRITES the row, and the output says so), draw the PNGs, and send the event
+pms_daily_report through notify_now() with every page attached, in page order (PD-4 P5).
+Recipients are the event's Admin-named list; the code names nobody.
 
-WHATSAPP. The approved template daily_snapshot_pm (answer 6): the header is the PNG,
-uploaded to the PRIVATE design bucket at
-pms-daily/<report date>/pms-daily-<report date>-<run YYYYMMDD-HHMMSS>.png (a new object
-every run, never overwritten) and signed for 7 days, exactly as SNAP-2 does it (the same
-upload_snapshot_image()); the body's one variable is "Sun 29 Nov 2026 (full day)".
+WHATSAPP. The approved template daily_snapshot_pm (answer 6), one message per page in page
+order with the same body (PD-4 P5, SNAP-2's multi-image path): the header is the page's
+PNG, uploaded to the PRIVATE design bucket at
+pms-daily/<report date>/pms-daily-<report date>-<run YYYYMMDD-HHMMSS>-<page>.png (a new
+object every run, never overwritten) and signed for 7 days, exactly as SNAP-2 does it (the
+same upload_snapshot_image()); the body's one variable is "Sun 29 Nov 2026 (full day)". A
+page that fails to upload is a 'failed' row and a non-zero exit; the others still go.
 Nothing is uploaded while the event's WhatsApp is paused or the master switch is off.
 
---dry-run   collect and draw only: the PNG is written (to --out-dir, else the system's
-            temp folder) and its path printed with the figures and, per named recipient,
+--dry-run   collect and draw only: the PNGs are written (to --out-dir, else the system's
+            temp folder) and their paths printed with the figures and, per named recipient,
             the WhatsApp that would go. No row written, nothing uploaded, nothing sent.
 --to USER   send only to that active user, skipping the named list. The switches and the
             event's pause still apply inside the chokepoint; the row is still saved.
@@ -47,19 +49,25 @@ from projects.models import NotificationLog, PmsDailyReport, SystemSettings, Use
 from projects.notifications import NO_VALID_WHATSAPP_NUMBER, valid_whatsapp_number
 from projects.notify import channel_is_active, merge_named_recipients, notify_now
 from projects.notify_registry import WHATSAPP, get_event
-from projects.pms_daily import (collect_pms_daily, day_label, default_report_day, headline,
-                                list_lines, render_pms_daily, sheet)
+from projects.pms_daily import (NO_SITES, collect_pms_daily, day_label, default_report_day,
+                                headline, list_lines, render_pms_daily, sheet)
 from projects.whatsapp_params import sanitise_params
 
 EVENT = 'pms_daily_report'
 COMMAND_NAME = 'send_pms_daily'
 
 
-def report_object_path(report_date, moment):
-    """The bucket path of one run's PNG: the report day in the folder and the name, the
-    run's IST time in the name, so a re-run never collides with an image already sent."""
+def report_object_path(report_date, moment, page):
+    """The bucket path of one page of one run: the report day in the folder and the name,
+    the run's IST time in the name, so a re-run never collides with an image already
+    sent, and the page number, so the pages of one run never collide with each other."""
     return (f'pms-daily/{report_date}/pms-daily-{report_date}-'
-            f'{timezone.localtime(moment):%Y%m%d-%H%M%S}.png')
+            f'{timezone.localtime(moment):%Y%m%d-%H%M%S}-{page}.png')
+
+
+def page_file_name(report_date, page):
+    """A page's PNG as the email attaches it and the dry run writes it."""
+    return f'pms-daily-{report_date}-{page}.png'
 
 
 def report_values(figures):
@@ -77,8 +85,8 @@ class Command(BaseCommand):
         parser.add_argument('--date', dest='report_date',
                             help='Report on this IST day (YYYY-MM-DD) instead of yesterday.')
         parser.add_argument('--dry-run', action='store_true',
-                            help='Collect and draw only; write the PNG. No row, no upload, no send.')
-        parser.add_argument('--out-dir', help='Folder for the dry run\'s PNG (default: temp).')
+                            help='Collect and draw only; write the PNGs. No row, no upload, no send.')
+        parser.add_argument('--out-dir', help='Folder for the dry run\'s PNGs (default: temp).')
         parser.add_argument('--to', dest='to_username',
                             help='Send only to this user, not the named list.')
 
@@ -121,22 +129,24 @@ class Command(BaseCommand):
         excluded = list(SystemSettings.get().report_excluded_people.values_list('pk', flat=True))
         payload = collect_pms_daily(day, excluded)
         figures = sheet(payload)
-        image = render_pms_daily(payload)
+        images = render_pms_daily(payload)
         self.stdout.write(f'PMS Daily for {figures["date_label"]} (collected '
                           f'{timezone.localtime(now):%d %b %Y %H:%M} IST); '
-                          f'{len(excluded)} person(s) excluded; image {len(image):,} bytes.')
+                          f'{len(excluded)} person(s) excluded; {len(images)} image(s), '
+                          f'{sum(len(content) for content in images):,} bytes.')
         if dry_run:
             folder = Path(out_dir or tempfile.gettempdir())
             folder.mkdir(parents=True, exist_ok=True)
-            path = (folder / f'pms-daily-{figures["date"]}.png').resolve()
-            path.write_bytes(image)
-            self.stdout.write(f'Wrote {path}')
+            for page, content in enumerate(images, start=1):
+                path = (folder / page_file_name(figures['date'], page)).resolve()
+                path.write_bytes(content)
+                self.stdout.write(f'Wrote {path}')
             self._print_figures(figures)
             self._print_whatsapp(figures, now)
             self.stdout.write('Dry run: nothing uploaded, no row written, nothing sent.')
             return
         self._save(payload, now)
-        self._send(figures, image, recipient, now)
+        self._send(figures, images, recipient, now)
 
     def _recipient(self, username):
         profile = (UserProfile.objects.select_related('user')
@@ -162,28 +172,40 @@ class Command(BaseCommand):
         self.stdout.write(f'{"Saved" if created else "Overwrote"} the PMS Daily row for '
                           f'{row.report_date} (#{row.pk}).')
 
-    def _send(self, figures, image, recipient, now):
-        attachments = [{'name': f'pms-daily-{figures["date"]}.png', 'mime_type': 'image/png',
-                        'content': image}]
+    def _send(self, figures, images, recipient, now):
+        attachments = [{'name': page_file_name(figures['date'], page),
+                        'mime_type': 'image/png', 'content': content}
+                       for page, content in enumerate(images, start=1)]
         # The rows this send writes are the ones after this pk; read back below for the
         # outcome, because notify_now() never raises once the event code is known.
         before = NotificationLog.objects.order_by('-pk').values_list('pk', flat=True).first() or 0
         extra = {'named_recipients': False} if recipient else {}
-        # Upload only when the WhatsApp can go out; otherwise pass no image and the leg
+        # Upload only when the WhatsApp can go out; otherwise pass no images and the leg
         # writes its 'skipped' rows (paused, or master switch off) — SNAP-2's rule.
         if whatsapp_will_send(get_event(EVENT)):
-            uploaded = upload_snapshot_image(report_object_path(figures['date'], now), image)
-            if uploaded['error']:
-                self.stdout.write(f'Upload failed for {uploaded["path"]}: {uploaded["error"]}')
-            else:
-                self.stdout.write(f'Uploaded {uploaded["path"]} (link valid 7 days).')
-            extra['whatsapp_images'] = [uploaded]
+            extra['whatsapp_images'] = self._upload(figures, images, now)
         # notify_now(), not notify(): the event is command_only (notify() refuses it) and
         # sends on this thread, so the rows read below are the outcome.
         notify_now(EVENT, recipients=[recipient] if recipient else [],
                    values=report_values(figures), link=reverse('reports_home'),
                    log_label=EVENT, attachments=attachments, **extra)
         self._report(before)
+
+    def _upload(self, figures, images, now):
+        """Each page to the private bucket with a signed link, in page order, which is the
+        order notify sends them in. A failed upload stays in the list with its reason, so
+        every recipient gets a 'failed' row for that page and the run exits non-zero; the
+        email and the other pages are not held back (SNAP-2's rule)."""
+        uploaded = []
+        for page, content in enumerate(images, start=1):
+            image = upload_snapshot_image(report_object_path(figures['date'], now, page),
+                                          content)
+            uploaded.append(image)
+            if image['error']:
+                self.stdout.write(f'Upload failed for {image["path"]}: {image["error"]}')
+            else:
+                self.stdout.write(f'Uploaded {image["path"]} (link valid 7 days).')
+        return uploaded
 
     def _report(self, before):
         # The rows this run wrote on the two external channels, in the order written.
@@ -216,8 +238,8 @@ class Command(BaseCommand):
                 self.stdout.write(f'{title} skipped: {"; ".join(reasons)}.')
 
     def _print_whatsapp(self, figures, now):
-        """Per named recipient, the WhatsApp a real run would send. Reads the list and
-        the switches only; uploads nothing, signs nothing."""
+        """Per named recipient, the WhatsApps a real run would send, one per page. Reads
+        the list and the switches only; uploads nothing, signs nothing."""
         event = get_event(EVENT)
         spec = event.whatsapp
         # The body exactly as a real send would clean it; the header slot is left empty
@@ -227,7 +249,8 @@ class Command(BaseCommand):
         self.stdout.write('')
         self.stdout.write(f'WhatsApp: channel {"active" if channel_is_active(event, WHATSAPP) else "paused"}, '
                           f'master switch {"ON" if SystemSettings.get().whatsapp_enabled else "OFF"}; '
-                          f'template {spec.template} ({spec.language}); email channel '
+                          f'template {spec.template} ({spec.language}), '
+                          f'{figures["pages"]} message(s) per recipient; email channel '
                           f'{"active" if channel_is_active(event, "email") else "paused"}')
         self.stdout.write(f'  text: {spec.body_text.replace("{{1}}", body[0])!r}')
         people, inactive = merge_named_recipients(event, [])
@@ -240,15 +263,25 @@ class Command(BaseCommand):
             if valid_whatsapp_number(profile.phone_number) is None:
                 self.stdout.write(f'  {name}: {NO_VALID_WHATSAPP_NUMBER} (would fail)')
                 continue
-            self.stdout.write(f'  {name}: header: signed URL for '
-                              f'{report_object_path(figures["date"], now)}')
+            for page in range(1, figures['pages'] + 1):
+                self.stdout.write(f'  {name}: header: signed URL for '
+                                  f'{report_object_path(figures["date"], now, page)}')
 
     def _print_figures(self, figures):
-        """What the image prints, as text, per tender then the two boxes."""
+        """What the images print, as text, per page and tender, then the two boxes (on
+        the last page, as drawn)."""
+        page = None
         for t in figures['tenders']:
+            if t['page'] != page:
+                page = t['page']
+                self.stdout.write('')
+                self.stdout.write(f'--- Page {page} of {figures["pages"]} ---')
             self.stdout.write('')
             self.stdout.write(f'{t["place"]} · {t["program"]}: Total {t["total"]} · Mobilised '
                               f'{t["mobilised"]} · Active (civil started) {t["active"]}')
+            if not t['in_execution']:
+                self.stdout.write(f'  {NO_SITES}')     # PD-4 P6: nothing else is drawn
+                continue
             note = (f' + crew at {", ".join(t["crew_not_active"])} (not active)'
                     if t['crew_not_active'] else '')
             self.stdout.write(
