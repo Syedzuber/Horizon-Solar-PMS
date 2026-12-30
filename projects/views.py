@@ -189,6 +189,8 @@ from .site_pm import (
 )
 # FIN-M-B5-1: the one writer of Project.bd, behind the overview's BD modal.
 from .site_bd import SiteBdChangeRefused, bd_scope_projects, set_site_bd, site_in_bd_scope
+# OCF-B2a (M15): the amounts save, shared with the Order Confirmation's Confirm.
+from .milestone_amounts import finish_amounts, write_amounts
 # FIN-M-B5-4a: the one rupee formatter. Imported under the names this module always
 # used, so views_finance_work, views_receipts, milestone_amount_import and the tests that
 # import them from here keep working unchanged.
@@ -15623,7 +15625,6 @@ def set_milestone_amounts(request, project_id):
         return JsonResponse({'success': False, 'error': 'No amounts provided.'})
 
     try:
-        saved_rows = {}   # FIN-M-B5-5a: the saved rows, for the recompute below
         with transaction.atomic():
             # Race (OCF-0b, Y4): this save, the "Create M1 / M2 / M3" button and activation
             # all create milestones. Each locks the project row, so they wait for one
@@ -15671,35 +15672,11 @@ def set_milestone_amounts(request, project_id):
                         ),
                     })
 
-            for name, amount in amounts.items():
-                saved_rows[name], _created = PaymentMilestone.objects.update_or_create(
-                    project=project, milestone_name=name,
-                    defaults={'amount': amount},
-                )
-        # FIN-M-L (R15): old → new for each milestone whose amount really changed (equal
-        # by value: 150000 == 150000.00); a missing row reads "blank". Identical amounts
-        # write no line (ruling). The prefix is kept: tests_activity_money pins it and
-        # migration 0121 stamped old rows by it.
-        changed = [(n, a) for n, a in amounts.items() if previous.get(n) != a]
-        if changed:
-            log_activity(
-                project, request.user.profile,
-                'Set milestone amounts: ' + ', '.join(
-                    f'{n} {_milestone_rupees(previous.get(n))} → {_milestone_rupees(a)}'
-                    for n, a in changed),
-                entity_type='Milestone',
-                # AF-1: a money line. Its code is in activity_codes.MONEY_ACTIVITY_CODES, so
-                # project pages hide it from viewers outside the project's money audience;
-                # migration 0121 stamped the rows written before it had one.
-                action_code='milestone_amounts_set',
-            )
-        # FIN-M-B5-5a (H5, FR24): once the agreed amount is set the status is recomputed
-        # from confirmed receipts. After the amount line so the feed reads in order; each
-        # recompute locks its row in its own atomic block and re-reads the amount there.
-        # A no-op while CLIENT_RECEIPTS_LIVE is off (FR38).
-        for name, _amount in changed:
-            recompute_milestone_from_receipts(saved_rows[name], request.user.profile,
-                                              'agreed amount set')
+            saved_rows = write_amounts(project, amounts)
+        # Outside the transaction, as before: the activity line, then each changed
+        # milestone's status from its confirmed receipts. A failure there reaches the
+        # handler below with the amounts already saved.
+        finish_amounts(project, request.user.profile, previous, amounts, saved_rows)
     except Http404:
         # The site was deleted, or the PM replaced, before the lock was taken: the same 404
         # as the first check gives, not the "tell Admin" answer below.

@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Check and confirm — {{ project.project_id }}{% endblock %}
+
+{% block extra_head %}
+<style>
+  .oc-page { max-width: 640px; }
+  .oc-page .form-control { font-size: 1rem; }
+  .oc-page .form-check-input { width: 1.5rem; height: 1.5rem; margin-top: 0; flex-shrink: 0; }
+  .oc-page td, .oc-page th { white-space: nowrap; }
+  .oc-page td.oc-note { white-space: normal; }
+  @media (max-width: 575.98px) { .oc-page { padding-left: 4px; padding-right: 4px; } }
+</style>
+{% endblock %}
+
+{% block content %}
+{% comment %}OCF-B2a (M11): PMS now -> after confirming, for the site's own BD. Drawn from the
+   saved draft. The form below sends a fingerprint, ticks and a reason, and no figure.{% endcomment %}
+<div class="oc-page mx-auto">
+  <div class="mb-3">
+    <a href="{% url 'order_confirmation_form' project.project_id %}" class="text-decoration-none text-muted">&larr; Back to the form</a>
+  </div>
+  <h1 class="h4 mb-0">Check and confirm</h1>
+  <div class="small text-muted text-break mb-3">{{ project.project_id }} · {{ project.customer_name }}</div>
+
+  {% if refused %}<div class="alert alert-danger" role="alert" data-not-confirmed>Not confirmed. Something below still needs your answer.</div>{% endif %}
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-body">
+      <table class="table table-sm mb-2" data-check-table>
+        <thead><tr><th></th><th class="text-end">PMS now</th><th class="text-end">After</th></tr></thead>
+        <tbody>
+          {% for label, now, after, note in rows %}
+            <tr{% if note %} class="border-white"{% endif %}>
+              <th class="fw-normal">{% if forloop.first %}Price{% else %}{{ label }}{% endif %}</th>
+              <td class="text-end">{{ now }}</td>
+              <td class="text-end{% if now != after %} fw-semibold{% endif %}">{{ after }}</td>
+            </tr>
+            {% if note %}<tr><td colspan="3" class="oc-note small text-muted pt-0">{{ note }}</td></tr>{% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+      <div class="small text-muted">The price is with GST. Payment terms: {{ terms }}.</div>
+      {% if differs %}<div class="small mt-1" data-differs>The amounts differ from the payment terms.</div>{% endif %}
+      {% if rate_unchecked %}<div class="small mt-1" data-rate-unchecked>The price per kW was not checked, because no size is filled in.</div>{% endif %}
+    </div>
+  </div>
+
+  {% if done %}
+    <div class="alert alert-success" data-done>Already confirmed. PMS holds these figures.</div>
+  {% else %}
+    <form method="post" autocomplete="off" id="oc-confirm" action="{% url 'order_confirmation_form' project.project_id %}">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="confirm">
+      <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+      {% for need in needs %}
+        <div class="card card-body mb-3" data-need="{{ need.name }}">
+          <label class="d-flex gap-2 align-items-start" for="i-{{ need.name }}">
+            <input class="form-check-input" type="checkbox" name="{{ need.name }}" id="i-{{ need.name }}" value="1"{% if need.ticked %} checked{% endif %}{% if need.error %} aria-describedby="e-{{ need.name }}"{% endif %}>
+            <span>{{ need.text }}</span>
+          </label>
+          {% if need.error %}<div class="text-danger small mt-1" id="e-{{ need.name }}" data-error>{{ need.error }}</div>{% endif %}
+          {% if need.reason %}
+            <label class="form-label mb-1 mt-2" for="i-reason">Reason</label>
+            <textarea name="reason" id="i-reason" rows="2" maxlength="{{ reason_limit }}" class="form-control{% if reason_error %} is-invalid{% endif %}"{% if reason_error %} aria-describedby="e-reason"{% endif %}>
+{{ reason }}</textarea>
+            {% if reason_error %}<div class="text-danger small mt-1" id="e-reason" data-error>{{ reason_error }}</div>{% endif %}
+          {% endif %}
+        </div>
+      {% endfor %}
+      <button type="submit" class="btn btn-brand btn-lg w-100" id="oc-confirm-btn">Confirm price and amounts</button>
+    </form>
+  {% endif %}
+</div>
+<script>
+(function () {
+  /* One press only. The server refuses a second one anyway. */
+  var form = document.getElementById('oc-confirm'), button = document.getElementById('oc-confirm-btn');
+  if (!form) { return; }
+  form.addEventListener('submit', function () { button.disabled = true; button.textContent = 'Confirming…'; });
+  window.addEventListener('pageshow', function (event) {
+    if (event.persisted) { button.disabled = false; button.textContent = 'Confirm price and amounts'; }
+  });
+})();
+</script>
+{% endblock %}

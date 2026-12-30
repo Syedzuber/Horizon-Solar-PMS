@@ -69,6 +69,13 @@
       <div class="oc-jump">{% for f in wrong %}<a href="#f-{{ f.name }}">{{ f.label }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</div>
     </div>
     {% endwith %}
+  {% elif refused == 'money' %}
+    {# "Check and confirm": the draft is saved, but the figures are not ready (OCF-B2a). #}
+    <div class="alert alert-danger" role="alert" data-not-ready>
+      <div class="fw-semibold">Draft saved, but not ready to confirm.</div>
+      {% with wrong=money.wrong_fields %}{% if wrong %}<div class="oc-jump">{% for f in wrong %}<a href="#f-{{ f.name }}">{{ f.label }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</div>{% endif %}{% endwith %}
+      {% if money.plan.problem %}<div>{{ money.plan.problem }}</div>{% endif %}
+    </div>
   {% endif %}
 
   {% if missing %}
@@ -93,9 +100,14 @@
             {% for r in rows %}{% include "projects/order_confirmation/_field.html" %}{% endfor %}
           </div>
         </section>
+        {% if money and title == 'Payment details' %}{% include "projects/order_confirmation/_money.html" %}{% endif %}
       {% endfor %}
       <div class="oc-save">
-        <button type="submit" class="btn btn-brand btn-lg w-100" id="oc-save-btn">Save draft</button>
+        {# Save draft comes first: Enter in a box presses the first button. #}
+        <div class="d-flex gap-2">
+          <button type="submit" class="btn btn-brand btn-lg flex-fill px-2" id="oc-save-btn">Save draft</button>
+          {% if money %}<button type="submit" name="action" value="check" class="btn btn-outline-success btn-lg flex-fill px-2" id="oc-check-btn">Check and confirm</button>{% endif %}
+        </div>
       </div>
     </form>
   {% elif version %}
@@ -114,6 +126,7 @@
           </dl>
         </div>
       </section>
+      {% if money and title == 'Payment details' %}{% include "projects/order_confirmation/_money.html" %}{% endif %}
     {% endfor %}
   {% elif not no_bd %}
     <div class="card card-body" data-not-started>The site's BD has not started this form yet.</div>
@@ -126,6 +139,7 @@
   var page = document.getElementById('oc-page');
   var form = document.getElementById('oc-form');
   var button = document.getElementById('oc-save-btn');
+  var checkButton = document.getElementById('oc-check-btn');
 
   /* A field that depends on another answer (EMI status, the Financing papers, ...). Hidden
      ones are still posted: the server clears them and says so. */
@@ -138,6 +152,18 @@
   }
   form.addEventListener('change', showDependents);
   showDependents();
+
+  /* The amounts are worked out by the server when the form is saved. Once a figure they
+     depend on is touched, the ones on the page are no longer true, so say so. */
+  var money = document.getElementById('oc-money');
+  function amountsAreOld() {
+    money.querySelectorAll('[data-worked]').forEach(function (el) { el.textContent = 'Save to work out'; });
+    money.querySelectorAll('[data-problem], [data-differs]').forEach(function (el) { el.hidden = true; });
+  }
+  if (money) {
+    money.addEventListener('input', amountsAreOld);
+    money.addEventListener('change', amountsAreOld);
+  }
 
   /* Tap a chosen answer again to clear it: a radio cannot be unticked, and a wrong tap must
      not leave "No" where nobody answered. The load unit always has one. */
@@ -179,11 +205,16 @@
   });
   form.addEventListener('submit', function () {
     leaving = true;
-    button.disabled = true;
-    button.textContent = 'Saving…';
+    /* After this event: a button disabled now would not be sent, and the server would not
+       know which of the two was pressed. */
+    setTimeout(function () {
+      button.disabled = true;
+      button.textContent = 'Saving…';
+      if (checkButton) { checkButton.disabled = true; }
+    }, 0);
   });
   window.addEventListener('pageshow', function (event) {
-    if (event.persisted) { leaving = false; button.disabled = false; button.textContent = 'Save draft'; }
+    if (event.persisted) { leaving = false; button.disabled = false; button.textContent = 'Save draft'; if (checkButton) { checkButton.disabled = false; } }
   });
 
   /* A5: is the phone keyboard open? Some browsers shrink the page for it, others only the

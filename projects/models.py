@@ -12942,11 +12942,28 @@ class OrderConfirmationVersion(models.Model):
     kyc_gst_certificate = models.BooleanField(null=True, blank=True)
     kyc_itr = models.BooleanField(null=True, blank=True)
 
-    # -- For later sessions: written by nothing and shown nowhere in OCF-B1. --
-    project_cost = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)  # Project.contract_value's precision
+    # -- Price and payment terms (OCF-B2a). What the BD typed; PaymentMilestone.amount and
+    # Project.contract_value stay the true figures, and only Confirm writes those (M4, M12). --
+    project_cost = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)  # GST included (M1); Project.contract_value's precision
     payment_term_1_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     payment_term_2_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     payment_term_3_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    # Blank = worked out from the price and terms, or already agreed on the milestone.
+    m1_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    m2_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    m3_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)  # typed only when M3 is locked with no agreed amount; otherwise M3 is the balance
+    money_save = models.PositiveIntegerField(default=0)  # save_count of the last save that changed one of the seven above
+
+    # -- The last Confirm (M12): who, when, which save, and the figures it wrote. The figures
+    # are kept so that a later change made elsewhere in PMS can be told from a later draft. --
+    confirmed_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT, related_name='+', null=True, blank=True)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    confirmed_save = models.PositiveIntegerField(null=True, blank=True)  # the save_count that was confirmed; money_save above it = changed since
+    confirmed_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    confirmed_m1_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    confirmed_m2_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    confirmed_m3_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    price_change_reason = models.CharField(max_length=300, blank=True, default='')  # why the last Confirm replaced another contract value (M8); never in the activity feed
 
     class Meta:
         ordering = ['order_confirmation', 'number']
@@ -12973,6 +12990,42 @@ class OrderConfirmationVersion(models.Model):
                 condition=(models.Q(inverter_rating_kw__isnull=True)
                            | models.Q(inverter_rating_kw__gt=0)),
                 name='ocf_inverter_rating_positive'),
+            models.CheckConstraint(
+                condition=models.Q(project_cost__isnull=True) | models.Q(project_cost__gt=0),
+                name='ocf_price_positive'),
+            # No milestone may be 0, so neither may a typed amount or a term. Blank is allowed.
+            models.CheckConstraint(
+                condition=((models.Q(m1_amount__isnull=True) | models.Q(m1_amount__gt=0))
+                           & (models.Q(m2_amount__isnull=True) | models.Q(m2_amount__gt=0))
+                           & (models.Q(m3_amount__isnull=True) | models.Q(m3_amount__gt=0))),
+                name='ocf_amounts_positive'),
+            models.CheckConstraint(
+                condition=((models.Q(payment_term_1_pct__isnull=True) | models.Q(payment_term_1_pct__gt=0))
+                           & (models.Q(payment_term_2_pct__isnull=True) | models.Q(payment_term_2_pct__gt=0))
+                           & (models.Q(payment_term_3_pct__isnull=True) | models.Q(payment_term_3_pct__gt=0))),
+                name='ocf_terms_positive'),
+            # A draft may leave a term blank; three filled ones add up to exactly 100 (M5).
+            models.CheckConstraint(
+                condition=(models.Q(payment_term_1_pct__isnull=True)
+                           | models.Q(payment_term_2_pct__isnull=True)
+                           | models.Q(payment_term_3_pct__isnull=True)
+                           | models.Q(payment_term_3_pct=(100 - models.F('payment_term_1_pct')
+                                                          - models.F('payment_term_2_pct')))),
+                name='ocf_terms_add_up'),
+            models.CheckConstraint(
+                # isnull=False beside gt=0: a check passes when its answer is unknown, so
+                # gt=0 alone would let a blank through.
+                condition=(models.Q(confirmed_by__isnull=True, confirmed_at__isnull=True,
+                                    confirmed_save__isnull=True, confirmed_price__isnull=True,
+                                    confirmed_m1_amount__isnull=True,
+                                    confirmed_m2_amount__isnull=True,
+                                    confirmed_m3_amount__isnull=True)
+                           | models.Q(confirmed_by__isnull=False, confirmed_at__isnull=False,
+                                      confirmed_save__isnull=False, confirmed_price__isnull=False,
+                                      confirmed_m1_amount__isnull=False, confirmed_m1_amount__gt=0,
+                                      confirmed_m2_amount__isnull=False, confirmed_m2_amount__gt=0,
+                                      confirmed_m3_amount__isnull=False, confirmed_m3_amount__gt=0)),
+                name='ocf_confirmed_complete'),
         ]
 
     def __str__(self):

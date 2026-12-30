@@ -864,7 +864,11 @@ class ShapeTests(SimpleTestCase):
         own = {'id', 'order_confirmation', 'number', 'state', 'save_count', 'sources',
                'created_by', 'created_at', 'updated_by', 'updated_at'}
         later = {'project_cost', 'payment_term_1_pct', 'payment_term_2_pct',
-                 'payment_term_3_pct'}
+                 'payment_term_3_pct',
+                 # OCF-B2a: the money section and the last Confirm.
+                 'm1_amount', 'm2_amount', 'm3_amount', 'money_save', 'confirmed_by',
+                 'confirmed_at', 'confirmed_save', 'confirmed_price', 'confirmed_m1_amount',
+                 'confirmed_m2_amount', 'confirmed_m3_amount', 'price_change_reason'}
         self.assertEqual({f.name for f in Version._meta.concrete_fields},
                          own | later | set(oc.FIELD))
 

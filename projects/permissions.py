@@ -6930,3 +6930,30 @@ def user_can_view_order_confirmation(user, project, can_manage=None):
     if can_manage is None:
         can_manage = user_can_manage_project(user, project)
     return bool(can_manage)
+
+
+# OCF-B2a (30 Dec 2026) — the price, the payment terms and M1-M3 on that form.
+
+def user_can_see_order_confirmation_money(user, project):
+    """True when `user` may see the price, terms and amounts on `project`'s Order
+    Confirmation (M2). THE ONE PLACE THIS IS DECIDED: change it here and the page follows.
+    The caller has already asked user_can_view_order_confirmation().
+
+    Allowed: the site's own active BD (user_is_site_bd), who types them, and whoever
+    user_can_see_contract_value allows (R12: CEO, Finance, Admin, System Admin).
+    Blocked: the PM side (assigned PM and Coordinators), who read the rest of the form. The
+    page leaves the section out without saying so. No query.
+    """
+    return user_is_site_bd(user, project) or user_can_see_contract_value(user, project)
+
+
+def user_can_confirm_order_confirmation(user, project):
+    """True when `user` may press Confirm, which writes the price and M1-M3 to the project
+    (M3).
+
+    Allowed: the site's own active BD, on a site that takes the form; the same people who
+    may save the draft (user_can_edit_order_confirmation). Blocked: everyone else, the PM
+    side, Finance and the CEO included: the BD agreed the price with the customer. Its own
+    name because it is another right, which may be ruled apart later. No query.
+    """
+    return user_can_edit_order_confirmation(user, project)

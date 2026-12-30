@@ -1,19 +1,24 @@
 """
 OCF-B1 — the Order Confirmation of a Residential site: its fields, their rules, the
-prefill from Project, and the ONE writer.
+prefill from Project, and the ONE writer. OCF-B2a adds the price, the payment terms and
+M1-M3, and Confirm, which writes them to the project.
 
 WHAT IT IS. The site's own BD types what the customer ordered into one form in PMS. One
-record per site with versions (OCF12); this session makes and changes version 1's draft
-only. There is no price, no payment term, no upload and no customer copy here yet.
+record per site with versions (OCF12); only version 1's draft exists so far. There is no
+upload and no customer copy here yet.
 
 THE SWITCH. order_confirmation_live() reads settings.ORDER_CONFIRMATION_LIVE, off by
 default. The page and the two links ask it before anything else, so with it off no query
 runs. The writer does not ask it: a command or a later screen must not be blocked by a
 display setting (the receipts precedent).
 
-THE WRITER. save_order_confirmation_draft() is the only code that writes the two tables. It
-writes NOTHING to Project, PaymentMilestone or PaymentReceipt (A4). Its order, all in one
-transaction:
+TWO WRITERS, AND THEY DIFFER (M4). save_order_confirmation_draft() writes the draft and
+NOTHING to Project, PaymentMilestone or PaymentReceipt (A4). confirm_order_confirmation()
+writes the saved draft's price to Project.contract_value and its amounts to M1-M3, all or
+nothing, and stamps the version; its own docstring gives its locks and logs. After that the
+project's figures are the true ones and the form only compares itself with them (M12).
+
+THE DRAFT'S ORDER, all in one transaction:
   1. the site row, locked with no_key=True; the person re-read from the database;
   2. may this person still edit this site's form? (A1, asked again under the lock);
   3. the record and its newest version, locked; a version that is not a draft is refused
@@ -36,10 +41,12 @@ reader, which turns "3-5" into 35) is deliberately not used.
 AADHAAR (A7). KYC is ten Yes/No answers. A 12-digit number typed in a text box is refused,
 also as 4-4-4, and no message repeats it.
 """
+import json
+import logging
 import re
 from dataclasses import dataclass, field as dataclass_field
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -47,17 +54,23 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
 
 from .forms import check_typed_date
+from .milestone_amounts import finish_amounts, write_amounts
 from .models import (
-    OrderConfirmation, OrderConfirmationVersion as Version, Project, log_activity,
+    OrderConfirmation, OrderConfirmationVersion as Version, PaymentMilestone, PaymentReceipt,
+    Project, ProjectFieldEditLog, log_activity,
 )
+from .money_format import format_rupees
 from .number_input import decimal_field_max, parse_decimal_input
 from .permissions import (
-    PROJECT_STATUS_CANCELLED, user_can_edit_order_confirmation,
-    user_can_view_order_confirmation,
+    PROJECT_STATUS_CANCELLED, user_can_confirm_order_confirmation,
+    user_can_edit_order_confirmation, user_can_view_order_confirmation,
 )
 from .site_bd import OCR_TASK_CODE  # the Residential task this form belongs to
+
+logger = logging.getLogger(__name__)
 
 NEW_PAGE = 'new'  # the page token while the site has no form yet
 
@@ -429,7 +442,7 @@ def newest_version(project):
     """The site's newest version with the person who saved it, or None. One query."""
     return (Version.objects
             .filter(order_confirmation__project_id=project.pk)
-            .select_related('updated_by__user')
+            .select_related('updated_by__user', 'confirmed_by__user')
             .order_by('-number').first())
 
 
@@ -474,7 +487,460 @@ def differing_fields(cleaned, version):
 
 
 # ---------------------------------------------------------------------------
-# The writer
+# OCF-B2a — price, payment terms and M1-M3: reading what was typed
+# ---------------------------------------------------------------------------
+
+MILESTONE_NAMES = (PaymentMilestone.M1, PaymentMilestone.M2, PaymentMilestone.M3)
+TERM_COLUMNS = ('payment_term_1_pct', 'payment_term_2_pct', 'payment_term_3_pct')
+AMOUNT_COLUMNS = {'M1': 'm1_amount', 'M2': 'm2_amount', 'M3': 'm3_amount'}
+MONEY_COLUMNS = ('project_cost', *TERM_COLUMNS, *AMOUNT_COLUMNS.values())
+
+#: The usual terms (M5). None is chosen beforehand; "Other" opens three boxes.
+QUICK_TERMS = (('20/70/10', (Decimal(20), Decimal(70), Decimal(10))),
+               ('30/60/10', (Decimal(30), Decimal(60), Decimal(10))),
+               ('30/65/5', (Decimal(30), Decimal(65), Decimal(5))))
+OTHER_TERMS = 'other'
+
+
+@dataclass(frozen=True)
+class MoneyField:
+    """A box or choice of the money section, for its message and its jump link. These are
+    kept out of GROUPS and FIELDS on purpose: everything built from those (the reader's
+    page, the "still missing" count) is shown to the PM side, who see no money (M2, A6)."""
+    name: str
+    label: str
+
+
+MONEY_FIELDS = (MoneyField('project_cost', 'Contract price (with GST)'),
+                MoneyField('terms', 'Payment terms'),
+                MoneyField('m1_amount', 'M1 amount'), MoneyField('m2_amount', 'M2 amount'),
+                MoneyField('m3_amount', 'M3 amount'))
+
+#: M10: plain digits, or Indian grouping (12,34,567), with up to two decimals.
+_AMOUNT = re.compile(r'(?:[0-9]+|[1-9][0-9]?(?:,[0-9]{2})*,[0-9]{3})(?:\.[0-9]{1,2})?')
+_PERCENT = re.compile(r'[0-9]{1,3}(?:\.[0-9]{1,2})?')
+
+AMOUNT_MESSAGE = 'Type the amount in digits, like 195000 or 1,95,000.'
+PERCENT_MESSAGE = 'Type each percentage as a number, like 20 or 12.5.'
+PERCENT_ZERO_MESSAGE = 'Each percentage must be more than 0.'
+TERMS_TOTAL_MESSAGE = 'The three percentages must add up to 100. Now they add up to {}.'
+
+
+def _read_amount(raw, column):
+    """A typed amount as a Decimal, or None for an empty box. Refuses, never guesses. No
+    amount on this form may be 0: not the price, and not a milestone."""
+    text = raw.strip()
+    if not text:
+        return None
+    if not _AMOUNT.fullmatch(text):
+        raise ValidationError(AMOUNT_MESSAGE)
+    value = Decimal(text.replace(',', ''))
+    if value > decimal_field_max(Version, column):
+        raise ValidationError('This amount is too large.')
+    if value <= 0:
+        raise ValidationError('The amount must be more than ₹0.')
+    return value
+
+
+def _read_terms(raw):
+    """The three percentages from the choice, or from the boxes under "Other"."""
+    choice = raw.get('terms', '')
+    if not choice:
+        return (None, None, None)
+    if choice != OTHER_TERMS:
+        quick = dict(QUICK_TERMS).get(choice)
+        if quick is None:
+            raise ValidationError(CHOICE_MESSAGE)
+        return quick
+    terms = []
+    for column in TERM_COLUMNS:
+        text = raw.get(column, '').strip()
+        if text and not _PERCENT.fullmatch(text):
+            raise ValidationError(PERCENT_MESSAGE)
+        terms.append(Decimal(text) if text else None)
+    if 0 in terms:
+        raise ValidationError(PERCENT_ZERO_MESSAGE)
+    # A draft may leave one blank; three filled ones must be right (M5).
+    if None not in terms and sum(terms) != 100:
+        raise ValidationError(TERMS_TOTAL_MESSAGE.format(plain_number(sum(terms))))
+    if any(term is not None and term > 100 for term in terms):
+        raise ValidationError(PERCENT_MESSAGE)
+    return tuple(terms)
+
+
+@dataclass
+class CleanedMoney:
+    values: dict = dataclass_field(default_factory=dict)   # {column: value}, posted ones only
+    errors: dict = dataclass_field(default_factory=dict)   # {MoneyField name: message}
+
+
+def clean_money(raw):
+    """Apply M5 and M10 to the posted money section. `raw` is {input name: text}, or None
+    when the page had no such section.
+
+    AN AMOUNT BOX THAT WAS NOT ON THE PAGE IS LEFT OUT OF `values`, so the saved figure
+    stays. The page draws no box for a balance or an agreed locked amount; reading that as
+    "blank" would drop what was confirmed and call the form changed. Asks no query."""
+    cleaned = CleanedMoney()
+    if raw is None:
+        return cleaned
+    values, errors = cleaned.values, cleaned.errors
+    try:
+        values['project_cost'] = _read_amount(raw.get('project_cost', ''), 'project_cost')
+    except ValidationError as exc:
+        values['project_cost'], errors['project_cost'] = None, exc.messages[0]
+    try:
+        terms = _read_terms(raw)
+    except ValidationError as exc:
+        terms, errors['terms'] = (None, None, None), exc.messages[0]
+    values.update(zip(TERM_COLUMNS, terms))
+    for column in AMOUNT_COLUMNS.values():
+        if column not in raw:
+            continue
+        try:
+            values[column] = _read_amount(raw[column], column)
+        except ValidationError as exc:
+            values[column], errors[column] = None, exc.messages[0]
+    return cleaned
+
+
+def money_values(version):
+    """{column: stored value} of a version's money, all blank when there is no version."""
+    return {column: getattr(version, column) if version is not None else None
+            for column in MONEY_COLUMNS}
+
+
+def plain_number(value):
+    """20.00 as "20" and 12.50 as "12.5"."""
+    text = f'{value:f}'
+    return text.rstrip('0').rstrip('.') if '.' in text else text
+
+
+def terms_text(values):
+    """The terms as words, '' while any is blank."""
+    terms = [values[column] for column in TERM_COLUMNS]
+    return '' if None in terms else ' / '.join(f'{plain_number(term)}%' for term in terms)
+
+
+def terms_choice(values):
+    """Which choice the stored terms are: a quick one, "other", or '' when none is typed."""
+    terms = tuple(values[column] for column in TERM_COLUMNS)
+    if terms == (None, None, None):
+        return ''
+    return next((key for key, quick in QUICK_TERMS if quick == terms), OTHER_TERMS)
+
+
+# ---------------------------------------------------------------------------
+# OCF-B2a — what PMS holds now, and what Confirm would write
+# ---------------------------------------------------------------------------
+
+@dataclass
+class MilestoneNow:
+    """One milestone as PMS holds it. A site with no row for it reads as Pending, blank."""
+    name: str
+    row: object = None       # the PaymentMilestone, or None
+    receipts: list = dataclass_field(default_factory=list)   # (pk, status, amount) of each
+
+    @property
+    def stored(self):
+        return self.row.amount if self.row is not None else None
+
+    def _sum(self, statuses):
+        """The amounts of the receipts in `statuses`, or None when there are none."""
+        amounts = [amount or Decimal(0) for _pk, status, amount in self.receipts
+                   if status in statuses]
+        return sum(amounts, Decimal(0)) if amounts else None
+
+    @property
+    def locked(self):
+        """M7: money was asked for or has come in, so the agreed amount is not reopened. A
+        rejected receipt is not money and does not lock."""
+        return self.row is not None and (
+            self.row.status != PaymentMilestone.PENDING or self.row.received_before_receipts
+            or any(status != PaymentReceipt.REJECTED for _pk, status, _a in self.receipts))
+
+    @property
+    def state(self):
+        if self.row is None or self.row.status == PaymentMilestone.PENDING:
+            return 'Payment recorded' if self.locked else 'Pending'
+        return self.row.status
+
+    @property
+    def received(self):
+        """A1: money already received: confirmed receipts, else the amount recorded before
+        receipts existed; None when no figure was kept."""
+        confirmed = self._sum((PaymentReceipt.CONFIRMED,))
+        if confirmed is not None or self.row is None:
+            return confirmed
+        if self.row.legacy_amount_received is not None:
+            return self.row.legacy_amount_received
+        return self.row.amount_received
+
+    @property
+    def received_text(self):
+        if self.received is not None:
+            return f'{format_rupees(self.received)} already received'
+        waiting = self._sum((PaymentReceipt.RECORDED, PaymentReceipt.QUERIED))
+        if waiting is not None:
+            # "Not recorded" would be untrue here: a receipt is waiting for Finance.
+            return f'{format_rupees(waiting)} recorded, not yet confirmed by Finance'
+        return 'Amount received not recorded'
+
+
+def milestones_now(project, *, lock=False):
+    """{'M1': MilestoneNow, …} in two queries.
+
+    `lock` is for the writer, inside its transaction and after the site lock (M14): the rows
+    are taken in name order, so two writers of one site cannot wait on each other. A
+    receipt is recorded or changed only under its milestone's lock, so once the three are
+    held the receipts read here cannot change until the commit."""
+    rows = PaymentMilestone.objects.filter(project_id=project.pk).order_by('milestone_name')
+    if lock:
+        rows = rows.select_for_update()
+    now = {name: MilestoneNow(name) for name in MILESTONE_NAMES}
+    by_pk = {}
+    for row in rows:
+        now[row.milestone_name] = by_pk[row.pk] = MilestoneNow(row.milestone_name, row)
+    # Every receipt of the site's milestones, rejected ones too: M11 watches all of them.
+    for milestone_pk, *receipt in (
+            PaymentReceipt.objects.filter(milestone__project_id=project.pk).order_by('pk')
+            .values_list('milestone_id', 'pk', 'status', 'amount')):
+        by_pk[milestone_pk].receipts.append(tuple(receipt))
+    return now
+
+
+@dataclass
+class Line:
+    """One milestone of a Plan. `kind`: kept (locked and agreed), typed (locked, its amount
+    blank in PMS), balance (what is left of the price) or open (from the terms, or the BD's
+    own figure). `amount` is None while it cannot be worked out."""
+    now: MilestoneNow
+    kind: str
+    amount: object = None
+    own: bool = False        # open, and the BD typed it
+
+    @property
+    def name(self):
+        return self.now.name
+
+    @property
+    def writes(self):
+        return self.amount is not None and self.amount != self.now.stored
+
+
+@dataclass
+class Plan:
+    """What Confirm would write, worked out by the server from the saved draft."""
+    price: object
+    lines: list
+    missing: dict            # {MoneyField name: message}: what is still to be typed
+    problem: str = ''        # M6, M7: why the figures cannot stand
+    differs: bool = False    # M6: the amounts are not the ones the terms give
+
+    @property
+    def ready(self):
+        return not self.missing and not self.problem
+
+    def amounts(self):
+        return {line.name: line.amount for line in self.lines}
+
+    def changes(self):
+        """{name: amount} for the milestones Confirm would write."""
+        return {line.name: line.amount for line in self.lines if line.writes}
+
+
+def _share(price, percent):
+    """M6: whole rupees."""
+    return (price * percent / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+
+
+def _in_the_way(lines):
+    return 'In the way: ' + ', '.join(
+        f'{line.name} ({line.now.state}, {format_rupees(line.amount)})' for line in lines
+    ) + '. A milestone with an invoice or a payment keeps its agreed amount.'
+
+
+def _zero_problem(line):
+    """Why a milestone at ₹0 stops the Confirm."""
+    if line.kind == 'kept':
+        # M7: the form may not reopen a locked amount, so it says who can.
+        return (f'{line.name} is {line.now.state} with an agreed amount of ₹0 in PMS. Every '
+                f'milestone must be more than ₹0. Ask the PM to correct {line.name} on the '
+                f'project page.')
+    return (f'{line.name} works out to ₹0. Every milestone must be more than ₹0. Change the '
+            f'price, the terms or the amounts.')
+
+
+def money_plan(values, now):
+    """The Plan for the typed `values` ({column: value}) on milestones `now`. No query.
+
+    THE BALANCE is M3: the price less M1 and M2, never typed (M6). When M3 is locked its
+    amount is fixed, so the balance is the last milestone still open: M2, else M1 (M7).
+    With all three locked nothing can give way, and they must add up to the price.
+
+    NO MILESTONE MAY BE 0, typed, worked out or already in PMS."""
+    price = values['project_cost']
+    terms = [values[column] for column in TERM_COLUMNS]
+    lines, missing = [], {}
+    if price is None:
+        missing['project_cost'] = 'Enter the contract price.'
+    if None in terms:
+        missing['terms'] = 'Choose the payment terms.'
+    known = not missing
+    # What the terms alone give, for "differs from the terms".
+    by_terms = {}
+    if known:
+        by_terms = {'M1': _share(price, terms[0]), 'M2': _share(price, terms[1])}
+        by_terms['M3'] = price - by_terms['M1'] - by_terms['M2']
+    balance = next((name for name in reversed(MILESTONE_NAMES) if not now[name].locked), None)
+    for name in MILESTONE_NAMES:
+        typed = values[AMOUNT_COLUMNS[name]]
+        if now[name].locked and now[name].stored is not None:
+            line = Line(now[name], 'kept', now[name].stored)
+        elif now[name].locked:
+            line = Line(now[name], 'typed', typed)
+            if typed is None:
+                missing[AMOUNT_COLUMNS[name]] = f'Type the agreed amount of {name}.'
+        elif name == balance:
+            line = Line(now[name], 'balance')
+        else:
+            line = Line(now[name], 'open', by_terms.get(name) if typed is None else typed,
+                        own=typed is not None)
+        lines.append(line)
+    plan = Plan(price, lines, missing)
+    fixed = [line for line in lines if line.kind != 'balance']
+    if price is None or any(line.amount is None for line in fixed):
+        return plan
+    left = price - sum(line.amount for line in fixed)
+    locked = [line for line in lines if line.now.locked]
+    at_zero = next((line for line in fixed if line.amount <= 0), None)
+    if at_zero is not None:
+        plan.problem = _zero_problem(at_zero)
+    elif balance is None:
+        if left:
+            plan.problem = (
+                f'M1, M2 and M3 add up to {format_rupees(price - left)}, which is '
+                f'{format_rupees(abs(left))} {"less" if left > 0 else "more"} than the '
+                f'contract price of {format_rupees(price)}. {_in_the_way(locked)}')
+    elif left <= 0:
+        plan.problem = (f'{balance} is the rest of the price and would be '
+                        f'{format_rupees(left)}. It must be more than ₹0. '
+                        + (_in_the_way(locked) if locked else
+                           'Lower the other amounts or change the terms.'))
+    else:
+        next(line for line in lines if line.kind == 'balance').amount = left
+    plan.differs = known and not plan.problem and plan.amounts() != by_terms
+    return plan
+
+
+@dataclass(frozen=True)
+class Need:
+    """A tick the BD must give before Confirm. `name` is the tick's input name."""
+    name: str
+    text: str
+    reason: bool = False     # also needs the reason box
+
+
+#: M9: the usual price per kW.
+RATE_LOW, RATE_HIGH = Decimal(25000), Decimal(150000)
+
+
+def _size_for_rate(version, project):
+    """(kW, where it is from): the form's size, else PMS's, else (None, '')."""
+    if version.size_kw:
+        return version.size_kw, 'this form'
+    if project.dc_capacity_kw and project.dc_capacity_kw > 0:
+        return project.dc_capacity_kw, 'PMS'
+    return None, ''
+
+
+def price_is_replaced(project, plan):
+    """M8: PMS already holds another price. Blank, or 0 (Q5), is not a price."""
+    return bool(project.contract_value) and project.contract_value != plan.price
+
+
+def confirm_needs(project, version, plan):
+    """The ticks this Confirm needs. The check page draws them and the writer asks again
+    under the locks (A4), so what the browser sent cannot leave one out."""
+    needs = []
+    if price_is_replaced(project, plan):
+        needs.append(Need('ok_price', f'PMS holds another contract price: '
+                          f'{format_rupees(project.contract_value)}. Change it to '
+                          f'{format_rupees(plan.price)}.', reason=True))
+    size, source = _size_for_rate(version, project)
+    if size is not None and not RATE_LOW <= plan.price / size <= RATE_HIGH:
+        needs.append(Need('ok_rate', f'The price is {format_rupees(_share(plan.price / size, 100))} '
+                          f'per kW, for {plain_number(size)} kW ({source}). The usual range is '
+                          f'{format_rupees(RATE_LOW)} to {format_rupees(RATE_HIGH)}. The price '
+                          f'is right.'))
+    for line in plan.lines:
+        # A2: an agreed amount below money already in. Allowed, but never unnoticed.
+        if line.writes and line.now.received is not None and line.amount < line.now.received:
+            needs.append(Need(f'ok_{line.name.lower()}',
+                              f'{line.name} of {format_rupees(line.amount)} is less than the '
+                              f'{format_rupees(line.now.received)} already received on it. '
+                              f'The amount is right.'))
+    return needs
+
+
+def rate_is_unchecked(project, version):
+    return _size_for_rate(version, project)[0] is None
+
+
+def _money_text(value):
+    """One spelling per figure, so 0, 0.0 and 0.00 give one fingerprint."""
+    return None if value is None else f'{value:.2f}'
+
+
+def check_fingerprint(project, version, now):
+    """M11: what the check page was made from, as one keyed hash: which form and save, the
+    contract value, and every milestone and receipt. The writer works it out again under the
+    locks and refuses when it differs. The page sends back only this, never a figure."""
+    state = [project.pk, version.pk, version.save_count, _money_text(project.contract_value)]
+    for name in MILESTONE_NAMES:
+        row = now[name].row
+        state.append([name] if row is None else [
+            name, row.pk, row.status, row.received_before_receipts, _money_text(row.amount),
+            _money_text(row.amount_received), _money_text(row.legacy_amount_received),
+            [[pk, status, _money_text(amount)] for pk, status, amount in now[name].receipts]])
+    return salted_hmac('projects.order_confirmation.check', json.dumps(state)).hexdigest()
+
+
+# -- after a Confirm (M12) --
+
+def confirmed_figures(version):
+    """{'price': …, 'M1': …, 'M2': …, 'M3': …} as the last Confirm wrote them."""
+    return {'price': version.confirmed_price,
+            **{name: getattr(version, f'confirmed_{column}')
+               for name, column in AMOUNT_COLUMNS.items()}}
+
+
+def changed_since_confirmed(version):
+    """A later draft save changed the price, the terms or an amount."""
+    return version.confirmed_save is not None and version.money_save > version.confirmed_save
+
+
+def changed_elsewhere(project, version, now):
+    """[(label, confirmed, in PMS now)] for each figure someone changed in PMS after the
+    Confirm. PMS's figure is the true one (M12)."""
+    if version is None or version.confirmed_save is None:
+        return []
+    confirmed = confirmed_figures(version)
+    current = {'price': project.contract_value,
+               **{name: now[name].stored for name in MILESTONE_NAMES}}
+    return [('Contract price' if key == 'price' else key, confirmed[key], current[key])
+            for key in confirmed if confirmed[key] != current[key]]
+
+
+def nothing_to_confirm(project, version, now, plan):
+    """Already confirmed, unchanged since, and PMS holds exactly these figures."""
+    return (version.confirmed_save is not None and not changed_since_confirmed(version)
+            and not changed_elsewhere(project, version, now)
+            and plan.price == project.contract_value and not plan.changes())
+
+
+# ---------------------------------------------------------------------------
+# The draft's writer
 # ---------------------------------------------------------------------------
 
 class OrderConfirmationRefused(Exception):
@@ -532,13 +998,14 @@ def _new_sources(old_sources, old_values, values, prefill):
     return sources
 
 
-def save_order_confirmation_draft(user, project, raw, token):
-    """Save the site's Order Confirmation draft. The only writer; see the module docstring
-    for the order of its checks. Returns a SaveResult.
+def save_order_confirmation_draft(user, project, raw, token, money=None):
+    """Save the site's Order Confirmation draft; see the module docstring for the order of
+    its checks. Returns a SaveResult.
 
     Who may: the site's own active BD (user_can_edit_order_confirmation), asked here under
     the lock. `raw` is the WHOLE form, {field name: posted text or value}: a field left out
-    is saved as blank. `token` is the page_token() the page was opened with.
+    is saved as blank. `token` is the page_token() the page was opened with. `money` is the
+    posted money section (clean_money's `raw`); None leaves the saved money as it is.
 
     A save that changes nothing writes nothing, so it does not put another open page out
     of date.
@@ -546,7 +1013,7 @@ def save_order_confirmation_draft(user, project, raw, token):
     Raises NotAllowed, VersionFrozen, PageOutOfDate or ValuesRefused, in that order, and
     writes nothing then.
     """
-    cleaned = clean_values(raw)
+    cleaned, cleaned_money = clean_values(raw), clean_money(money)
     with transaction.atomic():
         # no_key=True, NOT the plain lock: see the module docstring.
         site = (Project.objects.select_for_update(no_key=True)
@@ -565,8 +1032,8 @@ def save_order_confirmation_draft(user, project, raw, token):
             raise VersionFrozen(FROZEN_MESSAGE)
         if page_token(version) != token:
             raise PageOutOfDate(version)
-        if cleaned.errors:
-            raise ValuesRefused(cleaned.errors)
+        if cleaned.errors or cleaned_money.errors:
+            raise ValuesRefused({**cleaned.errors, **cleaned_money.errors})
 
         by, now, created = actor.profile, timezone.now(), record is None
         old_values = None if version is None else version_values(version)
@@ -578,6 +1045,10 @@ def save_order_confirmation_draft(user, project, raw, token):
                        and not is_blank(old_values[field.name]))]
         changed = [name for name, value in cleaned.values.items()
                    if (blank_of(name) if old_values is None else old_values[name]) != value]
+        old_money = money_values(version)
+        money_changed = [name for name, value in cleaned_money.values.items()
+                         if old_money[name] != value]
+        changed += money_changed
         if created:
             record = OrderConfirmation.objects.create(project=site, created_by=by,
                                                       created_at=now)
@@ -590,7 +1061,11 @@ def save_order_confirmation_draft(user, project, raw, token):
                                        prefill_from_project(site))
         for name, value in cleaned.values.items():
             setattr(version, name, value)
+        for name, value in cleaned_money.values.items():
+            setattr(version, name, value)
         version.save_count += 1
+        if money_changed:
+            version.money_save = version.save_count   # M12: "changed since confirmed"
         version.updated_by, version.updated_at = by, now
         version.save()
         if created:
@@ -599,3 +1074,152 @@ def save_order_confirmation_draft(user, project, raw, token):
             log_activity(site, by, STARTED_ACTION, entity_type='OrderConfirmation',
                          entity_id=record.pk, action_code='order_confirmation_started')
     return SaveResult(version, created, changed, cleared)
+
+
+# ---------------------------------------------------------------------------
+# OCF-B2a — Confirm: the price and M1-M3 reach the project
+# ---------------------------------------------------------------------------
+
+REASON_LIMIT = Version._meta.get_field('price_change_reason').max_length
+CONFIRM_NOT_ALLOWED = 'Not confirmed. You can no longer confirm this form.'
+CONFIRM_FROZEN = ('Not confirmed. This form has been sent to the customer, so it can no longer '
+                  'be changed.')
+CONFIRM_FAILED = ('Not confirmed. PMS could not save it, and nothing was changed. Try again; '
+                  'if it happens again, tell Admin.')
+TICK_MESSAGE = 'Tick this to confirm.'
+REASON_MESSAGE = 'Say why the price changes.'
+
+
+class CheckOutOfDate(OrderConfirmationRefused):
+    """M11: something changed after the check page was made."""
+
+
+class NotReady(OrderConfirmationRefused):
+    """The draft's price, terms or amounts are not complete or cannot stand."""
+
+
+class TicksMissing(OrderConfirmationRefused):
+    """A4: a tick or the reason is missing. `errors` is {input name: message}."""
+
+    def __init__(self, errors):
+        super().__init__('Not confirmed. Something still needs your answer.')
+        self.errors = errors
+
+
+@dataclass
+class ConfirmResult:
+    already: bool = False    # nothing was left to confirm, and nothing was written
+    failed: list = dataclass_field(default_factory=list)   # milestones whose status could not follow
+
+
+def _clean_reason(raw):
+    """The reason as one line of text. Kept off the activity feed: it may name the price."""
+    text = ' '.join(raw.split())
+    if '\x00' in text:   # Postgres refuses it, as a server error
+        raise ValidationError('The reason holds a character that cannot be saved.')
+    if _TWELVE_DIGITS.search(text):
+        raise ValidationError(AADHAAR_MESSAGE)
+    if len(text) > REASON_LIMIT:
+        raise ValidationError(f'The reason can be at most {REASON_LIMIT} characters.')
+    if not text:
+        raise ValidationError(REASON_MESSAGE)
+    return text
+
+
+def _asked_and_answered(needs, ticks, reason):
+    """The cleaned reason ('' when none is needed). Raises TicksMissing."""
+    errors, text = {need.name: TICK_MESSAGE for need in needs if need.name not in ticks}, ''
+    if any(need.reason for need in needs):
+        try:
+            text = _clean_reason(reason)
+        except ValidationError as exc:
+            errors['reason'] = exc.messages[0]
+    if errors:
+        raise TicksMissing(errors)
+    return text
+
+
+def confirm_order_confirmation(user, project, fingerprint, ticks=(), reason=''):
+    """Write the saved draft's price to Project.contract_value and its amounts to M1-M3, all
+    or nothing (M4). The figures come from the saved draft, never from the browser.
+
+    Who may: the site's own active BD (user_can_confirm_order_confirmation), asked here under
+    the lock (A5). `fingerprint` is the check page's check_fingerprint(); `ticks` the names
+    ticked there; `reason` why another price is replaced.
+
+    LOCKS (M14): the site with no_key=True, the record and its version, then the milestones
+    by name. A receipt being recorded holds one milestone and then needs the site for its log
+    rows; the plain site lock would refuse it that and Postgres would fail one of the two.
+
+    In the transaction: the contract value with its field-edit log (M13: old, new and
+    reason; the feed line names the field only), the amounts, the version's confirmed
+    figures. After the commit: the milestone line and the recompute from receipts, as after
+    an amounts save (milestone_amounts.finish_amounts).
+
+    Raises an OrderConfirmationRefused, with nothing written, when it cannot be done."""
+    try:
+        with transaction.atomic():
+            done = _confirm_locked(user, project, fingerprint, ticks, reason)
+    except OrderConfirmationRefused:
+        raise
+    except Exception:
+        # The block has rolled everything back. The database's own words are for Admin.
+        logger.exception('Order Confirmation: confirm failed on project %s', project.project_id)
+        raise OrderConfirmationRefused(CONFIRM_FAILED)
+    if done is None:
+        return ConfirmResult(already=True)
+    return ConfirmResult(failed=finish_amounts(*done, keep_going=True))
+
+
+def _confirm_locked(user, project, fingerprint, ticks, reason):
+    """The body of the transaction. Returns finish_amounts()'s arguments, or None when
+    nothing was left to confirm."""
+    site = Project.objects.select_for_update(no_key=True).filter(pk=project.pk).first()
+    actor = User.objects.select_related('profile').get(pk=user.pk)
+    # Only the site's own active BD, on the site as it is now: a BD replaced, or a site
+    # cancelled, after the check page was made is refused here (A5).
+    if site is None or not user_can_confirm_order_confirmation(actor, site):
+        raise NotAllowed(CONFIRM_NOT_ALLOWED)
+    record = OrderConfirmation.objects.select_for_update().filter(project=site).first()
+    version = (record.versions.select_for_update().order_by('-number').first()
+               if record is not None else None)
+    if version is None:
+        raise NotReady('Not confirmed. This form has not been saved yet.')
+    if version.state != Version.DRAFT:
+        raise VersionFrozen(CONFIRM_FROZEN)
+    now = milestones_now(site, lock=True)
+    plan = money_plan(money_values(version), now)
+    if plan.ready and nothing_to_confirm(site, version, now, plan):
+        return None    # a second press: no write and no log line
+    if not constant_time_compare(check_fingerprint(site, version, now), fingerprint):
+        raise CheckOutOfDate('Not confirmed. The form or the figures in PMS changed after '
+                             'this page was made. Check them again.')
+    if not plan.ready:
+        raise NotReady('Not confirmed. The price, terms or amounts are not complete.')
+    why = _asked_and_answered(confirm_needs(site, version, plan), ticks, reason)
+
+    by, old_price = actor.profile, site.contract_value
+    if old_price != plan.price:
+        site.contract_value = plan.price
+        site.save(update_fields=['contract_value'])
+        ProjectFieldEditLog.objects.create(
+            project=site, field_name=ProjectFieldEditLog.CONTRACT_VALUE,
+            old_value='' if old_price is None else str(old_price),
+            new_value=str(plan.price), edited_by=by, reason=why)
+        # M13: the field's name only. Everyone who can open the site reads this line.
+        log_activity(site, by, 'Edited project fields: contract_value',
+                     entity_type='Project', entity_id=site.pk,
+                     action_code='project_fields_edited')
+        version.price_change_reason = why
+    previous = {name: now[name].stored for name in MILESTONE_NAMES}
+    amounts = plan.changes()
+    saved_rows = write_amounts(site, amounts)
+    version.confirmed_by, version.confirmed_at = by, timezone.now()
+    version.confirmed_save = version.save_count
+    version.confirmed_price = plan.price
+    for name, amount in plan.amounts().items():
+        setattr(version, f'confirmed_{AMOUNT_COLUMNS[name]}', amount)
+    version.save(update_fields=[
+        'price_change_reason', 'confirmed_by', 'confirmed_at', 'confirmed_save',
+        'confirmed_price', 'confirmed_m1_amount', 'confirmed_m2_amount', 'confirmed_m3_amount'])
+    return site, by, previous, amounts, saved_rows

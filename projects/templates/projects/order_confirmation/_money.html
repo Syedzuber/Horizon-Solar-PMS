@@ -1,0 +1,91 @@
+{% comment %}OCF-B2a: price, payment terms and M1-M3. Included only when `money` (a
+   forms_order_confirmation.MoneySection) is there, which it never is for the PM side.
+   With `form` it draws boxes, without it plain text. Every amount is the server's; the
+   script only says when a shown one is out of date.{% endcomment %}
+<section class="card shadow-sm mb-3" id="oc-money" data-money>
+  <div class="card-body">
+    <h2 class="h6 mb-2">Price and payment terms</h2>
+    {% if money.version.confirmed_at %}
+      <div class="small mb-2" data-confirmed>Confirmed by {{ confirmed_by }}, {{ money.version.confirmed_at|date:"j M Y, g:i a" }}</div>
+      {% if money.changed_since %}<div class="alert alert-warning py-2 small mb-2" data-changed-since>Changed since confirmed. PMS keeps the confirmed figures until {% if form %}you confirm{% else %}the BD confirms{% endif %} again.</div>{% endif %}
+      {% if money.elsewhere %}
+        <div class="alert alert-warning py-2 small mb-2" data-changed-elsewhere>
+          <div>Changed in PMS after it was confirmed:</div>
+          {% for label, confirmed, current in money.elsewhere %}<div>{{ label }}: confirmed {{ confirmed }}, PMS now has {{ current }}</div>{% endfor %}
+        </div>
+      {% endif %}
+    {% elif money.version %}
+      <div class="small text-muted mb-2" data-not-confirmed>Not confirmed yet.</div>
+    {% endif %}
+
+    {% if form %}
+      <input type="hidden" name="money" value="1">
+      {% with p=money.price %}
+      <div class="oc-field mb-3" id="f-project_cost">
+        <label class="form-label mb-1" for="i-project_cost">Contract price (with GST)</label>
+        <div class="input-group">
+          <span class="input-group-text">₹</span>
+          <input type="text" name="project_cost" id="i-project_cost" value="{{ p.text }}" inputmode="decimal" autocomplete="off" maxlength="20" class="form-control{% if p.error %} is-invalid{% endif %}"{% if p.error %} aria-describedby="e-project_cost"{% endif %}>
+        </div>
+        {% if p.error %}<div class="text-danger small mt-1" id="e-project_cost" data-error>{{ p.error }}</div>{% endif %}
+        {% if p.saved_now %}<div class="text-danger-emphasis small mt-1" data-saved-now>Saved now: {{ p.saved_now }}</div>{% endif %}
+      </div>
+      {% endwith %}
+      {% with t=money.terms %}
+      <div class="oc-field mb-3" id="f-terms">
+        <fieldset{% if t.error %} aria-describedby="e-terms"{% endif %}>
+          <legend class="form-label fs-6 mb-1">Payment terms <span class="text-muted small">(M1 / M2 / M3, in %)</span></legend>
+          <div class="row g-2 oc-choice">
+            {% for value, label in t.choices %}
+              <div class="col-6">
+                <input type="radio" class="btn-check" name="terms" id="i-terms-{{ forloop.counter }}" value="{{ value }}" autocomplete="off"{% if t.chosen == value %} checked{% endif %}>
+                <label class="btn btn-outline-success w-100" for="i-terms-{{ forloop.counter }}">{{ label }}</label>
+              </div>
+            {% endfor %}
+          </div>
+          <div class="row g-2 mt-1" data-when-field="terms" data-when-value="{{ t.other }}"{% if t.chosen != t.other %} hidden{% endif %}>
+            {% for box in t.boxes %}
+              <div class="col-4">
+                <label class="form-label small mb-1" for="i-{{ box.name }}">{{ box.label }}</label>
+                <input type="text" name="{{ box.name }}" id="i-{{ box.name }}" value="{{ box.text }}" inputmode="decimal" autocomplete="off" maxlength="6" class="form-control{% if t.error %} is-invalid{% endif %}">
+              </div>
+            {% endfor %}
+          </div>
+        </fieldset>
+        {% if t.error %}<div class="text-danger small mt-1" id="e-terms" data-error>{{ t.error }}</div>{% endif %}
+        {% if t.saved_now %}<div class="text-danger-emphasis small mt-1" data-saved-now>Saved now: {{ t.saved_now }}</div>{% endif %}
+      </div>
+      {% endwith %}
+    {% else %}
+      <dl class="mb-0">
+        <div class="mb-2"><dt class="small text-muted fw-normal">Contract price (with GST)</dt><dd class="mb-0">{{ money.price_words|default:"Not filled" }}</dd></div>
+        <div class="mb-2"><dt class="small text-muted fw-normal">Payment terms</dt><dd class="mb-0">{{ money.terms_words|default:"Not filled" }}</dd></div>
+      </dl>
+    {% endif %}
+
+    {% for r in money.rows %}
+      <div class="oc-field border-top pt-2 mb-2" id="f-{{ r.column }}" data-milestone="{{ r.name }}">
+        <div class="d-flex justify-content-between gap-2 flex-wrap">
+          <span class="fw-semibold">{{ r.name }}</span>
+          <span data-worked>{% if r.amount %}{{ r.amount }}{% elif r.kind == 'typed' %}Not typed yet{% else %}Not worked out yet{% endif %}</span>
+        </div>
+        {% if r.kind == 'kept' %}<div class="text-muted small">{{ r.state }}. This amount cannot be changed. {{ r.received }}.</div>
+        {% elif r.kind == 'typed' %}<div class="text-muted small" data-received>{{ r.state }}. {{ r.received }}.</div>
+        {% elif r.kind == 'balance' %}<div class="text-muted small">The rest of the price.</div>
+        {% elif r.own %}<div class="text-muted small">{% if form %}Your own amount. Empty the box to follow the terms.{% else %}The BD's own amount.{% endif %}</div>
+        {% else %}<div class="text-muted small">From the terms.</div>{% endif %}
+        {% if form and r.box %}
+          <label class="form-label small mb-1 mt-1" for="i-{{ r.column }}">{% if r.kind == 'typed' %}Agreed amount of {{ r.name }}{% else %}Another amount for {{ r.name }} <span class="text-muted">(only if it differs)</span>{% endif %}</label>
+          <div class="input-group">
+            <span class="input-group-text">₹</span>
+            <input type="text" name="{{ r.column }}" id="i-{{ r.column }}" value="{{ r.text }}" inputmode="decimal" autocomplete="off" maxlength="20" class="form-control{% if r.error %} is-invalid{% endif %}"{% if r.error %} aria-describedby="e-{{ r.column }}"{% endif %}>
+          </div>
+          {% if r.error %}<div class="text-danger small mt-1" id="e-{{ r.column }}" data-error>{{ r.error }}</div>{% endif %}
+          {% if r.saved_now %}<div class="text-danger-emphasis small mt-1" data-saved-now>Saved now: {{ r.saved_now }}</div>{% endif %}
+        {% endif %}
+      </div>
+    {% endfor %}
+    {% if money.plan.problem %}<div class="alert alert-danger py-2 small mb-0" data-problem>{{ money.plan.problem }}</div>{% endif %}
+    {% if money.plan.differs %}<div class="alert alert-info py-2 small mb-0" data-differs>The amounts differ from the payment terms.</div>{% endif %}
+  </div>
+</section>
