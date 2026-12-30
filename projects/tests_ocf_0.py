@@ -237,29 +237,6 @@ class ExistingRowsTests(ActivationBase):
 
 
 # ---------------------------------------------------------------------------
-# Z3 — a name held twice
-# ---------------------------------------------------------------------------
-
-class DuplicateNameTests(ActivationBase):
-
-    def test_activation_succeeds_adds_nothing_for_it_and_warns(self):
-        for amount in ('100000.00', '90000.00'):
-            PaymentMilestone.objects.create(project=self.site, milestone_name='M1',
-                                            amount=Decimal(amount))
-        before = self.full_rows()
-
-        with self.assertLogs('projects.views', level='WARNING') as logs:
-            self.activate()
-
-        self.assertActivatedOnce()
-        self.assertEqual(self.names(), ['M1', 'M1', 'M2', 'M3'])
-        self.assertEqual(self.full_rows()[:2], before)
-        self.assertEqual(logs.output, [
-            f'WARNING:projects.views:project_activate: {self.site.project_id} already holds '
-            f'more than one row for M1; none added'])
-
-
-# ---------------------------------------------------------------------------
 # Z2 and A2 — repeated activation, and what is asked again on the locked row
 # ---------------------------------------------------------------------------
 

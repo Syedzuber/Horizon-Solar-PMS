@@ -2465,6 +2465,15 @@ class PaymentMilestone(models.Model):
 
     class Meta:
         ordering = ['milestone_name']
+        constraints = [
+            # OCF-0b (Y1): a site holds one M1, one M2 and one M3. The safety net, not the
+            # normal path: activation, milestone_create and set_milestone_amounts lock the
+            # site and look first, so none of them should ever reach it.
+            models.UniqueConstraint(
+                fields=['project', 'milestone_name'],
+                name='one_milestone_per_name_per_site',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.project.project_id} — {self.milestone_name}"

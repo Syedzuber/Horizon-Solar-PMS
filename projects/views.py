@@ -15296,27 +15296,49 @@ def milestone_create(request, project_id):
     # A redirect with a message, not a 404: the project is real and the actor is its PM,
     # so the honest answer is "this does not apply to this kind of project", not
     # "no such thing".
+    wrong_type = ('Payment milestones M1/M2/M3 describe a Residential contract and do not '
+                  'apply to a {} project.')
     if project.project_type != 'Residential':
-        messages.error(
-            request,
-            f'Payment milestones M1/M2/M3 describe a Residential contract and do not '
-            f'apply to a {project.project_type} project.'
-        )
+        messages.error(request, wrong_type.format(project.project_type))
         return redirect('project_overview', project_id=project_id)
 
-    if not project.milestones.exists():
-        milestone_defaults = [
-            ('M1', 'On Survey Completion'),
-            ('M2', 'On Material Supply'),
-            ('M3', 'On Commissioning'),
-        ]
-        for name, desc in milestone_defaults:
-            PaymentMilestone.objects.create(
-                project=project,
-                milestone_name=name,
-                milestone_description=desc,
-                created_by=request.user.profile,
-            )
+    with transaction.atomic():
+        # Race (OCF-0b, Y4): this button, the amounts save and activation all create
+        # milestones. Each locks the project row, so they wait for one another, and the
+        # checks above, which read an unlocked row, are asked again here on the locked one.
+        #
+        # no_key=True, NOT the plain lock: a receipt being recorded or confirmed holds its
+        # milestone and then needs the site, because its log rows point at the project. The
+        # plain lock refuses it that, and Postgres ends such a wait by failing one of the
+        # two ("deadlock detected"). The lighter lock lets the log rows in and still waits
+        # for activation's plain lock and for another lock like itself.
+        project = get_object_or_404(Project.objects.select_for_update(no_key=True),
+                                    pk=project.pk, is_deleted=False)
+        # The site's assigned PM or one of its coordinators, as above: a PM replaced since
+        # the first check no longer manages the site and gets the same 404.
+        if not _pm_owns_project(request, project):
+            raise Http404
+        # Residential only, as above (an Admin can change a site's type).
+        if project.project_type != 'Residential':
+            messages.error(request, wrong_type.format(project.project_type))
+            return redirect('project_overview', project_id=project_id)
+        create_rows = not project.milestones.exists()
+        if create_rows:
+            milestone_defaults = [
+                ('M1', 'On Survey Completion'),
+                ('M2', 'On Material Supply'),
+                ('M3', 'On Commissioning'),
+            ]
+            for name, desc in milestone_defaults:
+                PaymentMilestone.objects.create(
+                    project=project,
+                    milestone_name=name,
+                    milestone_description=desc,
+                    created_by=request.user.profile,
+                )
+
+    # After the commit, so the log line never describes rows that were rolled back.
+    if create_rows:
         # FIN-M-L (R15): logged only when rows were actually created.
         _log_milestones_created(project, request.user.profile)
         messages.success(request, 'Payment milestones created.')
@@ -15547,10 +15569,10 @@ def set_milestone_amounts(request, project_id):
     # would otherwise CREATE milestone rows on an OPEX or CAPEX site that has none. Asked
     # after the PM scope check, so a PM outside the site still gets the 404 and learns
     # nothing about its type.
+    residential_only = ('Milestone amounts are set on Residential sites only. '
+                        'No change was made.')
     if project.project_type != 'Residential':
-        return JsonResponse({'success': False,
-                             'error': 'Milestone amounts are set on Residential sites only. '
-                                      'No change was made.'})
+        return JsonResponse({'success': False, 'error': residential_only})
 
     # BD-2 (BD6/FR47, K1-K3): only the site's own active BD may set the amounts, and the
     # PM side as always (user_can_set_milestone_amounts — the same helper that draws the
@@ -15561,11 +15583,9 @@ def set_milestone_amounts(request, project_id):
     # is read, so a refused BD's input is never parsed. A refused PM never gets here (404
     # above). JSON with 403, not a bare 403: both callers show the JSON's error text, and
     # read any non-JSON answer as "Network error".
+    not_the_sites_bd = "Only this site's BD can set the amounts. No change was made."
     if not user_can_set_milestone_amounts(request.user, project):
-        return JsonResponse({'success': False,
-                             'error': "Only this site's BD can set the amounts. "
-                                      'No change was made.'},
-                            status=403)
+        return JsonResponse({'success': False, 'error': not_the_sites_bd}, status=403)
 
     try:
         data = json.loads(request.body)
@@ -15599,31 +15619,55 @@ def set_milestone_amounts(request, project_id):
     if not amounts:
         return JsonResponse({'success': False, 'error': 'No amounts provided.'})
 
-    # Contract value check — only when all three milestones will be non-null after this update
-    # FIN-M-L: every row's amount, blank ones included, is kept as the log's "old" value;
-    # `existing` is the same non-null subset the sum check always used. Still one query.
-    # The read is not locked, so a concurrent writer can make "old" stale; see the TODO
-    # in _log_milestone_changes().
-    previous = {m.milestone_name: m.amount for m in project.milestones.all()}
-    existing = {name: amount for name, amount in previous.items() if amount is not None}
-    merged = dict(existing)
-    merged.update(amounts)
-    if all(merged.get(n) is not None for n in ('M1', 'M2', 'M3')):
-        total = merged['M1'] + merged['M2'] + merged['M3']
-        contract = project.contract_value
-        if contract is not None and total != contract:
-            return JsonResponse({
-                'success': False,
-                'error': (
-                    f'Milestone amounts must sum to ₹{contract:,.0f} (contract value). '
-                    f'Current total: ₹{total:,.0f}. '
-                    f'Difference: ₹{abs(contract - total):,.0f}.'
-                ),
-            })
-
     try:
         saved_rows = {}   # FIN-M-B5-5a: the saved rows, for the recompute below
         with transaction.atomic():
+            # Race (OCF-0b, Y4): this save, the "Create M1 / M2 / M3" button and activation
+            # all create milestones. Each locks the project row, so they wait for one
+            # another, and the checks above are asked again here on the locked row.
+            #
+            # no_key=True, NOT the plain lock: a receipt being recorded or confirmed holds
+            # its milestone and then needs the site, because its log rows point at the
+            # project. Here we hold the site and then need the milestone. With the plain
+            # lock each waits for the other and Postgres fails one of them ("deadlock
+            # detected"); the lighter lock lets the log rows in, so nobody waits in a ring.
+            # It still waits for activation's plain lock and for another lock like itself.
+            project = get_object_or_404(Project.objects.select_for_update(no_key=True),
+                                        pk=project.pk, is_deleted=False)
+            # The three checks above, in the same order, on the locked row: a PM who no longer
+            # manages the site gets the 404; Residential only (an Admin can change a site's
+            # type); a BD who is no longer the site's BD gets the refusal.
+            if request.user.profile.role == 'PM' and not user_can_manage_project(request.user, project):
+                raise Http404
+            if project.project_type != 'Residential':
+                return JsonResponse({'success': False, 'error': residential_only})
+            if not user_can_set_milestone_amounts(request.user, project):
+                return JsonResponse({'success': False, 'error': not_the_sites_bd}, status=403)
+
+            # Contract value check — only when all three milestones will be non-null after
+            # this update. FIN-M-L: every row's amount, blank ones included, is kept as the
+            # log's "old" value; `existing` is the same non-null subset the sum check always
+            # used. Still one query. Read under the site lock, so of two amounts saves the
+            # second checks the sum against, and logs as "old", what the first one saved.
+            # The PM's one-milestone edit (update_milestone) takes no site lock and can
+            # still land in between, as before.
+            previous = {m.milestone_name: m.amount for m in project.milestones.all()}
+            existing = {name: amount for name, amount in previous.items() if amount is not None}
+            merged = dict(existing)
+            merged.update(amounts)
+            if all(merged.get(n) is not None for n in ('M1', 'M2', 'M3')):
+                total = merged['M1'] + merged['M2'] + merged['M3']
+                contract = project.contract_value
+                if contract is not None and total != contract:
+                    return JsonResponse({
+                        'success': False,
+                        'error': (
+                            f'Milestone amounts must sum to ₹{contract:,.0f} (contract value). '
+                            f'Current total: ₹{total:,.0f}. '
+                            f'Difference: ₹{abs(contract - total):,.0f}.'
+                        ),
+                    })
+
             for name, amount in amounts.items():
                 saved_rows[name], _created = PaymentMilestone.objects.update_or_create(
                     project=project, milestone_name=name,
@@ -15653,6 +15697,10 @@ def set_milestone_amounts(request, project_id):
         for name, _amount in changed:
             recompute_milestone_from_receipts(saved_rows[name], request.user.profile,
                                               'agreed amount set')
+    except Http404:
+        # The site was deleted, or the PM replaced, before the lock was taken: the same 404
+        # as the first check gives, not the "tell Admin" answer below.
+        raise
     except Exception:
         # FIN-M-B3b: the raw database error text used to go back to the browser. It is
         # logged for Admin instead and BD sees a plain message. A failure inside the
