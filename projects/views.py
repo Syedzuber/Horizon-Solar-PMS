@@ -4338,6 +4338,55 @@ def _fmt_field_value(value):
     return '' if value is None else str(value)
 
 
+def _site_fields_form(project, data=None):
+    """The "edit site fields" pop-up's form, each box with a hidden copy of the value it
+    showed when the pop-up was opened (`initial-<name>`), so the save can tell a box the
+    person changed from one that is only out of date (OCF-B2b, Q2).
+
+    Drawn again after a refused save, Django repeats the hidden copies that were posted,
+    never fresh ones: a fresh copy would pass an old value off as unchanged. A posted page
+    without a copy gets none, for the same reason."""
+    form = PostActivationFieldEditForm(data, instance=project)
+    for name in form._meta.fields:
+        form.fields[name].show_hidden_initial = data is None or f'initial-{name}' in data
+    return form
+
+
+def _site_fields_to_save(form, locked):
+    """What a valid pop-up form changes on `locked`, the site row as locked now:
+    (names to save, {name: message} for a box that changed in PMS meanwhile).
+
+    Compared as values, so 5 and 5.00 are the same, and '' and None are both "blank". A box
+    without its hidden copy is saved whenever it differs from the site, as before OCF-B2b."""
+    names, outdated = [], {}
+    for name in form._meta.fields:
+        field = form.fields[name]
+
+        def value_of(raw):
+            return field.to_python('' if raw is None else str(raw))
+
+        typed, now = value_of(form.cleaned_data[name]), value_of(getattr(locked, name))
+        shown = now
+        if field.show_hidden_initial:
+            try:
+                shown = value_of(form.data[f'initial-{name}'])
+            except ValidationError:
+                pass                      # not a copy this page wrote: treated as absent
+            if typed == shown:
+                continue                  # the person left this box alone
+        if typed == now:
+            continue
+        if shown != now:
+            words = ('it blank' if now is None
+                     else f'{now.day} {now:%b %Y}' if isinstance(now, date) else now)
+            outdated[name] = (
+                f'Nothing was saved. {field.label or name} was changed in PMS after you '
+                f'opened this window: PMS now has {words}. '
+                f'Close the window and open it again.')
+        names.append(name)
+    return names, outdated
+
+
 def _render_field_edit_modal_hx(request, project, form):
     """Render the post-activation field-edit modal body — for the GET load and for
     re-rendering with inline errors on a failed POST. Swapped into
@@ -4355,6 +4404,12 @@ def project_field_edit(request, project_id):
     commissioning date. Separate from project_edit (Draft-only, full form): this path
     is for NON-Draft projects, applies immediately with no approval gate, and writes
     one ProjectFieldEditLog row per CHANGED field (no-op fields are skipped).
+
+    ONLY THE BOXES THE PERSON CHANGED ARE SAVED (OCF-B2b, D8 and Q2), on the site row as
+    locked here. Before, the whole site was saved as it had been read, and an old size still
+    standing in an open pop-up went back too, so a contract value or a customer detail
+    written meanwhile (Order Confirmation's Confirm) could be lost without a log line. A
+    changed box that someone else changed as well refuses the whole save.
 
     Editing target_commissioning_date does NOT trigger due-date cascade recalculation
     (recalculate_from_task / calculate_due_dates are untouched) — the contractual
@@ -4380,20 +4435,32 @@ def project_field_edit(request, project_id):
         return redirect('project_overview', project_id=project.project_id)
 
     if request.method == 'POST':
-        # Capture originals BEFORE binding: ModelForm.is_valid() mutates `project` in
-        # place (construct_instance in _post_clean), so getattr after save() would
-        # already return the NEW values.
-        old_values = {name: getattr(project, name) for name, _ in ProjectFieldEditLog.FIELD_CHOICES}
-        form = PostActivationFieldEditForm(request.POST, instance=project)
+        form = _site_fields_form(project, request.POST)
+        outdated = {}
         if form.is_valid():
             profile = getattr(request.user, 'profile', None)
             reason  = form.cleaned_data.get('reason', '')
             changed = []
             with transaction.atomic():
-                form.save()
+                # Race: another save of this site (a Confirm, a second pop-up) waits here or
+                # is waited for, so the values compared and logged below are the true ones.
+                # no_key=True, as Confirm takes it: the plain lock would also block every
+                # insert that points at the site (OCF-0b).
+                # From here on `project` is that row; the form's own copy is not saved.
+                project = Project.objects.select_for_update(no_key=True).get(pk=project.pk)
+                names, outdated = _site_fields_to_save(form, project)
+                if outdated:
+                    names = []            # all or nothing
+                old_values = {name: getattr(project, name) for name in names}
+                for name in names:
+                    setattr(project, name, form.cleaned_data[name])
+                if names:
+                    # Named fields only. Project has no auto_now field; one added later must
+                    # be named here too (tests_ocf_b2b pins that there is none).
+                    project.save(update_fields=names)
                 for name, _ in ProjectFieldEditLog.FIELD_CHOICES:
-                    new_val = getattr(project, name)
-                    if old_values[name] != new_val:  # skip no-op edits — no audit noise
+                    if name in names:  # skip no-op edits — no audit noise
+                        new_val = getattr(project, name)
                         ProjectFieldEditLog.objects.create(
                             project=project,
                             field_name=name,
@@ -4418,6 +4485,9 @@ def project_field_edit(request, project_id):
                 # once, with no write.
                 if ProjectFieldEditLog.DC_CAPACITY_KW in changed:
                     transaction.on_commit(lambda: schedule_site_safely(project, profile))
+        for name, message in outdated.items():
+            form.add_error(name, message)
+        if form.is_valid():
             if changed:
                 messages.success(request, f"Updated {len(changed)} field{'' if len(changed) == 1 else 's'}.")
             else:
@@ -4434,11 +4504,12 @@ def project_field_edit(request, project_id):
         # Invalid submit → re-render the modal with inline errors (HTMX), else redirect.
         if _is_hx(request):
             return _render_field_edit_modal_hx(request, project, form)
-        messages.error(request, 'Please correct the errors and try again.')
+        messages.error(request, ' '.join(outdated.values())
+                       or 'Please correct the errors and try again.')
         return redirect('project_overview', project_id=project.project_id)
 
     # GET → modal body prefilled from the current instance values.
-    form = PostActivationFieldEditForm(instance=project)
+    form = _site_fields_form(project)
     return _render_field_edit_modal_hx(request, project, form)
 
 
