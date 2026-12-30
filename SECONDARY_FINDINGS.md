@@ -1715,3 +1715,11 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 ## From PD-4 — PMS Daily adds IPGCL Clean and becomes two pages (2026-12-29)
 
 - **The notification screen still describes one image and the old headline.** `pms_daily_report` in `notify_registry.py` says "the image to each named recipient", its headline sample reads "Delhi 3/15 mobilised sites updated · Bhopal 11/19", and a comment says "the one PNG". The report now sends two images and names each tender by program. Only the wording and the preview sample are out of date; what is sent is right. The file was closed to this session. Log only.
+
+## From OCF-0 — Activating a site never creates M1–M3 twice (2026-12-30)
+
+- **Two sets of milestones are still possible at the same instant.** The "Create M1 / M2 / M3" button and the amounts save do not take the site's row lock. If either runs at the same moment as an activation, or as the other, a name can still be stored twice. Both were closed to this session (answer A5). To be closed by a database rule in OCF-0b.
+- **One production site already holds two sets:** HRP-CAP-2026-001 (CAPEX, deleted), six rows (all Pending with no amounts in the local copy). No Draft site holds milestones (production, 30 Dec). In the local copy its log has one activation, which fits the button followed by Activate, both open to a CAPEX site in August. No data was changed. OCF-0b's rule must allow for these rows or they must be dealt with first. They may also explain part of the 12 milestone rows on non-Residential sites (B28).
+- **The Finance Head's milestone history does not show a partial creation.** It looks for lines that open "Payment milestones M1". When activation adds only some, the line reads "Payment milestones created: M2, M3"; the project's activity shows it, that history does not. Left as it is (answer Q3).
+- **A milestone first created by saving its amount has no description.** The card then shows the amount without a line such as "On Material Supply". Activation leaves it blank (answer Q4). The wording is to be decided later.
+- **`milestone_create` still says it is only a fallback for older projects.** Its button is also offered on a Draft site. For the next session that opens it: correct the docstring. Log only.

@@ -4502,7 +4502,7 @@ def project_activate(request, project_id):
     """
     Activate a Draft project: sets status=Active, stamps activated_at, assigns
     the designer, attaches the Residential template (phases + tasks), and
-    creates M1/M2/M3 milestones.
+    creates the M1/M2/M3 milestones the site does not have yet (OCF-0).
     A designer must be selected before activation — this is what makes the
     project visible on the Design dashboard once Design tasks are seeded.
     All DB writes are wrapped in transaction.atomic() — a failure rolls back everything.
@@ -4542,7 +4542,23 @@ def project_activate(request, project_id):
     designer = get_object_or_404(UserProfile, pk=assigned_design_id, role='Design', is_active=True)
 
     with transaction.atomic():
-        _prev_project_status = project.status   # 'Draft' — checked above
+        # Race (OCF-0, Z2): two activations of one site — a double click, or the PM and a
+        # coordinator together — serialise on the project row lock. The checks above read
+        # an unlocked row, so both are asked again here on the locked one. The locked row
+        # also replaces the earlier copy, so save() below cannot put back a stale value.
+        # Nothing above sets a value on `project`, so nothing is lost by the swap.
+        project = get_object_or_404(Project.objects.select_for_update(),
+                                    pk=project.pk, is_deleted=False)
+        # The site's assigned PM or one of its coordinators, as above. A PM replaced since
+        # the first check no longer manages the site and is refused with the same 404.
+        if not _pm_owns_project(request, project):
+            raise Http404
+        # The second of two activations finds the site Active and writes nothing.
+        if project.status != 'Draft':
+            messages.warning(request, 'Project is already active.')
+            return redirect('project_overview', project_id=project.project_id)
+
+        _prev_project_status = project.status   # 'Draft' — checked on the locked row
         project.assigned_design = designer
         project.status = 'Active'
         project.activated_at = timezone.now()
@@ -4562,7 +4578,21 @@ def project_activate(request, project_id):
             ('M2', 'On Material Supply'),
             ('M3', 'On Commissioning'),
         ]
-        for name, desc in milestone_defaults:
+        # OCF-0 (Z1): only the missing milestones are created. A Draft can already hold
+        # them (milestone_create, set_milestone_amounts), and an existing row keeps its
+        # amount, status, dates and receipts. One query: how many rows this site has under
+        # each name; order_by() drops the model's default ordering, which is not needed.
+        rows_by_name = Counter(PaymentMilestone.objects.filter(project=project)
+                               .order_by().values_list('milestone_name', flat=True))
+        # Z3: a name held twice is reported, never merged, deleted or chosen between.
+        # A person decides; activation carries on.
+        repeated = sorted(name for name, count in rows_by_name.items() if count > 1)
+        if repeated:
+            logger.warning('project_activate: %s already holds more than one row for %s; '
+                           'none added', project.project_id, ', '.join(repeated))
+        missing = [(name, desc) for name, desc in milestone_defaults
+                   if not rows_by_name[name]]
+        for name, desc in missing:
             PaymentMilestone.objects.create(
                 project=project,
                 milestone_name=name,
@@ -4573,7 +4603,14 @@ def project_activate(request, project_id):
     # Log project activation after the transaction commits
     log_activity(project, request.user.profile, f"Activated project: {project.project_id}", entity_type='Project', entity_id=project.pk, action_code='project_activated')
     # FIN-M-L (R15): the milestones' own creation line, after the commit like the line above.
-    _log_milestones_created(project, request.user.profile)
+    # OCF-0: it says only what this activation created. All three: the usual line. Some:
+    # those named. None: no line, as in milestone_create.
+    if len(missing) == len(milestone_defaults):
+        _log_milestones_created(project, request.user.profile)
+    elif missing:
+        log_activity(project, request.user.profile,
+                     'Payment milestones created: ' + ', '.join(name for name, _ in missing),
+                     entity_type='Milestone', action_code='milestone_updated')
 
     if project.project_type == 'Residential':
         # Count the rows actually created rather than restating the template size — the
