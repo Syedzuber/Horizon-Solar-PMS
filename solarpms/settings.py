@@ -18,6 +18,15 @@ ALLOWED_HOSTS = config('ALLOWED_HOSTS', cast=Csv())
 # Alphanumeric token checked on every incoming Zoho webhook request
 ZOHO_WEBHOOK_SECRET = config('ZOHO_WEBHOOK_SECRET', default='')
 
+# LEAD-1: the read-only Zoho CRM connection of send_new_leads (projects/zoho_client.py).
+# Set in Railway only; blank anywhere else, where the command then stops before any call.
+ZOHO_CLIENT_ID     = config('ZOHO_CLIENT_ID', default='')
+ZOHO_CLIENT_SECRET = config('ZOHO_CLIENT_SECRET', default='')
+ZOHO_REFRESH_TOKEN = config('ZOHO_REFRESH_TOKEN', default='')
+# API name of the Leads "Next Action" pick list, shown under a lead's follow-up date.
+# Blank = not shown. Letters, digits and underscore only (leads_daily.check_field).
+ZOHO_LEAD_NEXT_ACTION_FIELD = config('ZOHO_LEAD_NEXT_ACTION_FIELD', default='')
+
 # ---------------------------------------------------------------------------
 # Supabase file storage
 # ---------------------------------------------------------------------------

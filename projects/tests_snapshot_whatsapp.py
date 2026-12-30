@@ -176,7 +176,7 @@ class RegistryTests(SimpleTestCase):
 
     def test_only_the_snapshot_event_is_command_only(self):
         self.assertEqual([code for code, e in NOTIFICATION_EVENTS.items() if e.command_only],
-                         [EVENT, 'pms_daily_report'])
+                         [EVENT, 'pms_daily_report', 'new_leads_daily'])
 
 
 class CommandOnlyGuardTests(TestCase):

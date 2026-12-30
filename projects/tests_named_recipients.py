@@ -564,7 +564,8 @@ class ShippedRegistryTests(TestCase):
 
     def test_the_events_that_take_named_recipients(self):
         self.assertEqual([c for c, e in NOTIFICATION_EVENTS.items() if e.named_recipients],
-                         ['grn_recorded', 'daily_dashboard_snapshot', 'pms_daily_report'])
+                         ['grn_recorded', 'daily_dashboard_snapshot', 'pms_daily_report',
+                          'new_leads_daily'])
 
     def test_the_flag_defaults_to_false(self):
         field = {f.name: f for f in dataclasses.fields(NotificationEvent)}

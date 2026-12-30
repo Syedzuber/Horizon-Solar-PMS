@@ -403,6 +403,25 @@ def _pms_daily_whatsapp_params(values):
     return [values['report_day']]
 
 
+# --- LEAD-1: the daily new-leads template ----------------------------------------------
+# daily_new_leads, English, UTILITY, as Zuber submitted it to Interakt on 30 Dec 2026
+# (quoted, not edited): an IMAGE header, the footer "Horizon Renewable Power" (not a
+# variable, not sent), no buttons, and this body with three variables.
+NEW_LEADS_WA_BODY = (
+    'New leads report for {{1}}.\n\n'
+    'New leads received: {{2}}\n'
+    'Open leads overdue or without a follow-up date: {{3}}\n\n'
+    'The image shows source, status and next action. Figures are from Zoho CRM.\n\n'
+    'Thanks'
+)
+
+
+def _new_leads_whatsapp_params(values):
+    """The body of daily_new_leads: [date, new leads, leads needing attention]. The header
+    is the image, whose signed link the command supplies (header_media='image')."""
+    return [values['report_day'], values['new_leads'], values['attention']]
+
+
 def _dc_whatsapp_params(values):
     """[header, *body] for both challan templates, in Interakt's registered order:
     site code | first name, DC number, site name, material, delivery date, link.
@@ -2183,6 +2202,46 @@ NOTIFICATION_EVENTS = _build_registry([
             header_text='', body_text=SNAPSHOT_WA_BODY,
             header_fixed_chars=0, body_fixed_chars=64, param_count=2,
             params=_pms_daily_whatsapp_params, header_media=HEADER_MEDIA_IMAGE),
+    ),
+
+    # --- LEAD-1: yesterday's new leads, from Zoho CRM -----------------------------------
+    # Sent by the send_new_leads command (9 AM IST Railway cron) as one WhatsApp image.
+    # WhatsApp only: no email leg. The named recipients are the whole list; the code names
+    # nobody. WhatsApp is paused by rule until Admin switches it on after a phone test.
+    # In-app is never paused, so the one-line notice reaches everyone on the list from the
+    # day they are added: it holds the date and counts only, never a lead's details (L6).
+    NotificationEvent(
+        code='new_leads_daily',
+        label='New Leads (yesterday)',
+        module='Dashboard',
+        tier=TIER_KNOW,
+        channels=('whatsapp',),
+        variables=(
+            Variable('report_day', 'The day the new leads came in, e.g. 29 Dec 2026',
+                     '29 Dec 2026'),
+            Variable('new_leads', 'How many new leads came in that day', '2'),
+            Variable('attention', 'Open leads that are overdue or have no follow-up date',
+                     '1'),
+        ),
+        in_app_text=('New leads on {{ report_day }}: {{ new_leads }}. Open leads overdue or '
+                     'without a follow-up date: {{ attention }}.'),
+        default_subject='',
+        default_body='',
+        button_label='',
+        recipients_rule=('Only the named recipients below; the code names nobody. Sent '
+                         'once a day by the send_new_leads command (9 AM IST cron) for '
+                         'the day before. Its --to option sends to one person instead '
+                         'of the list. WhatsApp: the image to each named recipient\'s '
+                         'own number, with the daily_new_leads template. The in-app line '
+                         'goes to everyone on the list even while WhatsApp is paused.'),
+        default_state='paused',
+        named_recipients=True,
+        command_only=True,
+        whatsapp=WhatsAppSpec(
+            template='daily_new_leads', language='en',
+            header_text='', body_text=NEW_LEADS_WA_BODY,
+            header_fixed_chars=0, body_fixed_chars=177, param_count=4,
+            params=_new_leads_whatsapp_params, header_media=HEADER_MEDIA_IMAGE),
     ),
 
     # --- DW-14D: BOQ formula changes (formula_versions, the draft services) ------------
