@@ -202,6 +202,9 @@ from .receipts import (STATE_WAITING, receipt_record_state, receipts_live,
 # and the CEO figure, read only while the switch is on. Not circular: client_money
 # imports models, money_format and receipts, none of which imports this module at load.
 from .client_money import client_payment_owed, milestone_money
+# OCF-B1: who is shown the Order Confirmation button. Not circular: order_confirmation
+# imports forms, models, permissions and site_bd, none of which imports this module.
+from .order_confirmation import form_is_open_to
 from .forms import UserCreateForm, UserEditForm, AdminUserEditForm, ProjectCreateForm, ProjectEditForm, PostActivationFieldEditForm, SiteBdForm, TaskAddForm, VendorForm, ProgramForm, SNAPSHOT_SWITCH_ROLES, OpexSiteForm, BOQItemMasterForm, StockLocationForm, normalize_program_code, check_typed_date, TYPED_DATE_FLOOR
 from .forms import catalogue_snapshot, log_catalogue_change  # B-0: catalogue before/after log
 from .notify_registry import NOTIFICATION_EVENTS  # T2: the send-records Event filter's choices
@@ -16749,6 +16752,11 @@ def project_overview(request, project_id):
         # user already loaded by select_related, so no query.
         'site_bd_inactive':            (project.bd_id is not None
                                         and not profile_is_active_bd(project.bd)),
+        # OCF-B1: the header's Order Confirmation button. The switch is asked first, so with
+        # it off this costs nothing; on, one EXISTS on a Cancelled site and none elsewhere
+        # (is_assigned_pm saves the coordinator lookup).
+        'show_order_confirmation':     form_is_open_to(request.user, project,
+                                                       can_manage=is_assigned_pm),
         'can_assign_design':           can_assign_design,
         'show_design_selector':        show_design_selector,
         'design_candidates':           design_candidates,

@@ -6857,3 +6857,76 @@ def user_can_open_approval_attachment(user, attachment):
         return False
     # The approval page's audience; anyone it refuses is blocked from its files too.
     return user_can_view_approval_request(user, attachment.request)
+
+
+# ---------------------------------------------------------------------------
+# OCF-B1 (30 Dec 2026) — the Order Confirmation form: who may read it, who may type in it.
+# There is no price on the form. projects/order_confirmation.py asks the edit rule AGAIN
+# under the site's row lock.
+# ---------------------------------------------------------------------------
+
+#: A1: the form exists on Residential sites only.
+ORDER_CONFIRMATION_PROJECT_TYPE = 'Residential'
+
+#: Who reads every site's form besides the site's own BD and PM side (A2).
+ORDER_CONFIRMATION_READ_ROLES = frozenset({'Finance', 'CEO', 'Admin', 'System Admin'})
+
+
+def order_confirmation_site_editable(project):
+    """True on a Residential site that is activated, not Cancelled and not deleted (A1):
+    Active, In Progress, On Hold, and Completed, so an older customer's form can still be
+    entered. No query: reads loaded fields."""
+    return (project is not None and not project.is_deleted
+            and project.project_type == ORDER_CONFIRMATION_PROJECT_TYPE
+            and project.status in project.WORK_OPEN_SITE_STATUSES)
+
+
+def user_can_edit_order_confirmation(user, project):
+    """True when `user` may save `project`'s Order Confirmation draft (A1).
+
+    Allowed: the site's own active BD (user_is_site_bd), on a site that takes the form
+    (order_confirmation_site_editable). Blocked, and why: every other BD, and a BD who was
+    replaced, because the form belongs to the person who sold this site; the PM side,
+    Finance, CEO and Admin, who read it; everyone on a Draft, Cancelled, deleted, RESCO or
+    CAPEX site. No query.
+    """
+    return order_confirmation_site_editable(project) and user_is_site_bd(user, project)
+
+
+def user_can_view_order_confirmation(user, project, can_manage=None):
+    """True when `user` may read `project`'s Order Confirmation (A1, A2, and the OCF-B1
+    answers Q1 and Q2).
+
+    Allowed, on an activated Residential site that is not deleted:
+      * the site's own active BD;
+      * the PM side (user_can_manage_project: assigned PM and Coordinators);
+      * active Finance, CEO, Admin and System Admin.
+    Blocked, and why:
+      * any other BD, even as this site's PM or Coordinator (Q1): each BD's customers are
+        their own, and every BD can open every site page;
+      * a PM who sees the site only as its QA/QC engineer, SCM, Site Engineers and Design:
+        the form holds the customer's personal details and they do not need them;
+      * anyone whose profile or login is inactive.
+    A CANCELLED SITE IS STILL READABLE (Q2: Finance may need the form for a refund), but
+    only when a form exists. That second half needs a query, so the caller asks it:
+    order_confirmation.form_is_open_to().
+
+    `can_manage` is the caller's user_can_manage_project() answer when it has one
+    (project_overview, the task row), so asking costs no query there.
+    """
+    if not (order_confirmation_site_editable(project)
+            or (project is not None and not project.is_deleted
+                and project.project_type == ORDER_CONFIRMATION_PROJECT_TYPE
+                and project.status == PROJECT_STATUS_CANCELLED)):
+        return False
+    if user_is_site_bd(user, project):
+        return True
+    profile = _user_and_profile_active(user)
+    # Q1: a BD who is not this site's BD is refused before the PM-side arm is asked.
+    if profile is None or profile.role == SITE_BD_ROLE:
+        return False
+    if profile.role in ORDER_CONFIRMATION_READ_ROLES:
+        return True
+    if can_manage is None:
+        can_manage = user_can_manage_project(user, project)
+    return bool(can_manage)

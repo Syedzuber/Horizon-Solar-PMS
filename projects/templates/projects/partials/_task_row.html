@@ -22,7 +22,7 @@ Expected context:
                                   option below and the compact approval block
   oob                          — when True, mark the <tr> for out-of-band swap
 {% endcomment %}
-{% load duplicate_tags mirror_tags receipt_tags %}
+{% load duplicate_tags mirror_tags order_confirmation_tags receipt_tags %}
 {% comment %}An N/A row is DE-EMPHASISED, NEVER HIDDEN. The work was ruled out of scope,
    not deleted, and a PM has to be able to see what they excluded in order to reverse
    it — a hidden row is an un-auditable one. Opacity only: the row keeps its position,
@@ -42,6 +42,9 @@ Expected context:
         aria-label="Drag to reorder {{ task.task_name }}"><svg width="12" height="14" viewBox="0 0 12 18" fill="currentColor" aria-hidden="true"><circle cx="3" cy="3" r="1.6"></circle><circle cx="9" cy="3" r="1.6"></circle><circle cx="3" cy="9" r="1.6"></circle><circle cx="9" cy="9" r="1.6"></circle><circle cx="3" cy="15" r="1.6"></circle><circle cx="9" cy="15" r="1.6"></circle></svg></button>{% endif %}{{ task.task_order }}</td>
   <td><a href="{% url 'task_detail' project.project_id task.pk %}"
          class="text-decoration-none text-body small">{{ task.task_name }}</a>
+    {# OCF-B1: the way to the Order Confirmation form, on that task's row only (order_confirmation_tags.py). #}
+    {% order_confirmation_link task as show_order_confirmation_link %}
+    {% if show_order_confirmation_link %}<a href="{% url 'order_confirmation_form' project.project_id %}" class="small ms-1" data-order-confirmation-link>Open form</a>{% endif %}
     {% if task.location_label %}
       <span class="badge rounded-pill bg-success-subtle text-success-emphasis border border-success-subtle ms-1"
             style="font-size:.62rem;font-weight:500;vertical-align:middle;" title="Location on this site">

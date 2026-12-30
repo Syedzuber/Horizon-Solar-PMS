@@ -12774,3 +12774,206 @@ class TenderDocumentOpen(models.Model):
 
     def __str__(self):
         return f"{self.document_id} opened by {self.user_id} at {self.opened_at}"
+
+
+# ---------------------------------------------------------------------------
+# OCF-B1 — the Order Confirmation: what the customer ordered, typed by the site's BD
+# ---------------------------------------------------------------------------
+
+#: The states a customer's address may name (28 states, 8 union territories). Stored as
+#: the name itself. Project.state is free text and holds many spellings;
+#: order_confirmation.STATE_SPELLINGS maps them onto this list.
+INDIAN_STATES = (
+    'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa',
+    'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala',
+    'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland',
+    'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura',
+    'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
+    'Andaman and Nicobar Islands', 'Chandigarh',
+    'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh',
+    'Lakshadweep', 'Puducherry',
+)
+
+
+class OrderConfirmation(models.Model):
+    """The Order Confirmation of one Residential site (ruling OCF12): one per project, with
+    versions. The BD's typing, a later paper reader and the customer's acceptance all act on
+    this one record.
+
+    projects/order_confirmation.py is the ONLY writer: no save() override, no signal, and not
+    registered in Django admin, where an edit would skip its checks. A row exists only after
+    the BD's first save; opening the page creates nothing.
+    """
+
+    # PROTECT: PMS soft-deletes projects, and a hard delete of a site that holds an order
+    # confirmation is refused, never cascaded. OneToOne makes "one per project" a database rule.
+    project = models.OneToOneField(
+        Project, on_delete=models.PROTECT, related_name='order_confirmation')
+    created_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT, related_name='+')
+    created_at = models.DateTimeField(default=timezone.now)  # stamped by the writer, as on receipts
+
+    def __str__(self):
+        return f'Order Confirmation of {self.project_id}'
+
+
+class OrderConfirmationVersion(models.Model):
+    """One version of an Order Confirmation: the values, where each came from, and its state.
+
+    FROZEN ONCE SENT (ruling OCF13): only a draft may change, and the writer refuses any
+    other state. OCF-B1 creates drafts only.
+
+    A DRAFT MAY HAVE GAPS (A8): every value is optional here. What is still missing is
+    listed on the page by order_confirmation.missing_details(), never refused.
+
+    KYC IS YES/NO ONLY (A7): no column here holds an Aadhaar number, and the writer refuses a
+    12-digit number typed into a text box.
+
+    TYPED COLUMNS, NOT JSON, so the database keeps types and precision, and the later PDF,
+    comparison and money sessions can query them. Only `sources` is JSON: it is one short
+    label per field, checked by the writer.
+    """
+
+    DRAFT      = 'draft'
+    SENT       = 'sent'
+    ACCEPTED   = 'accepted'
+    SUPERSEDED = 'superseded'
+    STATE_CHOICES = [
+        (DRAFT, 'Draft'), (SENT, 'Sent'), (ACCEPTED, 'Accepted'), (SUPERSEDED, 'Superseded'),
+    ]
+
+    # Where a value came from (A5). OCF-B1 writes `project` and `typed`; the other three are
+    # reserved for the Zoho proposal, the Zoho deal and the paper reader.
+    SOURCE_PROJECT  = 'project'
+    SOURCE_TYPED    = 'typed'
+    SOURCE_PROPOSAL = 'proposal'
+    SOURCE_DEAL     = 'deal'
+    SOURCE_READ     = 'read'
+    SOURCES = (SOURCE_PROJECT, SOURCE_TYPED, SOURCE_PROPOSAL, SOURCE_DEAL, SOURCE_READ)
+
+    # Field choices. Stored values are short words; labels are what the page prints.
+    CUSTOMER_STATE_CHOICES = [(name, name) for name in INDIAN_STATES]
+    LOAD_UNIT_KW, LOAD_UNIT_KVA = 'kW', 'kVA'
+    LOAD_UNIT_CHOICES = [(LOAD_UNIT_KW, 'kW'), (LOAD_UNIT_KVA, 'kVA')]
+    DISCOM_OTHER = 'other'
+    DISCOM_CHOICES = [
+        ('bses_rajdhani', 'BSES Rajdhani'), ('bses_yamuna', 'BSES Yamuna'),
+        ('tata_power', 'Tata Power'), ('pvvnl', 'PVVNL'), (DISCOM_OTHER, 'Other'),
+    ]
+    MODULE_DCR_CHOICES = [('dcr', 'DCR'), ('non_dcr', 'Non-DCR')]
+    PHASE_CHOICES = [('single', 'Single'), ('three', 'Three')]
+    INSTALLATION_TYPE_CHOICES = [
+        ('on_grid', 'On-grid'), ('off_grid', 'Off-grid'), ('hybrid', 'Hybrid')]
+    BILL_CORRECTION_CHOICES = [
+        ('none', 'None'), ('name', 'Name change'), ('phase', 'Phase change'),
+        ('load', 'Load change'),
+    ]
+    PAYMENT_FINANCING = 'financing'
+    PAYMENT_MODE_CHOICES = [('direct', 'Direct'), (PAYMENT_FINANCING, 'Financing')]
+    EMI_STATUS_CHOICES = [
+        ('pending', 'Pending'), ('accepted', 'Accepted'), ('rejected', 'Rejected')]
+    SITE_UNDER_DEVELOPMENT = 'under_development'
+    SITE_READINESS_CHOICES = [
+        ('ready', 'Ready'), (SITE_UNDER_DEVELOPMENT, 'Under development')]
+
+    order_confirmation = models.ForeignKey(
+        OrderConfirmation, on_delete=models.PROTECT, related_name='versions')
+    number = models.PositiveSmallIntegerField()  # 1, 2, 3 … within one order confirmation
+    state = models.CharField(max_length=10, choices=STATE_CHOICES, default=DRAFT)
+    save_count = models.PositiveIntegerField(default=1)  # +1 on every save; a page opened before another save is out of date (A9)
+    sources = models.JSONField(default=dict, blank=True)  # {field name: one of SOURCES}; a blank field has no entry
+
+    # default=, not auto_now(_add): the writer stamps these itself, the receipts precedent.
+    created_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT, related_name='+')
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_by = models.ForeignKey('UserProfile', on_delete=models.PROTECT, related_name='+')
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    # -- Customer --
+    customer_name = models.CharField(max_length=200, blank=True, default='')  # Project.customer_name's length
+    address = models.TextField(blank=True, default='')
+    pin_code = models.CharField(max_length=6, blank=True, default='')
+    city = models.CharField(max_length=50, blank=True, default='')  # Project.city's length
+    customer_state = models.CharField(max_length=50, choices=CUSTOMER_STATE_CHOICES, blank=True, default='')  # "State" on the page; `state` above is the version's own
+    mobile = models.CharField(max_length=10, blank=True, default='')  # ten digits only; +91, a leading 0, spaces and dashes are removed
+    email = models.EmailField(blank=True, default='')  # the one optional detail (A8)
+    order_date = models.DateField(null=True, blank=True)
+    bill_name = models.CharField(max_length=200, blank=True, default='')  # name on the electricity bill
+    property_owner = models.CharField(max_length=200, blank=True, default='')  # the owner's name
+
+    # -- Project --
+    size_kw = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)  # Project.dc_capacity_kw's precision, which it will be written to
+    sanctioned_load = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    sanctioned_load_unit = models.CharField(max_length=3, choices=LOAD_UNIT_CHOICES, blank=True, default='')  # blank while there is no load
+    discom = models.CharField(max_length=20, choices=DISCOM_CHOICES, blank=True, default='')
+    discom_other = models.CharField(max_length=100, blank=True, default='')  # only with discom 'other'
+    module_make = models.CharField(max_length=100, blank=True, default='')
+    module_type = models.CharField(max_length=100, blank=True, default='')
+    module_dcr = models.CharField(max_length=10, choices=MODULE_DCR_CHOICES, blank=True, default='')
+    module_rating_w = models.PositiveIntegerField(null=True, blank=True)  # watts per module, a whole number
+    inverter_make = models.CharField(max_length=100, blank=True, default='')
+    inverter_rating_kw = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True)
+    phase = models.CharField(max_length=10, choices=PHASE_CHOICES, blank=True, default='')
+    roof_type = models.CharField(max_length=100, blank=True, default='')
+    structure_type = models.CharField(max_length=100, blank=True, default='')
+    installation_type = models.CharField(max_length=10, choices=INSTALLATION_TYPE_CHOICES, blank=True, default='')
+    om_promised = models.CharField(max_length=200, blank=True, default='')  # O&M promised to the customer, in words
+    subsidy_required = models.BooleanField(null=True, blank=True)  # None = not answered, never "No"
+    design_approved = models.BooleanField(null=True, blank=True)  # None = not answered
+    bill_correction = models.CharField(max_length=10, choices=BILL_CORRECTION_CHOICES, blank=True, default='')
+
+    # -- Payment details (no amounts) --
+    payment_mode = models.CharField(max_length=10, choices=PAYMENT_MODE_CHOICES, blank=True, default='')
+    emi_status = models.CharField(max_length=10, choices=EMI_STATUS_CHOICES, blank=True, default='')  # only with Financing
+
+    # -- Site --
+    site_readiness = models.CharField(max_length=20, choices=SITE_READINESS_CHOICES, blank=True, default='')
+    ready_expected_date = models.DateField(null=True, blank=True)  # only while under development
+
+    # -- KYC: is the paper in hand? None = not answered. Never a number (A7). --
+    kyc_electricity_bill = models.BooleanField(null=True, blank=True)
+    kyc_pan = models.BooleanField(null=True, blank=True)
+    kyc_aadhaar = models.BooleanField(null=True, blank=True)
+    kyc_property_tax = models.BooleanField(null=True, blank=True)
+    kyc_cancelled_cheque = models.BooleanField(null=True, blank=True)
+    kyc_photo = models.BooleanField(null=True, blank=True)
+    # The next four only with Financing.
+    kyc_salary_slips = models.BooleanField(null=True, blank=True)
+    kyc_bank_statement = models.BooleanField(null=True, blank=True)
+    kyc_gst_certificate = models.BooleanField(null=True, blank=True)
+    kyc_itr = models.BooleanField(null=True, blank=True)
+
+    # -- For later sessions: written by nothing and shown nowhere in OCF-B1. --
+    project_cost = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)  # Project.contract_value's precision
+    payment_term_1_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    payment_term_2_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    payment_term_3_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+
+    class Meta:
+        ordering = ['order_confirmation', 'number']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['order_confirmation', 'number'], name='ocf_version_number_unique'),
+            # One draft at a time: two drafts would each look like the current one.
+            models.UniqueConstraint(
+                fields=['order_confirmation'], condition=models.Q(state='draft'),
+                name='ocf_one_draft'),
+            models.CheckConstraint(
+                condition=models.Q(state__in=['draft', 'sent', 'accepted', 'superseded']),
+                name='ocf_version_state_valid'),
+            models.CheckConstraint(
+                condition=models.Q(size_kw__isnull=True) | models.Q(size_kw__gt=0),
+                name='ocf_size_positive'),
+            models.CheckConstraint(
+                condition=models.Q(sanctioned_load__isnull=True) | models.Q(sanctioned_load__gt=0),
+                name='ocf_load_positive'),
+            models.CheckConstraint(
+                condition=models.Q(module_rating_w__isnull=True) | models.Q(module_rating_w__gt=0),
+                name='ocf_module_rating_positive'),
+            models.CheckConstraint(
+                condition=(models.Q(inverter_rating_kw__isnull=True)
+                           | models.Q(inverter_rating_kw__gt=0)),
+                name='ocf_inverter_rating_positive'),
+        ]
+
+    def __str__(self):
+        return f'Version {self.number} ({self.state}) of order confirmation {self.order_confirmation_id}'

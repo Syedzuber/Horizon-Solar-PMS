@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block title %}Order Confirmation — {{ project.project_id }}{% endblock %}
+
+{% block extra_head %}
+<style>
+  .oc-page { max-width: 640px; }
+  .oc-page .text-break { word-break: break-word; }
+  /* Thumb-sized boxes and choices. 16px text, so a phone does not zoom in on a tap. */
+  .oc-page .form-control, .oc-page .form-select { min-height: 44px; font-size: 1rem; }
+  .oc-choice .btn { min-height: 44px; display: flex; align-items: center; justify-content: center; }
+  .oc-jump a { display: inline-block; padding: .3rem .1rem; }
+  /* A jump link must not put its field under the top edge or the Save bar. */
+  .oc-field { scroll-margin-top: 16px; scroll-margin-bottom: 96px; }
+  .oc-field .form-control, .oc-field .form-select { scroll-margin-top: 48px; scroll-margin-bottom: 96px; }
+  .oc-save { position: sticky; bottom: 0; z-index: 5; background: #f4f6f9; border-top: 1px solid #dee2e6; padding: .75rem 0; }
+  /* A5: while the phone keyboard is open the bar goes back to its place at the end of the
+     form, so it cannot cover the box being typed in. Set by the script below. */
+  .oc-typing .oc-save { position: static; }
+  @media (max-width: 575.98px) {
+    /* .container gives 12px each side; 4px more makes the 16px phone gutter. */
+    .oc-page { padding-left: 4px; padding-right: 4px; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+{% comment %}OCF-B1 Order Confirmation. views_order_confirmation decides who gets here and whether
+   as a form (the site's own BD, on a draft) or as plain text (`form` is None). Plain form
+   POST, no XHR. The server enforces every rule; the script only shows and hides the fields
+   that depend on another answer, warns before unsaved values are lost, and keeps the Save
+   bar out of the way of the phone keyboard.{% endcomment %}
+<div class="oc-page mx-auto" id="oc-page">
+  <div class="mb-3">
+    <a href="{% url 'project_overview' project.project_id %}" class="text-decoration-none text-muted">&larr; Back to {{ project.project_id }}</a>
+  </div>
+
+  <div class="mb-3">
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <h1 class="h4 mb-0">Order Confirmation</h1>
+      {% if version %}<span class="badge bg-secondary" data-version-state>{{ version.get_state_display }}</span>{% endif %}
+    </div>
+    <div class="small text-muted text-break">{{ project.customer_name }}{% if version %} · Saved by {{ saved_by }}, {{ version.updated_at|date:"j M Y, g:i a" }}{% endif %}</div>
+  </div>
+
+  {% if cancelled %}
+    <div class="alert alert-secondary" role="status" data-cancelled>This site is cancelled. The form can be read but not changed.</div>
+  {% elif no_bd %}
+    <div class="alert alert-warning" role="status" data-no-bd>No BD is set for this site. Ask the PM to set the BD.</div>
+  {% endif %}
+
+  {% if refused == 'old_page' %}
+    {# A9 and Q8: said first, with a count and a way to each field that differs. #}
+    <div class="alert alert-danger" role="alert" data-old-page>
+      <div class="fw-semibold">Not saved. This form was saved{% if version %} by {{ saved_by }}, {{ version.updated_at|date:"j M Y, g:i a" }},{% endif %} after you opened this page.</div>
+      {% with n=form.differing|length %}
+        {% if n %}
+          <div data-differ-count>{{ n }} detail{{ n|pluralize }} differ{{ n|pluralize:"s," }} from what is saved.</div>
+          <div class="oc-jump">{% for f in form.differing %}<a href="#f-{{ f.name }}">{{ f.label }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</div>
+        {% else %}
+          <div data-differ-count>Nothing on your page differs from what is saved.</div>
+        {% endif %}
+      {% endwith %}
+      <div>What you typed is still here. To keep it, press Save draft again.</div>
+    </div>
+  {% elif refused == 'values' %}
+    {% with wrong=form.wrong_fields %}
+    <div class="alert alert-danger" role="alert" data-wrong-values>
+      <div class="fw-semibold">Not saved. {{ wrong|length }} detail{{ wrong|length|pluralize }} need{{ wrong|length|pluralize:"s," }} correcting.</div>
+      <div class="oc-jump">{% for f in wrong %}<a href="#f-{{ f.name }}">{{ f.label }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</div>
+    </div>
+    {% endwith %}
+  {% endif %}
+
+  {% if missing %}
+    <details class="card card-body py-2 mb-3" data-missing>
+      <summary><span data-missing-count>{{ missing|length }} detail{{ missing|length|pluralize }} still missing</span></summary>
+      <div class="oc-jump small mt-1">{% for f in missing %}<a href="#f-{{ f.name }}">{{ f.label }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</div>
+    </details>
+  {% endif %}
+
+  {% if form %}
+    {% comment %}autocomplete="off": otherwise the Back button puts old typed values into a freshly
+       fetched page (GRN-S).{% endcomment %}
+    <form method="post" novalidate autocomplete="off" id="oc-form"
+          action="{% url 'order_confirmation_form' project.project_id %}"
+          {% if refused %}data-unsaved="1"{% endif %}>
+      {% csrf_token %}
+      <input type="hidden" name="page" value="{{ token }}">
+      {% for title, rows in groups %}
+        <section class="card shadow-sm mb-3">
+          <div class="card-body">
+            <h2 class="h6 mb-3">{{ title }}</h2>
+            {% for r in rows %}{% include "projects/order_confirmation/_field.html" %}{% endfor %}
+          </div>
+        </section>
+      {% endfor %}
+      <div class="oc-save">
+        <button type="submit" class="btn btn-brand btn-lg w-100" id="oc-save-btn">Save draft</button>
+      </div>
+    </form>
+  {% elif version %}
+    {# The reader's page: the same sections as plain text, no inputs. #}
+    {% for title, rows in groups %}
+      <section class="card shadow-sm mb-3">
+        <div class="card-body">
+          <h2 class="h6 mb-3">{{ title }}</h2>
+          <dl class="mb-0">
+            {% for f, words in rows %}
+              <div class="oc-field mb-2" id="f-{{ f.name }}">
+                <dt class="small text-muted fw-normal">{{ f.label }}</dt>
+                <dd class="mb-0 text-break">{% if words %}{{ words|linebreaksbr }}{% else %}<span class="text-muted">Not filled</span>{% endif %}</dd>
+              </div>
+            {% endfor %}
+          </dl>
+        </div>
+      </section>
+    {% endfor %}
+  {% elif not no_bd %}
+    <div class="card card-body" data-not-started>The site's BD has not started this form yet.</div>
+  {% endif %}
+</div>
+
+{% if form %}
+<script>
+(function () {
+  var page = document.getElementById('oc-page');
+  var form = document.getElementById('oc-form');
+  var button = document.getElementById('oc-save-btn');
+
+  /* A field that depends on another answer (EMI status, the Financing papers, ...). Hidden
+     ones are still posted: the server clears them and says so. */
+  function showDependents() {
+    form.querySelectorAll('[data-when-field]').forEach(function (box) {
+      var name = box.dataset.whenField;
+      var input = form.querySelector('select[name="' + name + '"], input[name="' + name + '"]:checked');
+      box.hidden = !input || input.value !== box.dataset.whenValue;
+    });
+  }
+  form.addEventListener('change', showDependents);
+  showDependents();
+
+  /* Tap a chosen answer again to clear it: a radio cannot be unticked, and a wrong tap must
+     not leave "No" where nobody answered. The load unit always has one. */
+  var chosen = {};
+  form.querySelectorAll('input[type=radio]:checked').forEach(function (r) { chosen[r.name] = r; });
+  form.addEventListener('click', function (event) {
+    var radio = event.target;
+    if (radio.type !== 'radio' || radio.name === 'sanctioned_load_unit') { return; }
+    if (chosen[radio.name] === radio) {
+      radio.checked = false;
+      chosen[radio.name] = null;
+      radio.dispatchEvent(new Event('change', {bubbles: true}));
+    } else {
+      chosen[radio.name] = radio;
+    }
+  });
+
+  /* Leaving with unsaved changes asks first. Compared with the page as it was opened, so
+     typing something and undoing it does not ask. After a refused save the typed values
+     are unsaved from the start. */
+  function snapshot() { return new URLSearchParams(new FormData(form)).toString(); }
+  var opened = snapshot();
+  var leaving = false;
+  function unsaved() { return !leaving && (form.dataset.unsaved === '1' || snapshot() !== opened); }
+  window.addEventListener('beforeunload', function (event) {
+    if (unsaved()) { event.preventDefault(); event.returnValue = ''; }
+  });
+  /* iPhones do not show the browser's own question, so links on this page ask themselves. */
+  document.addEventListener('click', function (event) {
+    var link = event.target.closest && event.target.closest('a[href]');
+    if (!link || link.target === '_blank' || event.ctrlKey || event.metaKey || event.shiftKey ||
+        link.getAttribute('href').charAt(0) === '#' || !unsaved()) { return; }
+    if (window.confirm('Your changes are not saved. Leave this page?')) {
+      leaving = true;
+      setTimeout(function () { leaving = false; }, 3000);
+    } else {
+      event.preventDefault();
+    }
+  });
+  form.addEventListener('submit', function () {
+    leaving = true;
+    button.disabled = true;
+    button.textContent = 'Saving…';
+  });
+  window.addEventListener('pageshow', function (event) {
+    if (event.persisted) { leaving = false; button.disabled = false; button.textContent = 'Save draft'; }
+  });
+
+  /* A5: is the phone keyboard open? Some browsers shrink the page for it, others only the
+     visible part; both make the visible height much smaller than the tallest seen at this
+     width. Only while a box is being typed in, so a short desktop window keeps the bar. */
+  var view = window.visualViewport;
+  var tallest = 0, width = 0;
+  function visibleHeight() { return view ? view.height * view.scale : window.innerHeight; }
+  function keyboardCheck() {
+    if (window.innerWidth !== width) { width = window.innerWidth; tallest = 0; }
+    tallest = Math.max(tallest, visibleHeight());
+    var box = document.activeElement;
+    var typing = box && form.contains(box) &&
+                 (box.tagName === 'TEXTAREA' || (box.tagName === 'INPUT' && box.type !== 'radio'));
+    page.classList.toggle('oc-typing', !!typing && tallest - visibleHeight() > 120);
+  }
+  (view || window).addEventListener('resize', keyboardCheck);
+  form.addEventListener('focusin', keyboardCheck);
+  form.addEventListener('focusout', function () { setTimeout(keyboardCheck, 0); });
+  keyboardCheck();
+})();
+</script>
+{% endif %}
+{% endblock %}

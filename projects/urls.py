@@ -31,6 +31,7 @@ from . import views_finance_resco  # FIN-D-B4a Finance RESCO page — separate m
 from . import views_finance_capex  # FIN-D-B4b Finance CAPEX page — separate module, same pattern
 from . import views_epc_profit  # FIN-P-B2 EPC costs screen — separate module, same pattern
 from . import views_receipts  # FIN-M-B5-3 record a client receipt — separate module, same pattern
+from . import views_order_confirmation  # OCF-B1 Order Confirmation form — separate module, same pattern
 from . import views_goods_received  # GR-B1 Goods received page — separate module, same pattern
 from . import video_proto  # GRN-V0 throwaway video prototype — delete with the prototype
 
@@ -595,6 +596,9 @@ urlpatterns = [
     path('projects/<str:project_id>/receipt/<int:receipt_pk>/answer/',      views_receipts.receipt_answer,     name='receipt_answer'),
     # FIN-M-B5-4a open the proof — the receipt page's audience; a link signed per click, each open logged
     path('projects/<str:project_id>/receipt/<int:receipt_pk>/proof/',       views_receipts.receipt_proof_open, name='receipt_proof_open'),
+
+    # OCF-B1 Order Confirmation form — read: the site's BD, PM side, Finance, CEO, Admin, System Admin; save (POST): the site's own BD only; 404 while ORDER_CONFIRMATION_LIVE is off
+    path('projects/<str:project_id>/order-confirmation/', views_order_confirmation.order_confirmation_form, name='order_confirmation_form'),
 
     # ---------------------------------------------------------------------------
     # Project overview — all roles with access to the project

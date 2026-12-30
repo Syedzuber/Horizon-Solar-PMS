@@ -55,6 +55,12 @@ CLIENT_RECEIPTS_LIVE = config('CLIENT_RECEIPTS_LIVE', default=False, cast=bool)
 # writers, the task gate and the label do not read it.
 PROJECT_CLOSE_ACTIONS_LIVE = config('PROJECT_CLOSE_ACTIONS_LIVE', default=False, cast=bool)
 
+# OCF-B1 (A11) — the Order Confirmation form's off-switch. OFF BY DEFAULT: while False the
+# page answers 404 for everyone, the project page and the task row show no link, and no
+# extra query runs, because main may be pushed before the later sessions (cost, confirm,
+# send). Read by projects/order_confirmation.order_confirmation_live().
+ORDER_CONFIRMATION_LIVE = config('ORDER_CONFIRMATION_LIVE', default=False, cast=bool)
+
 # GRN-V0 — THROWAWAY unboxing-video prototype (projects/video_proto.py), for a one-week
 # field test on SE phones. Delete these three lines with the prototype.
 #   VIDEO_PROTO_ENABLED  off by default; off means every prototype URL answers 404.

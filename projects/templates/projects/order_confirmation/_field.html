@@ -1,0 +1,34 @@
+{% comment %}One field of the Order Confirmation form (OCF-B1). Expects `r`, a row from
+   forms_order_confirmation.OrderConfirmationForm.groups(), and `today`. Its id is
+   "f-<name>", which the jump links at the top of the page point at.{% endcomment %}
+<div class="oc-field mb-3" id="f-{{ r.name }}"{% if r.when_field %} data-when-field="{{ r.when_field }}" data-when-value="{{ r.when_value }}"{% endif %}{% if not r.applies %} hidden{% endif %}>
+  {% if r.kind == 'buttons' or r.kind == 'yesno' %}
+    <fieldset{% if r.error %} aria-describedby="e-{{ r.name }}"{% endif %}>
+      <legend class="form-label fs-6 mb-1">{{ r.label }}</legend>
+      <div class="row g-2 oc-choice">
+        {% for value, label in r.choices %}
+          <div class="col-6{% if r.choices|length == 3 %} col-sm-4{% endif %}">
+            <input type="radio" class="btn-check" name="{{ r.name }}" id="i-{{ r.name }}-{{ value }}" value="{{ value }}" autocomplete="off"{% if r.text == value %} checked{% endif %}>
+            <label class="btn btn-outline-success w-100" for="i-{{ r.name }}-{{ value }}">{{ label }}</label>
+          </div>
+        {% endfor %}
+      </div>
+    </fieldset>
+  {% else %}
+    <label class="form-label mb-1" for="i-{{ r.name }}">{{ r.label }}{% if r.hint %} <span class="text-muted small">({{ r.hint }})</span>{% endif %}</label>
+    {% if r.kind == 'select' %}
+      <select name="{{ r.name }}" id="i-{{ r.name }}" class="form-select{% if r.error %} is-invalid{% endif %}"{% if r.error %} aria-describedby="e-{{ r.name }}"{% endif %}>
+        <option value="">Choose…</option>
+        {% for value, label in r.choices %}<option value="{{ value }}"{% if r.text == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    {% elif r.kind == 'textarea' %}
+      <textarea name="{{ r.name }}" id="i-{{ r.name }}" rows="3" maxlength="{{ r.max_length }}" class="form-control{% if r.error %} is-invalid{% endif %}"{% if r.error %} aria-describedby="e-{{ r.name }}"{% endif %}>
+{{ r.text }}</textarea>
+    {% else %}
+      <input type="{{ r.input_type }}" name="{{ r.name }}" id="i-{{ r.name }}" value="{{ r.text }}" autocomplete="off"{% if r.keyboard %} inputmode="{{ r.keyboard }}"{% endif %}{% if r.max_length %} maxlength="{{ r.max_length }}"{% endif %}{% if r.name == 'order_date' %} max="{{ today|date:'Y-m-d' }}"{% endif %} class="form-control{% if r.error %} is-invalid{% endif %}"{% if r.error %} aria-describedby="e-{{ r.name }}"{% endif %}>
+    {% endif %}
+  {% endif %}
+  {% if r.error %}<div class="text-danger small mt-1" id="e-{{ r.name }}" data-error>{{ r.error }}</div>{% endif %}
+  {% if r.note %}<div class="text-muted small mt-1 text-break" data-pms-note>{{ r.note }}</div>{% endif %}
+  {% if r.saved_now %}<div class="text-danger-emphasis small mt-1 text-break" data-saved-now>Saved now: {{ r.saved_now }}</div>{% endif %}
+</div>

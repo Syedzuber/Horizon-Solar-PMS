@@ -162,6 +162,10 @@
         <a href="{% url 'project_timeline' project.project_id %}" class="btn btn-outline-secondary btn-sm">
           <i class="bi bi-calendar3 me-1"></i>Timeline
         </a>
+        {# OCF-B1: only for whoever may open the form; False while ORDER_CONFIRMATION_LIVE is off. #}
+        {% if show_order_confirmation %}
+        <a href="{% url 'order_confirmation_form' project.project_id %}" class="btn btn-outline-secondary btn-sm" id="orderConfirmationBtn">Order Confirmation</a>
+        {% endif %}
         {# CX-B1 (P4): each close button only for a viewer the helper allows; close_actions is None while the switch is off. #}
         {% if close_actions.complete %}
         <button type="button" class="btn btn-brand btn-sm" id="markCompletedBtn"
