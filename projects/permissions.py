@@ -4004,8 +4004,8 @@ def user_can_see_contract_value(user, project):
 
 # FIN-M-C — the roles that see the project page's payment milestone card READ-ONLY. None of
 # them can save from it: project_overview's update_milestone takes managers and Finance,
-# set_milestone_amounts takes the site's own BD and the site's PM side
-# (user_can_set_milestone_amounts, BD-2). A role here who also manages the site
+# set_milestone_amounts takes the site's own BD and the site's PM side, Coordinators included
+# since OCF-B2c (user_can_set_milestone_amounts, BD-2). A role here who also manages the site
 # gets the manager form instead (milestone_card_mode() asks management first).
 MILESTONE_CARD_READ_ROLES = frozenset({'CEO', 'Admin', 'System Admin'})
 
@@ -5934,17 +5934,29 @@ def site_has_active_bd(project):
     return profile_is_active_bd(project.bd)
 
 
+#: The roles that can reach set_milestone_amounts at all; which SITES is
+#: user_can_set_milestone_amounts() below. Coordinators since OCF-B2c (Q1): they may already
+#: edit each amount on its own, and once all three are set only the three together can change.
+MILESTONE_AMOUNT_ROLES = frozenset({SITE_BD_ROLE, SITE_PM_ROLE, 'Project Coordinator'})
+
+
 def user_can_set_milestone_amounts(user, project, can_manage=None):
     """Return True if `user` may set the M1-M3 agreed amounts on `project` (BD6/FR47,
-    rulings K1-K5). The one rule behind set_milestone_amounts and the milestone card's BD
-    pencil, so the pencil and the server never disagree.
+    rulings K1-K5; OCF-B2c Q1). The one rule behind set_milestone_amounts, the milestone
+    card's BD pencil, the Done-gate pop-up and the "Change all three amounts" button, so the
+    page and the server never disagree.
 
     Allowed:
       * the site's own BD while still an active BD (user_is_site_bd) — K1, R6: the BD sets
         M1-M3 from the final proposal, on their own site;
-      * the site's managers (user_can_manage_project(): assigned PM and coordinators) — K4:
-        the PM side keeps every amount edit it has today.
+      * the site's assigned PM and its ACTIVE coordinators (user_can_manage_project()) — K4:
+        the PM side keeps every amount edit it has.
     Blocked, and why:
+      * a coordinator whose profile or login is inactive — user_can_manage_project() has no
+        active check of its own;
+      * a PM or coordinator of another site;
+      * a manager whose role is none of MILESTONE_AMOUNT_ROLES (a coordinator moved to
+        another role): the view refuses that role, so the button must too;
       * any other BD — BD ownership is per site (FR12), so a BD may not rewrite the
         commercial terms of another BD's client (K1);
       * every BD on a site with no BD, or whose BD is no longer an active BD — amounts then
@@ -5952,10 +5964,8 @@ def user_can_set_milestone_amounts(user, project, can_manage=None):
       * a BD whose own profile or login is inactive (K3; user_is_site_bd checks the viewer);
       * anyone else.
 
-    This does NOT decide who reaches set_milestone_amounts: its @role_required(['BD',
-    'PM']) still does, so a Coordinator (role 'Project Coordinator') stays out of that view
-    although they pass here, and this helper can never widen it. Finance sets amounts
-    through update_milestone and is not asked here.
+    set_milestone_amounts asks MILESTONE_AMOUNT_ROLES first and then this, on the site as
+    locked. Finance is not asked here: it records receipts and sets no agreed amount.
 
     The site BD is asked first because it costs no query (ids on loaded rows). `can_manage`
     is user_can_manage_project(user, project) when the caller already has it
@@ -5967,9 +5977,16 @@ def user_can_set_milestone_amounts(user, project, can_manage=None):
         return False
     if user_is_site_bd(user, project):
         return True
+    profile = getattr(user, 'profile', None)
+    if profile is None or profile.role not in MILESTONE_AMOUNT_ROLES:
+        return False
     if can_manage is None:
         can_manage = user_can_manage_project(user, project)
-    return bool(can_manage)
+    if not can_manage:
+        return False
+    # The assigned PM as always; anyone managing as a coordinator must be active (Q1).
+    return (project.assigned_pm_id == profile.pk
+            or _user_and_profile_active(user) is not None)
 
 
 def milestone_card_shows_no_bd_line(user, project, mode):

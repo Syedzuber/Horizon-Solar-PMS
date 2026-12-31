@@ -190,7 +190,12 @@ from .site_pm import (
 # FIN-M-B5-1: the one writer of Project.bd, behind the overview's BD modal.
 from .site_bd import SiteBdChangeRefused, bd_scope_projects, set_site_bd, site_in_bd_scope
 # OCF-B2a (M15): the amounts save, shared with the Order Confirmation's Confirm.
-from .milestone_amounts import finish_amounts, write_amounts
+# OCF-B2c: and the two rules (no ₹0, the exact total), shared with the PM's one-milestone edit.
+from .milestone_amounts import (
+    MILESTONE_NAMES, THREE_BREAK_TOTAL, THREE_OUT_OF_DATE, ZERO_REFUSED, finish_amounts,
+    lock_milestones, one_amount_refusal, shown_amount, total_message, write_amounts,
+    wrong_total,
+)
 # FIN-M-B5-4a: the one rupee formatter. Imported under the names this module always
 # used, so views_finance_work, views_receipts, milestone_amount_import and the tests that
 # import them from here keep working unchanged.
@@ -236,6 +241,7 @@ from .permissions import (
     # BD-2 (BD6/FR47): who may set THIS site's M1-M3 amounts (the site's own active BD,
     # the PM side), and when the card tells a BD "No BD set for this site" (K2).
     user_can_set_milestone_amounts, milestone_card_shows_no_bd_line,
+    MILESTONE_AMOUNT_ROLES, SITE_BD_ROLE, user_can_see_order_confirmation_money,
     # BD-1: the BD home's sites (Residential, site BD or task holder).
     sites_visible_on_bd_dashboard,
     # FIN-M-B3: who records an invoice on an M2/M3 milestone (Finance only, ruling (a)).
@@ -15616,29 +15622,36 @@ def dashboard_bd(request):
 
 
 @login_required
-@role_required(['BD', 'PM'])
+@role_required(MILESTONE_AMOUNT_ROLES)
 def set_milestone_amounts(request, project_id):
     """
-    Set M1/M2/M3 agreed amounts for a project. Access: the site's own active BD, and a PM
-    who manages the site; POST only (JSON). Coordinators edit through the card's manager
-    form (update_milestone), not here: the decorator keeps their role out.
-    Called from the project page: the milestone card's BD pencil and the Done-gate pop-up
-    on Phase 1 Task 1. Both are drawn only for a viewer user_can_set_milestone_amounts()
-    admits (BD-2).
+    Set M1/M2/M3 agreed amounts for a project. Access: the site's own active BD, its
+    assigned PM and its active Coordinators (user_can_set_milestone_amounts); POST only
+    (JSON).
+    Called from the project page: the card's "Change all three amounts" panel (OCF-B2c), its
+    BD pencil, and the Done-gate pop-up on Phase 1 Task 1. All are drawn only for a viewer
+    that helper admits (BD-2).
     Null values for a milestone key = skip that milestone (used for single-milestone edits).
-    POST body: JSON {m1_amount, m2_amount, m3_amount} where each is a number or null.
+    POST body: JSON {m1_amount, m2_amount, m3_amount} where each is a number or null, and
+    with each amount m1_shown, m2_shown, m3_shown: the stored amount its page was made with
+    ('' for a blank). If PMS holds another figure by now, nothing is saved: three old
+    amounts also add up, so an old page could undo a Confirm without anyone noticing. An
+    amount typed as PMS already holds it is no change and is not refused for that.
+    Refuses an amount of 0, and three amounts that do not add up to the contract value.
     """
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'POST only'}, status=405)
 
     project = _active_project(project_id)
 
-    # 0.2 lockdown — the PM arm. Gated on management authority: without this, the
-    # @role_required above let any PM in the company rewrite the agreed M1/M2/M3 amounts on
-    # any project in the portfolio — a write straight onto the commercial terms of
-    # somebody else's contract. A PM outside the site gets a 404 and learns nothing about
+    # 0.2 lockdown — the PM side. Without this, the @role_required above let any PM in the
+    # company rewrite the agreed M1/M2/M3 amounts on any project in the portfolio — a write
+    # straight onto the commercial terms of somebody else's contract. A PM or Coordinator
+    # outside the site, and an inactive Coordinator, gets a 404 and learns nothing about
     # it. BD is scoped below (BD-2), after the Residential check.
-    if request.user.profile.role == 'PM' and not user_can_manage_project(request.user, project):
+    is_bd = request.user.profile.role == SITE_BD_ROLE
+    allowed = user_can_set_milestone_amounts(request.user, project)
+    if not allowed and not is_bd:
         raise Http404
 
     # R2 (FIN-M-B3b): M1-M3 describe a residential contract. The update_or_create below
@@ -15652,7 +15665,7 @@ def set_milestone_amounts(request, project_id):
 
     # BD-2 (BD6/FR47, K1-K3): only the site's own active BD may set the amounts, and the
     # PM side as always (user_can_set_milestone_amounts — the same helper that draws the
-    # card's pencil and the Done-gate pop-up). Every other BD — another site's BD, any BD
+    # card's pencil, panel and the Done-gate pop-up). Every other BD — another site's BD, any BD
     # on a site with no active BD, an inactive BD — is refused here: nothing written, no
     # log line. Asked after the Residential check (ruling Q2) so a BD posting to an OPEX
     # or CAPEX site, which never has a BD, hears the accurate reason; and before the body
@@ -15660,7 +15673,7 @@ def set_milestone_amounts(request, project_id):
     # above). JSON with 403, not a bare 403: both callers show the JSON's error text, and
     # read any non-JSON answer as "Network error".
     not_the_sites_bd = "Only this site's BD can set the amounts. No change was made."
-    if not user_can_set_milestone_amounts(request.user, project):
+    if not allowed:
         return JsonResponse({'success': False, 'error': not_the_sites_bd}, status=403)
 
     try:
@@ -15690,10 +15703,21 @@ def set_milestone_amounts(request, project_id):
         if val is None:
             return JsonResponse({'success': False,
                                  'error': f'{name} not updated. Amount is required.'})
+        # OCF-B2c (C1): a milestone at ₹0 is stuck — no receipt can be recorded on it and its
+        # confirmation task cannot be closed.
+        if val == 0:
+            return JsonResponse({'success': False, 'error': ZERO_REFUSED.format(name)})
         amounts[name] = val
 
     if not amounts:
         return JsonResponse({'success': False, 'error': 'No amounts provided.'})
+
+    # OCF-B2c (A2): what the page showed; empty from a page made before that change.
+    shown = {}
+    for name in MILESTONE_NAMES:
+        sent, amount = shown_amount(data.get(f'{name.lower()}_shown'))
+        if sent:
+            shown[name] = amount
 
     try:
         with transaction.atomic():
@@ -15709,39 +15733,37 @@ def set_milestone_amounts(request, project_id):
             # It still waits for activation's plain lock and for another lock like itself.
             project = get_object_or_404(Project.objects.select_for_update(no_key=True),
                                         pk=project.pk, is_deleted=False)
-            # The three checks above, in the same order, on the locked row: a PM who no longer
-            # manages the site gets the 404; Residential only (an Admin can change a site's
-            # type); a BD who is no longer the site's BD gets the refusal.
-            if request.user.profile.role == 'PM' and not user_can_manage_project(request.user, project):
+            # The three checks above, in the same order, on the locked row: a PM or
+            # Coordinator who no longer manages the site gets the 404; Residential only (an
+            # Admin can change a site's type); a BD who is no longer the site's BD gets the
+            # refusal.
+            allowed = user_can_set_milestone_amounts(request.user, project)
+            if not allowed and not is_bd:
                 raise Http404
             if project.project_type != 'Residential':
                 return JsonResponse({'success': False, 'error': residential_only})
-            if not user_can_set_milestone_amounts(request.user, project):
+            if not allowed:
                 return JsonResponse({'success': False, 'error': not_the_sites_bd}, status=403)
 
-            # Contract value check — only when all three milestones will be non-null after
-            # this update. FIN-M-L: every row's amount, blank ones included, is kept as the
-            # log's "old" value; `existing` is the same non-null subset the sum check always
-            # used. Still one query. Read under the site lock, so of two amounts saves the
-            # second checks the sum against, and logs as "old", what the first one saved.
-            # The PM's one-milestone edit (update_milestone) takes no site lock and can
-            # still land in between, as before.
-            previous = {m.milestone_name: m.amount for m in project.milestones.all()}
-            existing = {name: amount for name, amount in previous.items() if amount is not None}
-            merged = dict(existing)
-            merged.update(amounts)
-            if all(merged.get(n) is not None for n in ('M1', 'M2', 'M3')):
-                total = merged['M1'] + merged['M2'] + merged['M3']
-                contract = project.contract_value
-                if contract is not None and total != contract:
-                    return JsonResponse({
-                        'success': False,
-                        'error': (
-                            f'Milestone amounts must sum to ₹{contract:,.0f} (contract value). '
-                            f'Current total: ₹{total:,.0f}. '
-                            f'Difference: ₹{abs(contract - total):,.0f}.'
-                        ),
-                    })
+            # FIN-M-L: every row's amount, blank ones included, is kept as the log's "old"
+            # value. Read from rows locked after the site (A5), so of two saves the second
+            # checks against, and logs as "old", what the first one saved.
+            previous = {name: row.amount for name, row in lock_milestones(project).items()}
+            # Out of date: PMS holds neither what the page showed nor what was typed. Typing
+            # what PMS already holds is no change, however old the page is.
+            if any(previous.get(name) not in (amount, amounts.get(name))
+                   for name, amount in shown.items()):
+                return JsonResponse({'success': False, 'error': THREE_OUT_OF_DATE})
+            total = wrong_total(project, previous, amounts)
+            if total is not None:
+                # The figures are for the site's BD, who agreed the price. The PM side may
+                # not see it (Q2): the same helper hides it from them on the Order
+                # Confirmation, so one change there covers both.
+                if user_can_see_order_confirmation_money(request.user, project):
+                    error = total_message(project.contract_value, total)
+                else:
+                    error = THREE_BREAK_TOTAL
+                return JsonResponse({'success': False, 'error': error})
 
             saved_rows = write_amounts(project, amounts)
         # Outside the transaction, as before: the activity line, then each changed
@@ -15762,6 +15784,37 @@ def set_milestone_amounts(request, project_id):
                              'error': 'The amounts could not be saved — tell Admin.'})
 
     return JsonResponse({'success': True})
+
+
+def _milestone_amounts_panel(milestones):
+    """The three rows of the card's "Change all three amounts" panel (OCF-B2c, A3), from the
+    milestones project_overview has already loaded. No query.
+
+    Each row: the stored amount as text ('' for a blank; it is also the copy the save compares
+    with), the status, the money received, and whether changing the amount can change the
+    status (Invoiced, Received, or any receipt that was not rejected). The two totals are
+    added up in the browser from the amounts on the page (A4)."""
+    by_name, rows = {m.milestone_name: m for m in milestones}, []
+    for name in MILESTONE_NAMES:
+        m = by_name.get(name)
+        money = getattr(m, 'money', None)     # set only while receipts are switched on
+        if money is None:
+            received = _milestone_rupees(m.amount_received) if m and m.amount_received else ''
+        elif money.old_record:
+            received = money.old_amount
+        else:
+            received = money.confirmed_text if money.confirmed else ''
+        rows.append({
+            'name': name,
+            'amount': '' if m is None or m.amount is None else str(m.amount),
+            'status': m.status if m else PaymentMilestone.PENDING,
+            'received': received,
+            'can_change_status': bool(
+                m and (m.status != PaymentMilestone.PENDING
+                       or (money and (money.confirmed or money.awaiting
+                                      or money.amount_needed)))),
+        })
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -15981,23 +16034,54 @@ def project_overview(request, project_id):
                         # also wiping a 0 on every description-only save. A PM can no
                         # longer clear an amount from this form — ruled acceptable, BD
                         # owns amounts. A blank due date still clears (unchanged).
-                        # The amount column is written only when one was typed, so a blank
-                        # submit cannot write back a stale copy over an amount BD saved
-                        # after this row was read.
+                        # The amount column is written only when it was changed, so a
+                        # submit that left it alone cannot write back a stale copy over an
+                        # amount BD saved after this row was read.
+                        # OCF-B2c (A1): "left alone" is typed = the hidden copy of what the
+                        # page showed. Without a copy the typed amount is compared with the
+                        # stored one below.
+                        _ms_shown = shown_amount(request.POST.get('initial-amount'))
+                        if _ms_amount is not None and _ms_shown == (True, _ms_amount):
+                            _ms_amount = None
                         _ms_fields = ['milestone_description', 'due_date']
-                        if _ms_amount is not None:
-                            milestone.amount = _ms_amount
-                            _ms_fields.append('amount')
-                        milestone.due_date = _ms_due
-                        milestone.save(update_fields=_ms_fields)
+                        with transaction.atomic():
+                            if _ms_amount is not None:
+                                # Race (C6): the site first, then its milestones by name, as
+                                # the amounts save and Confirm take them, so the total is
+                                # checked on figures nobody can change before this commit.
+                                # no_key=True, never the plain lock: a receipt holds its
+                                # milestone and then needs the site for its log rows (see
+                                # set_milestone_amounts).
+                                _ms_site = get_object_or_404(
+                                    Project.objects.select_for_update(no_key=True),
+                                    pk=project.pk, is_deleted=False)
+                                # The site's PM or a Coordinator, asked again on the locked
+                                # row: someone replaced meanwhile may not change an amount.
+                                if not user_can_manage_project(request.user, _ms_site):
+                                    raise Http404
+                                _ms_stored = {name: row.amount for name, row
+                                              in lock_milestones(_ms_site).items()}
+                                _ms_refusal = one_amount_refusal(
+                                    _ms_site, _ms_stored, milestone.milestone_name,
+                                    _ms_amount, _ms_shown)
+                                # C5: a refused amount saves nothing else either.
+                                if _ms_refusal:
+                                    messages.error(request, _ms_refusal)
+                                    return _milestone_refused_redirect(request, project)
+                                _ms_logged_before['amount'] = _ms_stored[milestone.milestone_name]
+                                if _ms_amount != _ms_logged_before['amount']:
+                                    milestone.amount = _ms_amount
+                                    _ms_fields.append('amount')
+                            milestone.due_date = _ms_due
+                            milestone.save(update_fields=_ms_fields)
                         # FIN-M-L (R15): this branch logged nothing before. Reached only
                         # after both refusals above have returned, so a refused edit
                         # writes no line.
                         _log_milestone_changes(project, request.user.profile, milestone,
                                                _ms_logged_before, _ms_fields)
                         # FIN-M-B5-5a (H5, FR24): a new agreed amount recomputes the
-                        # status from confirmed receipts. Recompute opens its own atomic
-                        # block (this branch has none) and re-reads the row under lock.
+                        # status from confirmed receipts. After the commit above: recompute
+                        # opens its own atomic block and re-reads the row under lock.
                         # A no-op while CLIENT_RECEIPTS_LIVE is off (FR38).
                         if 'amount' in _ms_fields:
                             recompute_milestone_from_receipts(
@@ -16137,8 +16221,8 @@ def project_overview(request, project_id):
         contract = project.contract_value
         contract_footer = {'contract_value': None, 'state': None,
                            'total': None, 'difference': None}
-        # "Set" means a stored amount, 0 included — BD is told to enter 0 for a milestone
-        # that does not apply, so 0 counts towards the sum. A missing M1-M3 row is "not
+        # "Set" means a stored amount, 0 included: both screens refuse 0 since OCF-B2c, but
+        # an older or imported ₹0 still counts towards the sum. A missing M1-M3 row is "not
         # set" too.
         by_name = {m.milestone_name: m.amount for m in milestones}
         agreed = [by_name.get(name) for name in ('M1', 'M2', 'M3')]
@@ -16261,6 +16345,12 @@ def project_overview(request, project_id):
             m.can_record_receipt = state.show_button
             m.record_line = ('' if state.kind == STATE_WAITING and m.money.awaiting
                              else state.line)
+    # OCF-B2c (Q1): "Change all three amounts", for exactly whom set_milestone_amounts lets
+    # save (the site's PM, its active Coordinators, its own active BD). After the money
+    # above, which the panel repeats; no query.
+    amounts_panel = (_milestone_amounts_panel(milestones)
+                     if show_milestone_card and can_set_milestone_amounts and milestones
+                     else None)
 
     # Phases + task completion percentages (empty for Draft projects)
     phases = []
@@ -16745,6 +16835,7 @@ def project_overview(request, project_id):
         # FIN-M-C: None / 'read' / 'manager' / 'finance' / 'bd'; see where it is built.
         'milestone_card_mode':         milestone_card_mode,
         'can_set_milestone_amounts':   can_set_milestone_amounts,    # BD-2: Done-gate pop-up
+        'amounts_panel':               amounts_panel,                # OCF-B2c, or None
         'milestone_no_bd_line':        milestone_no_bd_line,         # BD-2 K2 line
         # FIN-M-B5-5b: CLIENT_RECEIPTS_LIVE, read once above; hides the old money inputs.
         'receipts_on':                 receipts_on,

@@ -292,13 +292,14 @@ class UnchangedTests(BdAmountsBase):
         stranger = _profile('ba_stranger_pm', 'PM')
         self.assertEqual(self.post(stranger).status_code, 404)
 
-    def test_coordinator_still_kept_out_by_the_decorator(self):
-        """GUARD (Q5): the helper admits a coordinator but cannot widen the view's
-        @role_required(['BD','PM']); the coordinator edits through the manager form."""
-        response = self.post(self.pc)
-        self.assertEqual(response.status_code, 403)
-        self.assertNotIn('application/json', response.get('Content-Type', ''))
+    def test_coordinator_saves_on_their_own_site_only(self):
+        """OCF-B2c Q1: the site's Coordinator saves; another site's gets the 404 a PM
+        outside the site gets."""
+        stranger = _profile('ba_stranger_pc', 'Project Coordinator')
+        self.assertEqual(self.post(stranger).status_code, 404)
         self.assertEqual(self.amounts()['M1'], Decimal('100000.00'))
+        self.assertEqual(self.post(self.pc).json(), {'success': True})
+        self.assertEqual(self.amounts()['M1'], Decimal('120000.00'))
 
     def test_bd_who_manages_the_site_keeps_editing(self):
         """GUARD (Q5): management is asked first; the helper admits them too."""

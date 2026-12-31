@@ -833,7 +833,7 @@ class MilestoneAndPaymentWorkflowTests(ResidentialBaselineBase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertFalse(body['success'])
-        self.assertIn('contract value', body['error'])
+        self.assertIn('contract price', body['error'])
         self.assertEqual(
             self.project_a.milestones.filter(amount__isnull=False).count(), 0)
 

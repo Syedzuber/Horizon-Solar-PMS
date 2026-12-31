@@ -416,8 +416,8 @@
                   <div class="text-muted" style="font-size:.75rem;">{{ m.milestone_description }}</div>
                 {% endif %}
                 <div class="small text-muted">
-                  {% comment %}FIN-M-B2: `is not None`, not truthiness. BD is told to enter 0 for a
-                     milestone that does not apply; that 0 is a set amount and counts in the
+                  {% comment %}FIN-M-B2: `is not None`, not truthiness. An older or imported 0 (both
+                     screens refuse it since OCF-B2c) is a set amount and counts in the
                      contract footer's sum, so it reads ₹0 here, not "Amount TBD".{% endcomment %}
                   {% if m.amount is not None %}₹{{ m.amount|floatformat:0 }}{% else %}Amount TBD{% endif %}
                   {% if m.due_date %} · Due {{ m.due_date|date:"d M Y" }}{% endif %}
@@ -574,6 +574,9 @@
                 </div>
                 {% endif %}
                 {% else %}
+                {% comment %}OCF-B2c (A1): the amount this page was made with. Sent back unchanged, the
+                   amount is left as PMS has it, even if someone changed it meanwhile.{% endcomment %}
+                <input type="hidden" name="initial-amount" value="{% if m.amount is not None %}{{ m.amount }}{% endif %}">
                 <div class="row g-2 mb-2">
                   <div class="col">
                     <input type="number" name="amount" step="0.01" min="0"
@@ -598,6 +601,7 @@
                   <input type="number" min="0" step="0.01" placeholder="0"
                          id="bdAmtInput{{ m.pk }}"
                          value="{{ m.amount|default:'' }}"
+                         data-shown="{% if m.amount is not None %}{{ m.amount }}{% endif %}"
                          class="form-control form-control-sm">
                 </div>
                 <div id="bdAmtError{{ m.pk }}" class="text-danger small mb-2 d-none"
@@ -622,6 +626,44 @@
               </form>
             {% endif %}
           </div>
+        {% endif %}
+        {% if amounts_panel %}
+        {% comment %}OCF-B2c: all three agreed amounts in one save, for the people
+           user_can_set_milestone_amounts() admits: once all three are set, changing one alone
+           always breaks the total. data-shown is the stored amount this page was made with;
+           the server refuses the save if PMS holds another by then. The totals come from the
+           three amounts only and never from the contract value, which the PM side may not
+           see. autocomplete=off: a reload must not bring back what was typed before.{% endcomment %}
+        <div class="px-3 py-2 border-top" id="allAmounts">
+          <button type="button" class="btn btn-outline-secondary btn-sm w-100"
+                  data-bs-toggle="collapse" data-bs-target="#allAmountsPanel"
+                  aria-expanded="false" aria-controls="allAmountsPanel">Change all three amounts</button>
+          <div class="collapse mt-2" id="allAmountsPanel">
+            <div class="p-2 rounded" style="background:#f8f9fa;">
+              {% for row in amounts_panel %}
+              <div class="mb-2">
+                <div class="input-group input-group-sm">
+                  <label class="input-group-text" for="allAmt{{ row.name }}">{{ row.name }} ₹</label>
+                  <input type="number" min="0" step="0.01" class="form-control" autocomplete="off"
+                         id="allAmt{{ row.name }}" data-name="{{ row.name|lower }}"
+                         data-shown="{{ row.amount }}" value="{{ row.amount }}"
+                         oninput="showAllAmountsTotal()">
+                </div>
+                <div class="text-muted" style="font-size:.75rem;">{{ row.status }}{% if row.received %} · {{ row.received }} received{% endif %}</div>
+                {% if row.can_change_status %}<div class="text-warning-emphasis" style="font-size:.75rem;">Changing this can change its status.</div>{% endif %}
+              </div>
+              {% endfor %}
+              <div class="small mb-2">
+                <div class="d-none" id="allAmountsBefore">Total before: <span class="fw-semibold"></span></div>
+                <div id="allAmountsNow">Total now: <span class="fw-semibold">—</span></div>
+              </div>
+              <div id="allAmountsError" class="text-danger small mb-2 d-none" role="alert"
+                   style="background:rgba(220,53,69,.08);padding:.35rem .5rem;border-radius:.25rem;border:1px solid rgba(220,53,69,.3);"></div>
+              <button type="button" class="btn btn-brand btn-sm w-100"
+                      onclick="saveAllMilestoneAmounts(this, '{{ project.project_id }}', '{{ csrf_token }}')">Save all</button>
+            </div>
+          </div>
+        </div>
         {% endif %}
         {% comment %}FIN-M-B2 (R12): contract value and whether M1-M3 add up to it. Rendered
            only when the view built `contract_footer`, i.e. for the roles in
@@ -2399,7 +2441,14 @@ at the top of this page unmodified, exactly as it does on task_detail.
           var res  = await fetch('/projects/' + projectId + '/milestones/set-amounts/', {
             method:  'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
-            body:    JSON.stringify({ m1_amount: m1, m2_amount: m2, m3_amount: m3 }),
+            /* OCF-B2c: with the amounts this page was made with; the server refuses an old
+               page (a phone's Back button after a Confirm) and the task stays open. */
+            body:    JSON.stringify({
+              m1_amount: m1, m2_amount: m2, m3_amount: m3,
+              m1_shown: milestoneGateEl.dataset.m1 || '',
+              m2_shown: milestoneGateEl.dataset.m2 || '',
+              m3_shown: milestoneGateEl.dataset.m3 || '',
+            }),
           });
           var data = await res.json();
           if (!data.success) {
@@ -2577,18 +2626,76 @@ at the top of this page unmodified, exactly as it does on task_detail.
   });
 }());
 
+/* OCF-B2c: the "Change all three amounts" panel. */
+function allAmountInputs() {
+  return Array.prototype.slice.call(document.querySelectorAll('#allAmountsPanel input[data-name]'));
+}
+
+/* "Total before" and "Total now", from the three amounts on the page only. Before: left out
+   while a stored amount is blank. Now: a dash until all three boxes hold a number. Added up in
+   whole paise, because 0.1 + 0.2 is not 0.3 in a browser. */
+function showAllAmountsTotal() {
+  var inputs = allAmountInputs();
+  if (!inputs.length) { return; }   /* no panel for this viewer */
+  function total(amounts) {
+    var paise = amounts.map(function (text) { return Math.round(parseFloat(text) * 100); });
+    if (paise.some(isNaN)) { return ''; }
+    var sum = paise.reduce(function (a, b) { return a + b; }, 0);
+    return '₹' + (sum / 100).toLocaleString('en-IN',
+      { minimumFractionDigits: sum % 100 ? 2 : 0, maximumFractionDigits: 2 });
+  }
+  var stored = total(inputs.map(function (el) { return el.dataset.shown; }));
+  var before = document.getElementById('allAmountsBefore');
+  before.classList.toggle('d-none', stored === '');
+  before.querySelector('span').textContent = stored;
+  document.querySelector('#allAmountsNow span').textContent =
+    total(inputs.map(function (el) { return el.value; })) || '—';
+}
+showAllAmountsTotal();
+
+function saveAllMilestoneAmounts(btn, projectId, csrfToken) {
+  var errorEl = document.getElementById('allAmountsError');
+  function refuse(text) {
+    errorEl.textContent = text;
+    errorEl.classList.remove('d-none');
+    btn.disabled = false;
+  }
+  var inputs = allAmountInputs(), body = {};
+  errorEl.classList.add('d-none');
+  if (inputs.some(function (el) { return el.value.trim() === ''; })) {
+    refuse('Each amount must be more than ₹0.');
+    return;
+  }
+  inputs.forEach(function (el) {
+    body[el.dataset.name + '_amount'] = el.value.trim();
+    body[el.dataset.name + '_shown'] = el.dataset.shown;
+  });
+  btn.disabled = true;   /* one press, one save */
+  fetch('/projects/' + projectId + '/milestones/set-amounts/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
+    body: JSON.stringify(body),
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    if (d.success) { location.reload(); } else { refuse(d.error || 'Save failed'); }
+  }).catch(function () {
+    refuse('The amounts could not be saved. Reload the page and try again.');
+  });
+}
+
 function saveBDMilestoneAmount(projectId, milestoneName, csrfToken, milestonePk) {
   var inputEl = document.getElementById('bdAmtInput' + milestonePk);
   var errorEl = document.getElementById('bdAmtError' + milestonePk);
   var val = inputEl ? inputEl.value.trim() : '';
   errorEl.classList.add('d-none');
   if (val === '') {
-    errorEl.textContent = 'Enter an amount (0 is valid)';
+    errorEl.textContent = 'Each amount must be more than ₹0.';
     errorEl.classList.remove('d-none');
     return;
   }
   var body = { m1_amount: null, m2_amount: null, m3_amount: null };
   body[milestoneName.toLowerCase() + '_amount'] = val;
+  /* OCF-B2c: the amount this page was made with; the server refuses an old page. */
+  body[milestoneName.toLowerCase() + '_shown'] = inputEl.dataset.shown;
   fetch('/projects/' + projectId + '/milestones/set-amounts/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
@@ -2739,7 +2846,7 @@ document.addEventListener('DOMContentLoaded', function () {
       <div class="modal-body pt-1">
         <p class="text-muted small mb-3">
           Before marking this task complete, confirm the agreed payment amounts for this project.
-          Enter 0 if a milestone is not applicable.
+          Each amount must be more than ₹0.
         </p>
         <div class="mb-3">
           <label class="form-label small fw-medium mb-1">M1 — On Survey Completion</label>
@@ -2747,7 +2854,7 @@ document.addEventListener('DOMContentLoaded', function () {
             <span class="input-group-text">₹</span>
             <input type="number" id="modal_m1" min="0" step="0.01" placeholder="0" class="form-control">
           </div>
-          <div id="modal_m1_error" class="text-danger small mt-1 d-none">Amount is required (enter 0 if not applicable)</div>
+          <div id="modal_m1_error" class="text-danger small mt-1 d-none">Each amount must be more than ₹0.</div>
         </div>
         <div class="mb-3">
           <label class="form-label small fw-medium mb-1">M2 — On Material Supply</label>
@@ -2755,7 +2862,7 @@ document.addEventListener('DOMContentLoaded', function () {
             <span class="input-group-text">₹</span>
             <input type="number" id="modal_m2" min="0" step="0.01" placeholder="0" class="form-control">
           </div>
-          <div id="modal_m2_error" class="text-danger small mt-1 d-none">Amount is required (enter 0 if not applicable)</div>
+          <div id="modal_m2_error" class="text-danger small mt-1 d-none">Each amount must be more than ₹0.</div>
         </div>
         <div class="mb-3">
           <label class="form-label small fw-medium mb-1">M3 — On Commissioning</label>
@@ -2763,7 +2870,7 @@ document.addEventListener('DOMContentLoaded', function () {
             <span class="input-group-text">₹</span>
             <input type="number" id="modal_m3" min="0" step="0.01" placeholder="0" class="form-control">
           </div>
-          <div id="modal_m3_error" class="text-danger small mt-1 d-none">Amount is required (enter 0 if not applicable)</div>
+          <div id="modal_m3_error" class="text-danger small mt-1 d-none">Each amount must be more than ₹0.</div>
         </div>
         <p id="modal_general_error" class="text-danger small mt-3 mb-0 px-3 py-2 rounded border border-danger d-none" style="background:rgba(220,53,69,.08);"></p>
       </div>

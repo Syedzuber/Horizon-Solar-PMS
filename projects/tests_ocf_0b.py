@@ -506,8 +506,8 @@ class LockedRowTests(WriterBase):
                                  lambda: self.save_amounts(second, m1_amount=90000))
         self.assertEqual(answer, (200, {
             'success': False,
-            'error': 'Milestone amounts must sum to ₹300,000 (contract value). Current '
-                     'total: ₹290,000. Difference: ₹10,000.'}))
+            'error': 'The three amounts do not add up to the contract price. '
+                     'No change was made.'}))
         self.assertEqual(self.amounts(), [Decimal('100000.00')] * 3)
         self.assertEqual(len(self.lines()), 2)
 
@@ -644,16 +644,17 @@ class SimultaneousTests(Writers, TransactionTestCase):
         self.assertEqual(results['first'], (200, {'success': True}))
         self.assertEqual(results['second'], (200, {
             'success': False,
-            'error': 'Milestone amounts must sum to ₹300,000 (contract value). Current '
-                     'total: ₹290,000. Difference: ₹10,000.'}))
+            'error': 'The three amounts do not add up to the contract price. '
+                     'No change was made.'}))
         self.assertEqual(self.amounts(), [Decimal('100000.00')] * 3)
         self.assertEqual(len(self.lines()), 2)
 
     def against_a_receipt(self, receipt_job):
-        """The amounts save holds the site and is about to take M1 at the moment the receipt
-        holds M1 and has still to write its log rows, which need the site."""
+        """The amounts save holds the site and is about to lock the milestones (OCF-B2c) at
+        the moment the receipt holds M1 and has still to write its log rows, which need the
+        site."""
         both, here = threading.Barrier(2), threading.local()
-        real_lock, real_save = receipts._lock_milestone, PaymentMilestone.objects.update_or_create
+        real_lock, real_rows = receipts._lock_milestone, views.lock_milestones
 
         def meet_once():
             if not getattr(here, 'met', False):
@@ -665,13 +666,13 @@ class SimultaneousTests(Writers, TransactionTestCase):
             meet_once()
             return row
 
-        def wait_then_save(**kwargs):
+        def wait_then_lock(project):
             meet_once()
-            return real_save(**kwargs)
+            return real_rows(project)
 
         bd = self.client_for(self.bd)
         with mock.patch.object(receipts, '_lock_milestone', lock_then_wait), \
-                mock.patch.object(PaymentMilestone.objects, 'update_or_create', wait_then_save):
+                mock.patch.object(views, 'lock_milestones', wait_then_lock):
             results = self.at_once(amounts=lambda: self.save_amounts(bd), receipt=receipt_job)
         self.assertEqual(results, {'amounts': (200, {'success': True}), 'receipt': 'saved'})
         self.assertEqual(self.amounts(), [Decimal('100000.00')] * 3)

@@ -15,8 +15,8 @@ Rulings (Zuber, 12 Nov 2026):
 * Commas are refused, matching BD's set_milestone_amounts.
 * The shared number_input.parse_decimal_input reads the amount (places=2, min 0, max =
   the column), and its own message is shown, prefixed "M1 not updated.".
-* Zero is allowed. The form renders a stored 0 as an empty box, so a description-only
-  edit of a 0 milestone posts a blank amount — that must keep the 0.
+* Zero is refused since OCF-B2c. The form renders an older, stored 0 as an empty box, so a
+  description-only edit of a 0 milestone posts a blank amount — that must keep the 0.
 
 Run with:
     python manage.py test projects.tests_milestone_amount_edit --settings=solarpms.test_settings
@@ -125,10 +125,13 @@ class PMMilestoneAmountEditTests(TestCase):
         self.assertEqual(row.due_date, date(2026, 11, 20))
         self.assertIn('M1 updated.', [text for _, text in self.queued(response)])
 
-    def test_zero_is_saved_and_survives_a_description_only_edit(self):
+    def test_zero_is_refused_and_a_stored_zero_survives_a_description_only_edit(self):
         """The form renders a stored 0 as an empty box, so the second save posts ''."""
-        self.submit('0')
-        self.assertEqual(self.row().amount, Decimal('0'))
+        response = self.submit('0')
+        self.assertEqual([text for _, text in self.queued(response)],
+                         ['M1 not updated. The amount must be more than ₹0.'])
+        self.assertEqual(self.row().amount, STORED_AMOUNT)
+        PaymentMilestone.objects.filter(pk=self.milestone.pk).update(amount=Decimal('0'))
         self.submit('', description='Only the note changed')
         row = self.row()
         self.assertEqual(row.amount, Decimal('0'))

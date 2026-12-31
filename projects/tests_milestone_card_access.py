@@ -256,13 +256,15 @@ class ColumnWidthTests(MilestoneCardBase):
 class CoordinatorSaveTests(MilestoneCardBase):
 
     def test_coordinator_amount_edit_saves_and_is_logged(self):
+        # OCF-B2c: the edit must leave the three adding up to the contract, ₹3,00,000.
+        PaymentMilestone.objects.filter(pk=self.ms['M1'].pk).update(amount=Decimal('90000'))
         url = reverse('project_overview', args=[self.project.project_id])
         response = _client(self.pc).post(url, {
             'action': 'update_milestone', 'milestone_pk': self.ms['M1'].pk,
-            'milestone_description': '', 'amount': '120000', 'due_date': ''})
+            'milestone_description': '', 'amount': '100000', 'due_date': ''})
         self.assertEqual(response.status_code, 302)
         self.assertEqual(PaymentMilestone.objects.get(pk=self.ms['M1'].pk).amount,
-                         Decimal('120000'))
+                         Decimal('100000'))
         self.assertTrue(ActivityLog.objects.filter(
             project=self.project, actor=self.pc,
             action_code='milestone_amounts_set').exists())

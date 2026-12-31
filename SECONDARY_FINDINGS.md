@@ -1764,3 +1764,16 @@ Local `solarpms_local` = production copy of 7 Dec 2026. Evidence from `manage.py
 - **The field-edit log's own description is out of date.** `ProjectFieldEditLog` names three fields as its choices; Confirm now also logs the seven details. The database takes them (tested on Postgres) and no screen shows the log. Correcting the list needs a migration that changes no table.
 - **The odd price-per-kW tick is not asked again while the price and size are those already confirmed.** One gap: if someone else changes the size in PMS and the BD then types that same size on the form, the tick is not asked, because PMS already holds it.
 - **The details reach PMS only together with a complete price, terms and M1–M3** (ruling D1). A BD who only wants to correct a mobile number on a site without a price cannot do it here.
+
+## From OCF-B2c — The two older amount screens refuse ₹0 and keep the total (2026-12-31)
+
+- **OPEN QUESTION FOR ZUBER: a customer who pays in one or two parts.** The pop-up when the BD closes the order task wants three amounts, each above ₹0, so such a customer has no valid entry there. The Order Confirmation form works the same way. Accepted for now (answer Q3).
+- **The amount import can still write ₹0,** and it checks the total before it takes any lock, so an amount saved in the same moment can leave a wrong total. It also locks milestones in the order they were created, not M1, M2, M3 (see OCF-0b). Do not run it while people are changing amounts. Not fixed (answer A9).
+- **Django admin can change a site's contract value after the three amounts are set.** M1 + M2 + M3 then no longer match it and nothing says so; the next change of an amount is refused until all three are corrected. Not fixed (answer A9).
+- **Changing an agreed amount can move a milestone in or out of Received.** With receipts on, lowering it to the money already confirmed makes it Received, and raising it above that makes it Pending again; its confirmation task follows. Allowed on Invoiced and Received milestones too. The new panel says "Changing this can change its status."; the one-milestone edit and the BD's pencil do not. No new block; for a session of its own (P7, answer A3).
+- **An inactive Coordinator can still use the one-milestone edit** if their login still works: `user_can_manage_project` has no active check (first logged in BD-1b). The new panel and the three-amount save refuse them.
+- **"Total before" on the panel is the contract price whenever the amounts add up to it,** and the PM side sees it. It is worked out in the browser from M1–M3, which they already see (answer A4).
+- **The one-milestone edit still saves an old description or due date** over one changed meanwhile. Only the amount has a hidden copy. As before.
+- **The server does not tie the order task to the amounts.** The pop-up saves the amounts first and closes the task only if that worked, but the browser does this: a task marked Done without the pop-up needs no amounts. As before.
+- **The opening text of `milestone_amount_import.py` is out of date:** it still names the older amount screens as accepting 0. That file was closed to this session.
+- **Closed here:** the PM side's one-milestone edit now takes the site lock and checks the total (logged in OCF-0b and OCF-B2a), and neither screen accepts ₹0 any more (logged in OCF-B2a).
