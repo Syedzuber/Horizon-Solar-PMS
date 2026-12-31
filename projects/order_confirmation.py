@@ -1,7 +1,8 @@
 """
 OCF-B1 — the Order Confirmation of a Residential site: its fields, their rules, the
 prefill from Project, and the ONE writer. OCF-B2a adds the price, the payment terms and
-M1-M3, and Confirm, which writes them to the project.
+M1-M3, and Confirm, which writes them to the project. OCF-B2b: the same Confirm also writes
+the customer's name, mobile, email, address, city, state and the size.
 
 WHAT IT IS. The site's own BD types what the customer ordered into one form in PMS. One
 record per site with versions (OCF12); only version 1's draft exists so far. There is no
@@ -14,8 +15,9 @@ display setting (the receipts precedent).
 
 TWO WRITERS, AND THEY DIFFER (M4). save_order_confirmation_draft() writes the draft and
 NOTHING to Project, PaymentMilestone or PaymentReceipt (A4). confirm_order_confirmation()
-writes the saved draft's price to Project.contract_value and its amounts to M1-M3, all or
-nothing, and stamps the version; its own docstring gives its locks and logs. After that the
+writes the saved draft's price to Project.contract_value, its amounts to M1-M3 and the
+customer's details to Project, all or nothing, and stamps the version; its own docstring
+gives its locks and logs. After that the
 project's figures are the true ones and the form only compares itself with them (M12).
 
 THE DRAFT'S ORDER, all in one transaction:
@@ -68,7 +70,7 @@ from .permissions import (
     PROJECT_STATUS_CANCELLED, user_can_confirm_order_confirmation,
     user_can_edit_order_confirmation, user_can_view_order_confirmation,
 )
-from .site_bd import OCR_TASK_CODE  # the Residential task this form belongs to
+from .site_bd import OCR_TASK_CODE, display_name  # OCR_TASK_CODE: this form's task
 
 logger = logging.getLogger(__name__)
 
@@ -631,6 +633,158 @@ def terms_choice(values):
 
 
 # ---------------------------------------------------------------------------
+# OCF-B2b — the customer's details: what Confirm would write to the project
+# ---------------------------------------------------------------------------
+
+#: D5: replacing one of these, when PMS already holds it, needs its own tick: {field: the
+#: word used in the tick}. The other details need none.
+TICKED_DETAILS = {'customer_name': 'name', 'mobile': 'mobile number', 'size_kw': 'size'}
+
+#: A PIN at the very end of an address: 110001 or 110 001. A longer number is not one.
+_PIN_AT_END = re.compile(r'(?<!\d)([1-9][0-9]{2})\s?([0-9]{3})[\s.,;]*$')
+
+PIN_ALONE = 'PIN not saved: type the address too.'
+
+
+@dataclass(frozen=True)
+class DetailChange:
+    """One detail Confirm would write. `held` is False when it only fills a blank."""
+    name: str
+    column: str              # the Project field
+    old: object
+    new: object
+    held: bool
+
+    @property
+    def label(self):
+        return FIELD[self.name].label
+
+    @property
+    def needs_tick(self):
+        return self.held and self.name in TICKED_DETAILS
+
+
+@dataclass
+class DetailPlan:
+    """What Confirm would do with the details (D2-D6)."""
+    changes: list
+    problem: str = ''        # the address ends with another PIN than the PIN box
+    pin_alone: bool = False  # a PIN without an address: nothing to save it with
+
+
+def _blank_in_pms(stored):
+    """Nothing is held in PMS: null, spaces only, or a size of 0 (D5)."""
+    return is_blank(stored) or not str(stored).strip() or (
+        isinstance(stored, Decimal) and stored <= 0)
+
+
+def _same_detail(name, one, other):
+    """The same value to a person: spaces, and capitals in an email, make no difference, and
+    nor does the way ten digits of a mobile are written."""
+    if name == 'size_kw':
+        return one == other
+    one, other = (' '.join(str(value).split()) for value in (one, other))
+    if name == 'email':
+        return one.casefold() == other.casefold()
+    if name == 'mobile':
+        try:
+            return _clean_one(FIELD[name], one) == _clean_one(FIELD[name], other)
+        except ValidationError:
+            pass    # what PMS holds is not a mobile number: compared as text
+    return one == other
+
+
+def _pin_at_end(address):
+    match = _PIN_AT_END.search(address)
+    return ''.join(match.groups()) if match else ''
+
+
+def _address_for_pms(values, stored):
+    """(address as PMS stores it, problem). PMS has no PIN field, so it is "address, PIN"
+    (D6), always built from the form and never from what PMS holds: confirming again adds
+    no second PIN, and a corrected PIN replaces the old one."""
+    address, pin = values['address'], values['pin_code']
+    ends_with = _pin_at_end(address)
+    if pin and ends_with and ends_with != pin:
+        return '', (f'The address ends with PIN {ends_with}, but the PIN code box has {pin}. '
+                    f'Correct one of them.')
+    if pin and not re.search(rf'(?<!\d){pin[:3]}\s?{pin[3:]}(?!\d)', address):
+        without = address.rstrip(' ,;\n')
+        return f'{without}, {pin}', ''
+    if not pin and not ends_with and _pin_at_end(stored):
+        # A blank PIN box never removes the PIN that PMS has, while the address is the same.
+        without = _PIN_AT_END.sub('', stored).rstrip(' ,;\n')
+        if _same_detail('address', address.rstrip(' ,;\n'), without):
+            return stored, ''
+    return address, ''
+
+
+def detail_plan(values, project):
+    """The DetailPlan for the form's `values` on `project` as it is now. A blank on the form
+    changes nothing (D3). Asks no query."""
+    plan = DetailPlan([])
+    for name, column in PREFILL_FROM.items():
+        new, old = values.get(name), getattr(project, column)
+        if is_blank(new):
+            continue
+        if name == 'address':
+            new, plan.problem = _address_for_pms(values, old)
+            if plan.problem:
+                continue
+        held = not _blank_in_pms(old)
+        if not held or not _same_detail(name, new, old):
+            plan.changes.append(DetailChange(name, column, old, new, held))
+    plan.pin_alone = bool(is_blank(values.get('address')) and values.get('pin_code')
+                          and _pin_at_end(project.site_address) != values['pin_code'])
+    return plan
+
+
+def detail_in_pms(name, stored):
+    """A stored detail in words. A 12-digit number is not repeated (A7)."""
+    if _blank_in_pms(stored):
+        return 'blank'
+    text = str(stored).strip()
+    if name != 'mobile' and _TWELVE_DIGITS.search(text):
+        return 'a value with a 12-digit number, not shown here'
+    return f'{plain_number(stored)} kW' if name == 'size_kw' else text
+
+
+def details_pms_has(version, values, project):
+    """D10: {field: words} for each detail that, after a Confirm, is not what PMS holds,
+    whether PMS or the form was changed since. A blank on the form is not compared."""
+    if version is None or version.confirmed_save is None:
+        return {}
+    return {change.name: detail_in_pms(change.name, change.old)
+            for change in detail_plan(values, project).changes}
+
+
+def _masked(number):
+    """98xxxxxx12. All x when it is too short to hide anything in the middle."""
+    if len(number) < 7:
+        return 'x' * len(number)
+    return number[:2] + 'x' * (len(number) - 4) + number[-2:]
+
+
+def mobile_change_line(project):
+    """D7: "Mobile changed from 98xxxxxx12 by Name on 3 Jan 2027", or ''. The latest change
+    only; filling a blank is not a change. For every person who may open the page, always
+    masked: the customer will accept the order by a code sent to the new number, so a change
+    must be seen. One query.
+
+    Read from the field-edit log, which only Confirm writes for the mobile; no screen shows
+    the log itself."""
+    log = (ProjectFieldEditLog.objects
+           .filter(project_id=project.pk, field_name=PREFILL_FROM['mobile'])
+           .exclude(old_value='')
+           .select_related('edited_by__user').order_by('-edited_at', '-pk').first())
+    if log is None:
+        return ''
+    day = timezone.localtime(log.edited_at)
+    return (f'Mobile changed from {_masked(log.old_value)} by {display_name(log.edited_by)} '
+            f'on {day.day} {day:%b %Y}')
+
+
+# ---------------------------------------------------------------------------
 # OCF-B2a — what PMS holds now, and what Confirm would write
 # ---------------------------------------------------------------------------
 
@@ -833,12 +987,25 @@ def money_plan(values, now):
     return plan
 
 
+TICK_MESSAGE = 'Tick this to confirm.'
+
+
 @dataclass(frozen=True)
 class Need:
     """A tick the BD must give before Confirm. `name` is the tick's input name."""
     name: str
     text: str
     reason: bool = False     # also needs the reason box
+    replaces: str = ''       # what of PMS's it replaces, in words; '' = it replaces nothing
+    detail: str = ''         # the customer or project detail it belongs to, or ''
+
+    @property
+    def message(self):
+        """Said beside the box when the tick is missing."""
+        if not self.replaces:
+            return TICK_MESSAGE
+        return (f'Tick to change the {self.replaces}. To keep the {self.replaces} PMS has, go '
+                f'back and correct the form.')
 
 
 #: M9: the usual price per kW.
@@ -859,6 +1026,13 @@ def price_is_replaced(project, plan):
     return bool(project.contract_value) and project.contract_value != plan.price
 
 
+def _rate_was_confirmed(project, version, plan, size):
+    """This price for this size is what the last Confirm wrote and PMS still holds, so its
+    price per kW was already answered for: a later change of a detail does not ask again."""
+    return (version.confirmed_price == plan.price == project.contract_value
+            and size == project.dc_capacity_kw)
+
+
 def confirm_needs(project, version, plan):
     """The ticks this Confirm needs. The check page draws them and the writer asks again
     under the locks (A4), so what the browser sent cannot leave one out."""
@@ -866,9 +1040,11 @@ def confirm_needs(project, version, plan):
     if price_is_replaced(project, plan):
         needs.append(Need('ok_price', f'PMS holds another contract price: '
                           f'{format_rupees(project.contract_value)}. Change it to '
-                          f'{format_rupees(plan.price)}.', reason=True))
+                          f'{format_rupees(plan.price)}.', reason=True,
+                          replaces='contract price'))
     size, source = _size_for_rate(version, project)
-    if size is not None and not RATE_LOW <= plan.price / size <= RATE_HIGH:
+    if (size is not None and not RATE_LOW <= plan.price / size <= RATE_HIGH
+            and not _rate_was_confirmed(project, version, plan, size)):
         needs.append(Need('ok_rate', f'The price is {format_rupees(_share(plan.price / size, 100))} '
                           f'per kW, for {plain_number(size)} kW ({source}). The usual range is '
                           f'{format_rupees(RATE_LOW)} to {format_rupees(RATE_HIGH)}. The price '
@@ -880,6 +1056,12 @@ def confirm_needs(project, version, plan):
                               f'{line.name} of {format_rupees(line.amount)} is less than the '
                               f'{format_rupees(line.now.received)} already received on it. '
                               f'The amount is right.'))
+    # D5: a name, mobile or size that PMS already holds is never replaced unnoticed.
+    for change in detail_plan(version_values(version), project).changes:
+        if change.needs_tick:
+            words = TICKED_DETAILS[change.name]
+            needs.append(Need(f'ok_{change.name}', f'Change the {words}', replaces=words,
+                              detail=change.name))
     return needs
 
 
@@ -894,9 +1076,12 @@ def _money_text(value):
 
 def check_fingerprint(project, version, now):
     """M11: what the check page was made from, as one keyed hash: which form and save, the
-    contract value, and every milestone and receipt. The writer works it out again under the
-    locks and refuses when it differs. The page sends back only this, never a figure."""
-    state = [project.pk, version.pk, version.save_count, _money_text(project.contract_value)]
+    contract value, the seven details as PMS holds them (D13), and every milestone and
+    receipt. The writer works it out again under the locks and refuses when it differs. The
+    page sends back only this, never a figure."""
+    state = [project.pk, version.pk, version.save_count, _money_text(project.contract_value),
+             [_money_text(value) if isinstance(value, Decimal) else value
+              for value in (getattr(project, column) for column in PREFILL_FROM.values())]]
     for name in MILESTONE_NAMES:
         row = now[name].row
         state.append([name] if row is None else [
@@ -933,8 +1118,10 @@ def changed_elsewhere(project, version, now):
 
 
 def nothing_to_confirm(project, version, now, plan):
-    """Already confirmed, unchanged since, and PMS holds exactly these figures."""
+    """Already confirmed, unchanged since, and PMS holds exactly these figures and details."""
+    details = detail_plan(version_values(version), project)
     return (version.confirmed_save is not None and not changed_since_confirmed(version)
+            and not details.changes and not details.problem
             and not changed_elsewhere(project, version, now)
             and plan.price == project.contract_value and not plan.changes())
 
@@ -1077,7 +1264,7 @@ def save_order_confirmation_draft(user, project, raw, token, money=None):
 
 
 # ---------------------------------------------------------------------------
-# OCF-B2a — Confirm: the price and M1-M3 reach the project
+# OCF-B2a, OCF-B2b — Confirm: the price, M1-M3 and the customer's details reach the project
 # ---------------------------------------------------------------------------
 
 REASON_LIMIT = Version._meta.get_field('price_change_reason').max_length
@@ -1086,7 +1273,6 @@ CONFIRM_FROZEN = ('Not confirmed. This form has been sent to the customer, so it
                   'be changed.')
 CONFIRM_FAILED = ('Not confirmed. PMS could not save it, and nothing was changed. Try again; '
                   'if it happens again, tell Admin.')
-TICK_MESSAGE = 'Tick this to confirm.'
 REASON_MESSAGE = 'Say why the price changes.'
 
 
@@ -1095,7 +1281,8 @@ class CheckOutOfDate(OrderConfirmationRefused):
 
 
 class NotReady(OrderConfirmationRefused):
-    """The draft's price, terms or amounts are not complete or cannot stand."""
+    """The draft's price, terms or amounts are not complete or cannot stand, or its address
+    and PIN code contradict each other."""
 
 
 class TicksMissing(OrderConfirmationRefused):
@@ -1128,7 +1315,7 @@ def _clean_reason(raw):
 
 def _asked_and_answered(needs, ticks, reason):
     """The cleaned reason ('' when none is needed). Raises TicksMissing."""
-    errors, text = {need.name: TICK_MESSAGE for need in needs if need.name not in ticks}, ''
+    errors, text = {need.name: need.message for need in needs if need.name not in ticks}, ''
     if any(need.reason for need in needs):
         try:
             text = _clean_reason(reason)
@@ -1140,8 +1327,12 @@ def _asked_and_answered(needs, ticks, reason):
 
 
 def confirm_order_confirmation(user, project, fingerprint, ticks=(), reason=''):
-    """Write the saved draft's price to Project.contract_value and its amounts to M1-M3, all
-    or nothing (M4). The figures come from the saved draft, never from the browser.
+    """Write the saved draft's price to Project.contract_value, its amounts to M1-M3 and the
+    customer's details to Project, all or nothing (M4, D1). Everything comes from the saved
+    draft, never from the browser.
+
+    ONLY WHAT DIFFERS IS WRITTEN AND LOGGED, field by field (D8): a blank on the form leaves
+    PMS's value alone (D3), and a Confirm where only the mobile changed touches no money.
 
     Who may: the site's own active BD (user_can_confirm_order_confirmation), asked here under
     the lock (A5). `fingerprint` is the check page's check_fingerprint(); `ticks` the names
@@ -1151,9 +1342,9 @@ def confirm_order_confirmation(user, project, fingerprint, ticks=(), reason=''):
     by name. A receipt being recorded holds one milestone and then needs the site for its log
     rows; the plain site lock would refuse it that and Postgres would fail one of the two.
 
-    In the transaction: the contract value with its field-edit log (M13: old, new and
-    reason; the feed line names the field only), the amounts, the version's confirmed
-    figures. After the commit: the milestone line and the recompute from receipts, as after
+    In the transaction: the contract value and the details, each with its field-edit log
+    (M13, D9: old and new, and the reason for the price; the one feed line names the fields
+    only), the amounts, the version's confirmed figures. After the commit: the milestone line and the recompute from receipts, as after
     an amounts save (milestone_amounts.finish_amounts).
 
     Raises an OrderConfirmationRefused, with nothing written, when it cannot be done."""
@@ -1196,21 +1387,33 @@ def _confirm_locked(user, project, fingerprint, ticks, reason):
                              'this page was made. Check them again.')
     if not plan.ready:
         raise NotReady('Not confirmed. The price, terms or amounts are not complete.')
+    details = detail_plan(version_values(version), site)
+    if details.problem:
+        raise NotReady(f'Not confirmed. {details.problem}')
     why = _asked_and_answered(confirm_needs(site, version, plan), ticks, reason)
 
     by, old_price = actor.profile, site.contract_value
+    # [(Project field, old, new, reason)]: the price first, then the details in form order.
+    edits = []
     if old_price != plan.price:
-        site.contract_value = plan.price
-        site.save(update_fields=['contract_value'])
-        ProjectFieldEditLog.objects.create(
-            project=site, field_name=ProjectFieldEditLog.CONTRACT_VALUE,
-            old_value='' if old_price is None else str(old_price),
-            new_value=str(plan.price), edited_by=by, reason=why)
-        # M13: the field's name only. Everyone who can open the site reads this line.
-        log_activity(site, by, 'Edited project fields: contract_value',
+        edits.append((ProjectFieldEditLog.CONTRACT_VALUE, old_price, plan.price, why))
+        version.price_change_reason = why
+    edits += [(change.column, change.old, change.new, '') for change in details.changes]
+    if edits:
+        columns = [column for column, _old, _new, _reason in edits]
+        for column, _old, new, _reason in edits:
+            setattr(site, column, new)
+        # Named fields only (D8), so nothing else on the site can be put back.
+        site.save(update_fields=columns)
+        for column, old, new, edit_reason in edits:
+            ProjectFieldEditLog.objects.create(
+                project=site, field_name=column,
+                old_value='' if old is None else str(old).strip(),
+                new_value=str(new), edited_by=by, reason=edit_reason)
+        # M13, D9: the fields' names only. Everyone who can open the site reads this line.
+        log_activity(site, by, f'Edited project fields: {", ".join(columns)}',
                      entity_type='Project', entity_id=site.pk,
                      action_code='project_fields_edited')
-        version.price_change_reason = why
     previous = {name: now[name].stored for name in MILESTONE_NAMES}
     amounts = plan.changes()
     saved_rows = write_amounts(site, amounts)

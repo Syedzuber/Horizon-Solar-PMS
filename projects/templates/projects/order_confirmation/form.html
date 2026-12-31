@@ -73,7 +73,7 @@
     {# "Check and confirm": the draft is saved, but the figures are not ready (OCF-B2a). #}
     <div class="alert alert-danger" role="alert" data-not-ready>
       <div class="fw-semibold">Draft saved, but not ready to confirm.</div>
-      {% with wrong=money.wrong_fields %}{% if wrong %}<div class="oc-jump">{% for f in wrong %}<a href="#f-{{ f.name }}">{{ f.label }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</div>{% endif %}{% endwith %}
+      {% with wrong=form.wrong_fields %}{% if wrong %}<div class="oc-jump">{% for f in wrong %}<a href="#f-{{ f.name }}">{{ f.label }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</div>{% endif %}{% endwith %}
       {% if money.plan.problem %}<div>{{ money.plan.problem }}</div>{% endif %}
     </div>
   {% endif %}
@@ -117,10 +117,11 @@
         <div class="card-body">
           <h2 class="h6 mb-3">{{ title }}</h2>
           <dl class="mb-0">
-            {% for f, words in rows %}
+            {% for f, words, remarks in rows %}
               <div class="oc-field mb-2" id="f-{{ f.name }}">
                 <dt class="small text-muted fw-normal">{{ f.label }}</dt>
                 <dd class="mb-0 text-break">{% if words %}{{ words|linebreaksbr }}{% else %}<span class="text-muted">Not filled</span>{% endif %}</dd>
+                {% for line in remarks %}<dd class="mb-0 small text-muted text-break" data-remark>{{ line|linebreaksbr }}</dd>{% endfor %}
               </div>
             {% endfor %}
           </dl>

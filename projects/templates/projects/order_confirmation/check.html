@@ -8,13 +8,16 @@
   .oc-page .form-check-input { width: 1.5rem; height: 1.5rem; margin-top: 0; flex-shrink: 0; }
   .oc-page td, .oc-page th { white-space: nowrap; }
   .oc-page td.oc-note { white-space: normal; }
+  .oc-page .oc-side { flex: 0 0 5rem; }
   @media (max-width: 575.98px) { .oc-page { padding-left: 4px; padding-right: 4px; } }
 </style>
 {% endblock %}
 
 {% block content %}
 {% comment %}OCF-B2a (M11): PMS now -> after confirming, for the site's own BD. Drawn from the
-   saved draft. The form below sends a fingerprint, ticks and a reason, and no figure.{% endcomment %}
+   saved draft. The form below sends a fingerprint, ticks and a reason, and no figure.
+   OCF-B2b (D4): its second part lists only the customer and project details that will change,
+   each tick beside the detail it is for.{% endcomment %}
 <div class="oc-page mx-auto">
   <div class="mb-3">
     <a href="{% url 'order_confirmation_form' project.project_id %}" class="text-decoration-none text-muted">&larr; Back to the form</a>
@@ -47,12 +50,13 @@
 
   {% if done %}
     <div class="alert alert-success" data-done>Already confirmed. PMS holds these figures.</div>
+    {% if pin_alone %}<div class="small" data-pin-alone>{{ pin_alone }}</div>{% endif %}
   {% else %}
     <form method="post" autocomplete="off" id="oc-confirm" action="{% url 'order_confirmation_form' project.project_id %}">
       {% csrf_token %}
       <input type="hidden" name="action" value="confirm">
       <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
-      {% for need in needs %}
+      {% for need in needs %}{% if not need.detail %}
         <div class="card card-body mb-3" data-need="{{ need.name }}">
           <label class="d-flex gap-2 align-items-start" for="i-{{ need.name }}">
             <input class="form-check-input" type="checkbox" name="{{ need.name }}" id="i-{{ need.name }}" value="1"{% if need.ticked %} checked{% endif %}{% if need.error %} aria-describedby="e-{{ need.name }}"{% endif %}>
@@ -66,8 +70,30 @@
             {% if reason_error %}<div class="text-danger small mt-1" id="e-reason" data-error>{{ reason_error }}</div>{% endif %}
           {% endif %}
         </div>
-      {% endfor %}
-      <button type="submit" class="btn btn-brand btn-lg w-100" id="oc-confirm-btn">Confirm price and amounts</button>
+      {% endif %}{% endfor %}
+      <div class="card shadow-sm mb-3" data-details>
+        <div class="card-body">
+          <h2 class="h6 mb-2">Customer and project details</h2>
+          {% for row in details %}
+            <div class="border-top py-2" data-detail="{{ row.name }}">
+              <div class="fw-semibold">{{ row.label }}</div>
+              <div class="d-flex gap-2"><span class="text-muted oc-side">PMS now</span><span class="text-break">{{ row.now|linebreaksbr }}</span></div>
+              <div class="d-flex gap-2"><span class="text-muted oc-side">After</span><span class="fw-semibold text-break">{{ row.after|linebreaksbr }}</span></div>
+              {% if row.need %}
+                <label class="d-flex gap-2 align-items-center py-2" for="i-{{ row.need.name }}">
+                  <input class="form-check-input" type="checkbox" name="{{ row.need.name }}" id="i-{{ row.need.name }}" value="1"{% if row.need.ticked %} checked{% endif %}{% if row.need.error %} aria-describedby="e-{{ row.need.name }}"{% endif %}>
+                  <span>{{ row.need.text }}</span>
+                </label>
+                {% if row.need.error %}<div class="text-danger small" id="e-{{ row.need.name }}" data-error>{{ row.need.error }}</div>{% endif %}
+              {% endif %}
+            </div>
+          {% empty %}
+            <div data-no-details>No detail in PMS will change.</div>
+          {% endfor %}
+          {% if pin_alone %}<div class="small mt-1" data-pin-alone>{{ pin_alone }}</div>{% endif %}
+        </div>
+      </div>
+      <button type="submit" class="btn btn-brand btn-lg w-100" id="oc-confirm-btn">Confirm price, amounts and details</button>
     </form>
   {% endif %}
 </div>
@@ -78,7 +104,7 @@
   if (!form) { return; }
   form.addEventListener('submit', function () { button.disabled = true; button.textContent = 'Confirming…'; });
   window.addEventListener('pageshow', function (event) {
-    if (event.persisted) { button.disabled = false; button.textContent = 'Confirm price and amounts'; }
+    if (event.persisted) { button.disabled = false; button.textContent = 'Confirm price, amounts and details'; }
   });
 })();
 </script>

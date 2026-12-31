@@ -30,5 +30,6 @@
   {% endif %}
   {% if r.error %}<div class="text-danger small mt-1" id="e-{{ r.name }}" data-error>{{ r.error }}</div>{% endif %}
   {% if r.note %}<div class="text-muted small mt-1 text-break" data-pms-note>{{ r.note }}</div>{% endif %}
+  {% for line in r.remarks %}<div class="text-muted small mt-1 text-break" data-remark>{{ line|linebreaksbr }}</div>{% endfor %}
   {% if r.saved_now %}<div class="text-danger-emphasis small mt-1 text-break" data-saved-now>Saved now: {{ r.saved_now }}</div>{% endif %}
 </div>

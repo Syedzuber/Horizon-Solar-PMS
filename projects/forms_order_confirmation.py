@@ -16,7 +16,7 @@ from .money_format import format_rupees
 from .order_confirmation import (
     AMOUNT_COLUMNS, FIELDS, GROUPS, MONEY_FIELDS, OTHER_TERMS, QUICK_TERMS, TERM_COLUMNS,
     applies, changed_elsewhere, changed_since_confirmed, clean_money, clean_values,
-    differing_fields, display, input_text, milestones_now, money_plan, money_values,
+    detail_in_pms, differing_fields, display, input_text, milestones_now, money_plan, money_values,
     terms_choice, terms_text,
 )
 
@@ -38,14 +38,17 @@ class OrderConfirmationForm:
       * refused for an out-of-date page: the same with saved=<the version saved now> — no
         messages yet, and "Saved now: …" beside each field that differs (Q8). The messages
         come with the next save, so the two are never mixed on one page.
+
+    `errors` adds a message to an opened form ("Check and confirm" found a problem).
     """
 
-    def __init__(self, data=None, *, values=None, notes=None, saved=None, money=None):
+    def __init__(self, data=None, *, values=None, notes=None, saved=None, money=None,
+                 errors=None):
         self.data = data
         self.money = money    # the page's MoneySection, for the lists of links at the top
         self.notes = notes or {}
         self.saved = saved
-        self.errors = {}
+        self.errors = dict(errors or {})
         self.differing = []
         self.values = values or {}
         if data is not None:
@@ -67,11 +70,14 @@ class OrderConfirmationForm:
             return self.data.get(name, '')
         return input_text(name, self.values.get(name))
 
-    def groups(self):
+    def groups(self, remarks=None):
         """[(title, [row, …]), …] for the template, every field included: one that does not
-        apply is drawn hidden, so the page can show it when the answer above it changes."""
+        apply is drawn hidden, so the page can show it when the answer above it changes.
+        `remarks` is {field name: [line, …]}, printed under the box."""
         differing = {field.name for field in self.differing}
-        return [(title, [self._row(field, field.name in differing) for field in fields])
+        return [(title, [{**self._row(field, field.name in differing),
+                          'remarks': (remarks or {}).get(field.name, [])}
+                         for field in fields])
                 for title, fields in GROUPS]
 
     def wrong_fields(self):
@@ -99,11 +105,12 @@ class OrderConfirmationForm:
         }
 
 
-def read_only_groups(values):
-    """The page for a reader: [(title, [(field, words), …]), …]. Fields that do not apply
-    are left out, and so is the load unit while there is no load; an unfilled one has ''
-    for its words."""
-    return [(title, [(field, display(field.name, values.get(field.name)))
+def read_only_groups(values, remarks=None):
+    """The page for a reader: [(title, [(field, words, remarks), …]), …]. Fields that do not
+    apply are left out, and so is the load unit while there is no load; an unfilled one has
+    '' for its words. `remarks` as in OrderConfirmationForm.groups()."""
+    return [(title, [(field, display(field.name, values.get(field.name)),
+                      (remarks or {}).get(field.name, []))
                      for field in fields if applies(field, values)
                      and (field.name != 'sanctioned_load_unit' or values.get(field.name))])
             for title, fields in GROUPS]
@@ -234,3 +241,13 @@ def check_rows(project, plan):
             note = f'{line.now.state}. {line.now.received_text}'
         rows.append((line.name, text(line.now.stored), text(line.amount), note))
     return rows
+
+
+def detail_rows(details, needs):
+    """The check page's second part (D4): one row per detail that would change, with its tick
+    where one is needed. `needs` are the page's needs as drawn (views)."""
+    ticks = {need['detail']: need for need in needs if need['detail']}
+    return [{'name': change.name, 'label': change.label,
+             'now': detail_in_pms(change.name, change.old),
+             'after': detail_in_pms(change.name, change.new), 'need': ticks.get(change.name)}
+            for change in details.changes]

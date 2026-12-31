@@ -30,6 +30,10 @@ CHECK AND CONFIRM (M11). "Check and confirm" saves the draft and redirects to ?c
 which draws PMS now -> after confirming from the database. That page posts action=confirm
 with a fingerprint, the ticks and the reason; order_confirmation.confirm_order_confirmation()
 works everything else out again under its locks. One URL for all of it.
+
+THE CUSTOMER'S DETAILS (OCF-B2b). The same press writes them to the project. The check page
+lists only the ones that will change. After a Confirm, _remarks() puts "PMS has: …" and
+"Mobile changed from …" under their fields, for everyone who may open the page.
 """
 from django.contrib import messages
 from django.http import Http404, HttpResponseForbidden
@@ -41,13 +45,15 @@ from django.views.decorators.http import require_http_methods
 
 from .decorators import login_required
 from .forms_order_confirmation import (
-    MoneySection, OrderConfirmationForm, check_rows, posted_money, read_only_groups,
+    MoneySection, OrderConfirmationForm, check_rows, detail_rows, posted_money,
+    read_only_groups,
 )
 from .models import OrderConfirmationVersion
 from .order_confirmation import (
-    FIELD, REASON_LIMIT, CheckOutOfDate, NotReady, OrderConfirmationRefused, PageOutOfDate,
-    TicksMissing, ValuesRefused, check_fingerprint, confirm_needs, confirm_order_confirmation,
-    missing_details, newest_version, nothing_to_confirm, order_confirmation_live, page_token,
+    FIELD, PIN_ALONE, REASON_LIMIT, CheckOutOfDate, NotReady, OrderConfirmationRefused,
+    PageOutOfDate, TicksMissing, ValuesRefused, check_fingerprint, confirm_needs,
+    confirm_order_confirmation, detail_plan, details_pms_has, missing_details,
+    mobile_change_line, newest_version, nothing_to_confirm, order_confirmation_live, page_token,
     prefill_from_project, rate_is_unchecked, save_order_confirmation_draft, version_values,
 )
 from .permissions import (
@@ -63,7 +69,7 @@ TEMPLATE = 'projects/order_confirmation/form.html'
 CHECK_TEMPLATE = 'projects/order_confirmation/check.html'
 
 SAVED = 'Draft saved.'
-CONFIRMED = 'Confirmed. PMS now holds this price and these amounts.'
+CONFIRMED = 'Confirmed. PMS now holds this price, these amounts and these details.'
 ALREADY_CONFIRMED = 'Already confirmed. PMS holds these figures.'
 
 
@@ -115,10 +121,13 @@ def order_confirmation_form(request, project_id):
         # form saying what the price, terms or amounts still need.
         asked = version is not None and 'check' in request.GET
         money = _money(request, project, version, asked=asked)
-        if asked and money.plan.ready:
+        # D6: an address that ends with another PIN than the PIN box cannot be confirmed.
+        problem = detail_plan(values, project).problem if asked else ''
+        if asked and money.plan.ready and not problem:
             return _check_page(request, project, version, money)
         return _page(request, project, version, money=money,
-                     form=OrderConfirmationForm(values=values, notes=prefill.notes, money=money),
+                     form=OrderConfirmationForm(values=values, notes=prefill.notes, money=money,
+                                                errors={'address': problem} if problem else None),
                      refused='money' if asked else '')
     return _page(request, project, version, money=_money(request, project, version))
 
@@ -201,8 +210,8 @@ def _confirm(request, project):
     messages.success(request, ALREADY_CONFIRMED if result.already else CONFIRMED)
     if result.failed:
         messages.warning(request, f'The status of {", ".join(result.failed)} could not be '
-                                  f'updated from its payments. Tell Admin. The price and the '
-                                  f'amounts are saved.')
+                                  f'updated from its payments. Tell Admin. Everything you '
+                                  f'confirmed is saved.')
     return redirect('order_confirmation_form', project_id=project.project_id)
 
 
@@ -210,15 +219,19 @@ def _check_page(request, project, version, money, errors=None):
     """PMS now -> after confirming, from the saved draft (M11). `errors` is {input name:
     message} after a press with a tick or the reason missing; what was given stays."""
     errors = errors or {}
-    needs = confirm_needs(project, version, money.plan)
+    details = detail_plan(version_values(version), project)
+    needs = [{'name': need.name, 'text': need.text, 'reason': need.reason,
+              'detail': need.detail, 'ticked': need.name in request.POST,
+              'error': errors.get(need.name, '')}
+             for need in confirm_needs(project, version, money.plan)]
     return render(request, CHECK_TEMPLATE, {
         'project': project,
         'rows': check_rows(project, money.plan),
+        'details': detail_rows(details, needs),
+        'pin_alone': PIN_ALONE if details.pin_alone else '',
         'terms': money.terms_words(),
         'differs': money.plan.differs,
-        'needs': [{'name': need.name, 'text': need.text, 'reason': need.reason,
-                   'ticked': need.name in request.POST, 'error': errors.get(need.name, '')}
-                  for need in needs],
+        'needs': needs,
         'reason': request.POST.get('reason', ''),
         'reason_error': errors.get('reason', ''),
         'reason_limit': REASON_LIMIT,
@@ -229,6 +242,20 @@ def _check_page(request, project, version, money, errors=None):
     })
 
 
+def _remarks(project, version, values):
+    """{field: [line, …]} under the fields once a Confirm has written the details (D7, D10).
+    One query, and none before the first Confirm. For every reader alike, the PM side
+    included: it says nothing about money."""
+    if version is None or version.confirmed_save is None:
+        return {}
+    remarks = {name: [f'PMS has: {words}']
+               for name, words in details_pms_has(version, values, project).items()}
+    line = mobile_change_line(project)
+    if line:
+        remarks.setdefault('mobile', []).append(line)
+    return remarks
+
+
 def _page(request, project, version, *, form=None, refused='', money=None):
     """Draw the page: the form when there is one, else the values as plain text. `refused`
     is '' or why the page came back: 'values', 'old_page' or 'money' (not ready to
@@ -236,6 +263,7 @@ def _page(request, project, version, *, form=None, refused='', money=None):
     values = form.values if form is not None else (
         version_values(version) if version is not None else {})
     show_details = form is not None or version is not None
+    remarks = _remarks(project, version, values)
     return render(request, TEMPLATE, {
         'project': project,
         'version': version,
@@ -244,8 +272,8 @@ def _page(request, project, version, *, form=None, refused='', money=None):
         'money': money,
         'confirmed_by': (display_name(version.confirmed_by) if money is not None
                          and version is not None and version.confirmed_by_id else ''),
-        'groups': form.groups() if form is not None else (
-            read_only_groups(values) if version is not None else []),
+        'groups': form.groups(remarks) if form is not None else (
+            read_only_groups(values, remarks) if version is not None else []),
         'token': page_token(version),
         'refused': refused,
         'missing': missing_details(values, form.errors if form is not None else ())

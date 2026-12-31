@@ -40,12 +40,19 @@ from .models import (
     PaymentReceipt, Project, ProjectFieldEditLog, StatusTransition,
 )
 from .tests_milestone_log import _client, _profile
-from .tests_ocf_b1 import FULL, LIVE, ON_POSTGRES, Form, _people, _site
+from .tests_ocf_b1 import FULL, LIVE, ON_POSTGRES, Form, _people, _site as _any_site
 
 NAMES = ('M1', 'M2', 'M3')
 MONEY = {'money': '1', 'project_cost': '300000', 'terms': '20/70/10',
          'm1_amount': '', 'm2_amount': ''}
 RECEIPTS_ON = override_settings(CLIENT_RECEIPTS_LIVE=True)
+
+
+def _site(test, **changes):
+    """A site that already holds the details the form (FULL) carries, so that Confirm writes
+    money only. The details have their own tests (tests_ocf_b2b)."""
+    return _any_site(test, **{'site_address': '12 Sun Road\nNear the park, 110001',
+                              'state': 'Delhi', **changes})
 
 
 def _now(**milestones):
@@ -379,7 +386,7 @@ class DraftTests(MoneyCase):
         response = self.post(self.bd, {**FULL, **MONEY, 'action': 'check'})
         self.assertRedirects(response, self.url() + '?check=1', fetch_redirect_response=False)
         self.assertEqual(self.version().project_cost, 300000)
-        self.assertContains(self.check(), 'Confirm price and amounts')
+        self.assertContains(self.check(), 'Confirm price, amounts and details')
 
     def test_an_incomplete_form_says_what_is_missing(self):
         self.save(project_cost='', terms='')
@@ -387,7 +394,7 @@ class DraftTests(MoneyCase):
         self.assertContains(page, 'Draft saved, but not ready to confirm.')
         self.assertContains(page, 'Enter the contract price.')
         self.assertContains(page, 'Choose the payment terms.')
-        self.assertNotContains(page, 'Confirm price and amounts')
+        self.assertNotContains(page, 'Confirm price, amounts and details')
 
     def test_the_money_received_is_beside_a_box_that_must_be_filled(self):
         """A1."""
@@ -503,6 +510,7 @@ class ConfirmTests(MoneyCase):
 
     def test_an_odd_price_per_kw_needs_a_tick(self):
         """M9 at both edges, on 10 kW."""
+        self.change_site(dc_capacity_kw=D(10))
         for price, asked in (('249999', True), ('250000', False), ('1500000', False),
                              ('1500001', True)):
             with self.subTest(price):
@@ -586,7 +594,7 @@ class ConfirmTests(MoneyCase):
                 page = self.check()
                 self.assertContains(page, 'not ready to confirm')
                 self.assertContains(page, words)
-                self.assertNotContains(page, 'Confirm price and amounts')
+                self.assertNotContains(page, 'Confirm price, amounts and details')
                 before = self.everything()
                 response = self.client_post(fingerprint=self.fingerprint())
                 self.assertRedirects(response, self.url() + '?check=1',
@@ -644,7 +652,7 @@ class ConfirmTests(MoneyCase):
     def test_a_site_without_a_saved_form(self):
         before = self.everything()
         self.assertEqual(self.client_post(fingerprint='x').status_code, 302)
-        self.assertNotContains(self.check(), 'Confirm price and amounts')
+        self.assertNotContains(self.check(), 'Confirm price, amounts and details')
         self.assertEqual(self.everything()['Project'], before['Project'])
 
     def test_a_form_that_is_no_longer_a_draft(self):
@@ -736,7 +744,7 @@ class ChangedAfterCheckTests(MoneyCase):
             rejected_at=timezone.now(), reject_reason='Twice')
         self.save(m2_amount='210000')
         page = self.check()
-        self.assertContains(page, 'Confirm price and amounts')
+        self.assertContains(page, 'Confirm price, amounts and details')
         change()
         before = self.everything()
         response = self.press(page)
